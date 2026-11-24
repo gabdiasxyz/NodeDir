@@ -300,7 +300,7 @@
                             </Style>
                         </ListBox.ItemContainerStyle>
                         <ListBox.ItemTemplate>
-                            <DataTemplate><TextBlock Text="{Binding Converter={StaticResource FileName}}" FontFamily="Consolas" FontSize="12" /></DataTemplate>
+                            <DataTemplate><TextBlock Text="{Binding}" FontFamily="Consolas" FontSize="12" /></DataTemplate>
                         </ListBox.ItemTemplate>
                     </ListBox>
                 </DockPanel>

@@ -33,7 +33,8 @@ public sealed class EditorTests
             var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
             run.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             PumpUntil(window.Dispatcher, () => list.Items.Count > 0);
-            var selected = Assert.Single(list.Items.Cast<object>());
+            Assert.Equal(new[] { folder.Name + "/", "└─ photo.jpg" }, list.Items.Cast<string>());
+            var selected = list.Items[1];
             var before = list.ItemsSource;
             list.SelectedItem = selected;
 
@@ -120,7 +121,7 @@ public sealed class EditorTests
             Assert.Empty(list.Items);
             var preview = Assert.IsType<MenuItem>(window.FindName("RunButton"));
             preview.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-            PumpUntil(window.Dispatcher, () => list.Items.Contains(picture));
+            PumpUntil(window.Dispatcher, () => list.Items.Contains("└─ picture.jpg"));
             editor.DisconnectConnectorCommand!.Execute(current.Nodes[1].Input);
             PumpUntil(window.Dispatcher, () => ProjectFile.Load(path).Graph.Links.Count == 0);
         }
@@ -275,16 +276,16 @@ public sealed class EditorTests
     });
 
     [Fact]
-    public Task PreviewDividerResizesThePanelAndRowsShowOnlyFileNames() => RunOnSta(() =>
+    public Task PreviewDividerResizesThePanelAndRowsPreserveTreeText() => RunOnSta(() =>
     {
         var window = new MainWindow();
         try
         {
             var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
-            var row = new ContentPresenter { Content = @"C:\Photos\trip\lake.jpg", ContentTemplate = list.ItemTemplate };
+            var row = new ContentPresenter { Content = "│  └─ lake.jpg", ContentTemplate = list.ItemTemplate };
             row.ApplyTemplate();
             var text = Assert.IsType<TextBlock>(VisualTreeHelper.GetChild(row, 0));
-            Assert.Equal("lake.jpg", text.Text);
+            Assert.Equal("│  └─ lake.jpg", text.Text);
 
             var splitter = Assert.IsType<GridSplitter>(window.FindName("PreviewDivider"));
             var grid = Assert.IsType<Grid>(splitter.Parent);

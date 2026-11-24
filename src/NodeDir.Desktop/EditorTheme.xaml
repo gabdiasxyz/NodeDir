@@ -7,7 +7,7 @@
     <BooleanToVisibilityConverter x:Key="ShowWhenTrue" />
     <SolidColorBrush x:Key="NodeIcon" Color="#E4E4E4" />
     <local:PortBrushConverter x:Key="PortBrush" />
-    <local:FileNameConverter x:Key="FileName" />
+
     <DrawingBrush x:Key="CanvasDots" TileMode="Tile" Viewport="0,0,20,20" ViewportUnits="Absolute" Stretch="None">
         <DrawingBrush.Drawing>
             <DrawingGroup>

@@ -18,6 +18,7 @@ public partial class MainWindow : Window
     private readonly PreviewRunner _previewRunner = new();
     private readonly string _defaultFolder = Path.GetPathRoot(Environment.SystemDirectory)!;
     private IReadOnlyDictionary<NodeCard, NodeResult> _results = new Dictionary<NodeCard, NodeResult>();
+    private IReadOnlyList<string>? _displayedPreviewPaths;
     private readonly List<NodeCard> _selectionOrder = [];
     private NodeCard? LastSelectedNode => _selectionOrder.LastOrDefault() ?? Editor.SelectedItem as NodeCard;
     private CancellationTokenSource? _currentPreview;
@@ -184,8 +185,11 @@ public partial class MainWindow : Window
         PreviewTitle.Text = node is null ? "Node output" : $"> {node.Definition.Name}";
         PreviewMessage.Text = _active?.SaveError ?? "";
         var result = node is null ? null : _results.GetValueOrDefault(node);
-        if (!ReferenceEquals(PreviewFiles.ItemsSource, result?.Files))
-            PreviewFiles.ItemsSource = result?.Files;
+        if (!ReferenceEquals(_displayedPreviewPaths, result?.Files))
+        {
+            _displayedPreviewPaths = result?.Files;
+            PreviewFiles.ItemsSource = _displayedPreviewPaths is { Count: > 0 } paths ? PreviewTree.Format(paths) : null;
+        }
         if (_previewError is not null)
         {
             PreviewStatus.Text = "Preview unavailable";
