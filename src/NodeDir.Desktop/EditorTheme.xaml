@@ -1,0 +1,98 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:nodify="https://miroiu.github.io/nodify" xmlns:local="clr-namespace:NodeDir.Desktop">
+    <SolidColorBrush x:Key="Surface" Color="#202020" />
+    <SolidColorBrush x:Key="Line" Color="#333333" />
+    <SolidColorBrush x:Key="Muted" Color="#AAAAAA" />
+    <BooleanToVisibilityConverter x:Key="ShowWhenTrue" />
+    <SolidColorBrush x:Key="NodeIcon" Color="#E4E4E4" />
+    <local:PortBrushConverter x:Key="PortBrush" />
+    <local:FileNameConverter x:Key="FileName" />
+    <DrawingBrush x:Key="CanvasDots" TileMode="Tile" Viewport="0,0,20,20" ViewportUnits="Absolute" Stretch="None">
+        <DrawingBrush.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Brush="#141414" Geometry="M0,0 H20 V20 H0 Z" />
+                <GeometryDrawing Brush="#262626">
+                    <GeometryDrawing.Geometry>
+                        <EllipseGeometry Center="1,1" RadiusX="0.8" RadiusY="0.8" />
+                    </GeometryDrawing.Geometry>
+                </GeometryDrawing>
+            </DrawingGroup>
+        </DrawingBrush.Drawing>
+    </DrawingBrush>
+    <Style x:Key="MutedText" TargetType="TextBlock">
+        <Setter Property="Foreground" Value="{StaticResource Muted}" />
+        <Setter Property="FontSize" Value="12" />
+    </Style>
+    <Style x:Key="Eyebrow" TargetType="TextBlock" BasedOn="{StaticResource MutedText}">
+        <Setter Property="FontSize" Value="10" />
+        <Setter Property="FontWeight" Value="Bold" />
+    </Style>
+    <Style TargetType="Button">
+        <Setter Property="Foreground" Value="#F0F0F0" />
+        <Setter Property="Background" Value="#282828" />
+        <Setter Property="BorderBrush" Value="#3C3C3C" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="Padding" Value="12,7" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Chrome" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="5" Padding="{TemplateBinding Padding}">
+                        <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                          VerticalAlignment="{TemplateBinding VerticalContentAlignment}" RecognizesAccessKey="True" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Chrome" Property="BorderBrush" Value="#BEBEBE" /></Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Chrome" Property="BorderBrush" Value="#BEBEBE" /></Trigger>
+                        <Trigger Property="IsPressed" Value="True"><Setter TargetName="Chrome" Property="Opacity" Value="0.75" /></Trigger>
+                        <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Chrome" Property="Opacity" Value="0.5" /></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="NodeField" TargetType="TextBox">
+        <Setter Property="Foreground" Value="#F0F0F0" />
+        <Setter Property="Background" Value="#1D1D1D" />
+        <Setter Property="BorderBrush" Value="#444444" />
+        <Setter Property="FontFamily" Value="Consolas" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="MinHeight" Value="27" />
+        <Setter Property="Margin" Value="0,4,0,0" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style x:Key="FileConnector" TargetType="nodify:Connector">
+        <Setter Property="Width" Value="18" />
+        <Setter Property="Height" Value="22" />
+        <Setter Property="IsConnected" Value="True" />
+        <Setter Property="Cursor" Value="Cross" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="nodify:Connector">
+                    <Grid Background="Transparent">
+                        <Ellipse x:Name="PART_Connector" Width="10" Height="10" Fill="#181818" Stroke="{Binding Type, Converter={StaticResource PortBrush}}" StrokeThickness="2" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="PART_Connector" Property="Fill" Value="{Binding Type, Converter={StaticResource PortBrush}}" /></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="GraphSelection" TargetType="Rectangle">
+        <Setter Property="Stroke" Value="#A0A0A0" />
+        <Setter Property="Fill" Value="#30606060" />
+        <Setter Property="StrokeThickness" Value="1" />
+        <Setter Property="IsHitTestVisible" Value="False" />
+    </Style>
+    <DataTemplate x:Key="PendingGraphLink">
+        <nodify:PendingConnection IsHitTestVisible="False"
+                                  Stroke="{Binding Source.Type, RelativeSource={RelativeSource Self}, Converter={StaticResource PortBrush}, FallbackValue=#BEBEBE}" />
+    </DataTemplate>
+    <DataTemplate x:Key="GraphLink">
+        <nodify:Connection Source="{Binding From.Anchor}" Target="{Binding To.Anchor}" Stroke="{Binding From.Type, Converter={StaticResource PortBrush}}" StrokeThickness="2.5"
+                           SourceOffsetMode="None" TargetOffsetMode="None" Spacing="0" ArrowEnds="None" />
+    </DataTemplate>
+</ResourceDictionary>

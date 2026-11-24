@@ -1,0 +1,285 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.IO;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Threading;
+using Microsoft.Win32;
+
+namespace NodeDir.Desktop;
+
+public partial class MainWindow
+{
+    private const string ProjectFilter = "NodeDir project (*.ndir)|*.ndir";
+    private readonly ObservableCollection<ProjectTab> _projects = [];
+    private readonly ObservableCollection<object> _selectedNodes = [];
+    private readonly DispatcherTimer _autosave = new() { Interval = TimeSpan.FromSeconds(2) };
+    private ProjectTab? _active;
+    private int _nextUntitled = 2;
+    private GraphData? _clipboard;
+
+    private void ConfigureWorkspace()
+    {
+        Editor.SelectedItems = _selectedNodes;
+        ProjectTabs.ItemsSource = _projects;
+        _autosave.Tick += (_, _) =>
+        {
+            _autosave.Stop();
+            foreach (var tab in _projects.Where(t => t.Dirty && t.Options.Autosave && t.Path is not null).ToArray())
+                SaveProject(tab, reportError: false);
+        };
+        Closing += (_, e) =>
+        {
+            if (IsLoaded && _projects.Any(tab => !ConfirmClose(tab)))
+                e.Cancel = true;
+        };
+        Closed += (_, _) => _autosave.Stop();
+        UpdateShortcutLabels();
+    }
+
+    private void AddProject(ProjectTab tab)
+    {
+        _projects.Add(tab);
+        ProjectTabs.SelectedItem = tab;
+        ProjectTabs.ScrollIntoView(tab);
+    }
+
+    private void SwitchProject(object sender, SelectionChangedEventArgs e)
+    {
+        if (e.Source != ProjectTabs || _switching)
+            return;
+        if (_active is not null)
+        {
+            _active.Selection = _selectionOrder.ToArray();
+            if (_active.Selection.Length == 0 && LastSelectedNode is { } selected)
+                _active.Selection = [selected];
+            _active.Viewport = Editor.ViewportLocation;
+            _active.Zoom = Editor.ViewportZoom;
+            _active.Visited = true;
+        }
+        _switching = true;
+        try
+        {
+            _active = ProjectTabs.SelectedItem as ProjectTab;
+            NodePalette.IsOpen = false;
+            _selectionOrder.Clear();
+            _selectedNodes.Clear();
+            DataContext = _graph;
+            if (_active is { } current)
+            {
+                foreach (var node in current.Selection.Where(current.Graph.Nodes.Contains))
+                {
+                    _selectedNodes.Add(node);
+                    _selectionOrder.Add(node);
+                }
+                if (current.Selection.Length == 1 && Editor.SelectedItem is null)
+                    Editor.SelectedItem = current.Selection[0];
+            }
+            Editor.ViewportZoom = _active?.Zoom ?? 1;
+            Editor.ViewportLocation = _active?.Viewport ?? default;
+        }
+        finally { _switching = false; }
+        InvalidatePreview();
+        QueueAutomaticPreview();
+        ShowPreview();
+        if (IsLoaded && _active is { Visited: false, Options.FitOnOpen: true } tab)
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => { if (_active == tab) FitOnOpen(); });
+    }
+
+    private void FitOnOpen()
+    {
+        if (_active?.Options.FitOnOpen == true && Editor.ActualWidth > 0)
+            Editor.FitToScreen();
+    }
+
+    private void OpenProjects()
+    {
+        var dialog = new OpenFileDialog { Filter = ProjectFilter, Multiselect = true };
+        if (dialog.ShowDialog(this) != true)
+            return;
+        foreach (var path in dialog.FileNames)
+        {
+            try { OpenProject(path); }
+            catch (Exception error) when (IsDocumentError(error)) { ReportError("Open Project", error); }
+        }
+    }
+
+    internal void OpenProject(string path)
+    {
+        path = Path.GetFullPath(path);
+        if (FindProject(path) is { } existing)
+        {
+            ProjectTabs.SelectedItem = existing;
+            return;
+        }
+        var (graph, options) = ProjectFile.Load(path);
+        AddProject(new ProjectTab(Path.GetFileNameWithoutExtension(path), graph)
+            { Path = path, Options = options, PreviewAuthorized = false });
+    }
+
+    private ProjectTab? FindProject(string path) => _projects.FirstOrDefault(t =>
+        string.Equals(t.Path, path, StringComparison.OrdinalIgnoreCase));
+
+    private bool SaveProject(ProjectTab tab, bool saveAs = false, bool reportError = true)
+    {
+        var path = tab.Path;
+        if (saveAs || path is null)
+        {
+            var dialog = new SaveFileDialog { Filter = ProjectFilter, DefaultExt = ".ndir", AddExtension = true,
+                FileName = tab.Name, OverwritePrompt = true };
+            if (dialog.ShowDialog(this) != true)
+                return false;
+            path = dialog.FileName;
+        }
+        try
+        {
+            if (!string.Equals(Path.GetExtension(path), ".ndir", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Project files must use the .ndir extension.");
+            if (FindProject(path) is { } existing && existing != tab)
+                throw new InvalidDataException("That project is already open in another tab.");
+            var previousFolder = ProjectFolder(tab);
+            var working = ProjectFile.Save(path, tab.Graph, tab.Options, previousFolder);
+            if (!string.Equals(previousFolder, Path.GetDirectoryName(path), StringComparison.OrdinalIgnoreCase))
+                for (var index = 0; index < working.Nodes.Length; index++)
+                    tab.Graph.Nodes[index].Value = working.Nodes[index].Value;
+            tab.SaveError = null;
+            tab.Path = path;
+            tab.MarkSaved(Path.GetFileNameWithoutExtension(path));
+            if (tab == _active)
+                ShowPreview();
+            return true;
+        }
+        catch (Exception error) when (IsDocumentError(error))
+        {
+            if (reportError)
+                ReportError("Save Project", error);
+            else
+            {
+                tab.SaveError = $"Autosave failed ({tab.Name}): {error.Message}";
+                if (tab == _active)
+                    ShowPreview();
+            }
+            return false;
+        }
+    }
+
+    private static bool IsDocumentError(Exception error) => error is IOException or UnauthorizedAccessException or
+        ArgumentException or NotSupportedException or JsonException or InvalidDataException;
+
+    private void ReportError(string title, Exception error) => MessageBox.Show(this, error.Message, title,
+        MessageBoxButton.OK, MessageBoxImage.Error);
+
+    private void MarkDirty()
+    {
+        if (_switching || _active is not { } tab)
+            return;
+        tab.MarkDirty();
+        if (tab.Options.Autosave && tab.Path is not null)
+        {
+            _autosave.Stop();
+            _autosave.Start();
+        }
+    }
+
+    private bool ConfirmClose(ProjectTab tab) => !tab.Dirty ||
+        MessageBox.Show(this, $"Save changes to {tab.Name}?", "NodeDir", MessageBoxButton.YesNoCancel, MessageBoxImage.Question) switch
+        {
+            MessageBoxResult.Yes => SaveProject(tab),
+            MessageBoxResult.No => true,
+            _ => false
+        };
+
+    private void CloseProjectTab(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: ProjectTab tab })
+            CloseProject(tab);
+    }
+
+    private void CloseProject() => CloseProject(_active);
+
+    private void CloseProject(ProjectTab? tab)
+    {
+        if (tab is null || !ConfirmClose(tab))
+            return;
+        var wasActive = tab == _active;
+        var index = _projects.IndexOf(tab);
+        _projects.Remove(tab);
+        if (wasActive && _projects.Count > 0)
+            ProjectTabs.SelectedIndex = Math.Min(index, _projects.Count - 1);
+    }
+
+    private NodeCard[] SelectedNodes() => _selectedNodes.OfType<NodeCard>().Where(_graph.Nodes.Contains).ToArray() is { Length: > 0 } nodes
+        ? nodes : Editor.SelectedItem is NodeCard single && _graph.Nodes.Contains(single) ? [single] : [];
+
+    private void CopyNodes(bool cut)
+    {
+        var nodes = SelectedNodes();
+        if (nodes.Length == 0)
+            return;
+        try { _clipboard = ProjectFile.ResolveWorkingPaths(GraphData.Capture(_graph, nodes), ProjectFolder(_active)); }
+        catch (Exception error) when (IsDocumentError(error)) { ReportError("Copy Nodes", error); return; }
+        if (cut)
+            DeleteNodes(nodes);
+    }
+
+    private void PasteNodes()
+    {
+        if (_active is null || _clipboard is not { Nodes.Length: > 0 } data)
+            return;
+        var anchor = Editor.ViewportLocation + new Vector(48, 80);
+        var origin = new Point(data.Nodes.Min(n => n.X), data.Nodes.Min(n => n.Y));
+        var inserted = data.Insert(_graph, anchor - origin);
+        Editor.SelectedItem = null;
+        foreach (var node in inserted)
+            _selectedNodes.Add(node);
+        GraphEdited();
+    }
+
+    private void DeleteNodes(NodeCard[] nodes)
+    {
+        if (nodes.Length == 0)
+            return;
+        foreach (var node in nodes)
+            _graph.Remove(node);
+        GraphEdited();
+    }
+
+    private static string ProjectFolder(ProjectTab? tab) => tab?.Path is { } path
+        ? Path.GetDirectoryName(path)! : Environment.CurrentDirectory;
+
+    private sealed class ProjectTab(string name, WorkflowGraph graph) : INotifyPropertyChanged
+    {
+        public event PropertyChangedEventHandler? PropertyChanged;
+        public string Name { get; private set; } = name;
+        public string Title => Dirty ? Name + " *" : Name;
+        public string? Path { get; set; }
+        public WorkflowGraph Graph { get; } = graph;
+        public ProjectOptions Options { get; set; } = new();
+        public bool PreviewAuthorized { get; set; } = true;
+        public bool Dirty { get; private set; }
+        public bool Visited { get; set; }
+        public double Zoom { get; set; } = 1;
+        public Point Viewport { get; set; }
+        public NodeCard[] Selection { get; set; } = [];
+        public string? SaveError { get; set; }
+
+        public void MarkDirty()
+        {
+            if (Dirty)
+                return;
+            Dirty = true;
+            PropertyChanged?.Invoke(this, new(nameof(Title)));
+        }
+
+        public void MarkSaved(string savedName)
+        {
+            if (!Dirty && Name == savedName)
+                return;
+            Name = savedName;
+            Dirty = false;
+            PropertyChanged?.Invoke(this, new(nameof(Title)));
+        }
+    }
+}

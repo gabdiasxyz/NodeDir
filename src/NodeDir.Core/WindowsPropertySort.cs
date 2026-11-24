@@ -5,7 +5,7 @@ namespace NodeDir.Core;
 
 /// <summary>Sorts files by a canonical Windows Shell property without a per-property registry.</summary>
 [SupportedOSPlatform("windows")]
-public static class WindowsPropertySort
+public static partial class WindowsPropertySort
 {
     private const int ChangedApartmentMode = unchecked((int)0x80010106);
     private const uint ApartmentThreaded = 2;
@@ -101,11 +101,21 @@ public static class WindowsPropertySort
 
     private static IComparable? ReadSortKey(string path, PropertyKey key)
     {
-        const uint bestEffort = 0x40;
-        if (SHGetPropertyStoreFromParsingName(path, IntPtr.Zero, bestEffort, in PropertyStoreId, out var store) < 0
-            || store is null)
+        var store = OpenPropertyStore(path);
+        if (store is null)
             return null;
+        try { return ReadSortKey(store, key); }
+        finally { Marshal.ReleaseComObject(store); }
+    }
 
+    private static IPropertyStore? OpenPropertyStore(string path)
+    {
+        const uint bestEffort = 0x40;
+        return SHGetPropertyStoreFromParsingName(path, IntPtr.Zero, bestEffort, in PropertyStoreId, out var store) >= 0 ? store : null;
+    }
+
+    private static IComparable? ReadSortKey(IPropertyStore store, PropertyKey key)
+    {
         var value = default(PropertyVariant);
         try
         {
@@ -114,7 +124,6 @@ public static class WindowsPropertySort
         finally
         {
             PropVariantClear(ref value);
-            Marshal.ReleaseComObject(store);
         }
     }
 

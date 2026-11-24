@@ -6,7 +6,7 @@ var commands = new Dictionary<string, (string Usage, Func<string[], Action<FileW
 {
     ["goto"] = ("<folder>", values => values is [var folder] && !string.IsNullOrWhiteSpace(folder)
         ? flow => flow.GoTo(folder) : null),
-    ["scan"] = ("<extension>", values => values is [var extension] && IsExtension(extension)
+    ["scan"] = ("<extension>", values => values is [var extension] && FileNodes.IsExtension(extension)
         ? flow => flow.Scan(extension) : null),
     ["sort"] = ("<property> <asc/dsc>", values => values is [var property, var order]
         && !string.IsNullOrWhiteSpace(property) && order is "asc" or "dsc"
@@ -70,9 +70,6 @@ catch (Exception error) when (error is IOException or UnauthorizedAccessExceptio
 {
     return Error($"Could not list the directory: {error.Message}", 1);
 }
-
-static bool IsExtension(string value) => value.Length >= 2 && value[0] == '.' && value.LastIndexOf('.') == 0
-    && value.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 && !value.Any(char.IsWhiteSpace);
 
 static int Error(string message, int code)
 {

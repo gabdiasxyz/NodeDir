@@ -4,6 +4,11 @@ public sealed class FileWorkflow(string defaultFolder)
 {
     private IReadOnlyList<string>? _files;
 
+    public FileWorkflow(string defaultFolder, IReadOnlyList<string> files) : this(defaultFolder)
+    {
+        _files = files;
+    }
+
     public IReadOnlyList<string> Files => _files ??= FileNodes.ListFolder(defaultFolder);
 
     public void GoTo(string folder) => _files = FileNodes.ListFolder(folder);

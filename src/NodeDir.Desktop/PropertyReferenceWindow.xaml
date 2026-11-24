@@ -1,0 +1,41 @@
+<Window x:Class="NodeDir.Desktop.PropertyReferenceWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Property Reference" Width="1080" Height="620" MinWidth="820" MinHeight="390"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" Background="#161616" Foreground="#F0F0F0"
+        Loaded="LoadReference" Closed="ReferenceClosed">
+    <Window.Resources>
+        <ResourceDictionary Source="EditorTheme.xaml" />
+    </Window.Resources>
+    <Grid Margin="14">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <TextBlock Text="Windows properties available to Sort" FontSize="18" FontWeight="SemiBold" />
+        <DockPanel Grid.Row="1" Margin="0,10,0,8">
+            <TextBlock Text="Filter" VerticalAlignment="Center" Margin="0,0,8,0" />
+            <TextBox x:Name="PropertyFilter" MinHeight="28" VerticalContentAlignment="Center" TextChanged="FilterChanged"
+                     AutomationProperties.Name="Filter properties" ToolTip="Filter by canonical name, purpose, type, or format" />
+        </DockPanel>
+        <DataGrid x:Name="Properties" Grid.Row="2" IsReadOnly="True" AutoGenerateColumns="False" CanUserAddRows="False"
+                  CanUserDeleteRows="False" SelectionUnit="Cell" ClipboardCopyMode="ExcludeHeader" HeadersVisibility="Column"
+                  Background="#191919" RowBackground="#191919" AlternatingRowBackground="#222222" AlternationCount="2"
+                  Foreground="#F0F0F0" BorderBrush="#444444" RowHeaderWidth="0" GridLinesVisibility="Horizontal"
+                  HorizontalGridLinesBrush="#303030" EnableRowVirtualization="True">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="Canonical property" Binding="{Binding CanonicalName}" Width="255" />
+                <DataGridTextColumn Header="What it reads" Binding="{Binding Purpose}" Width="*" MinWidth="160" />
+                <DataGridTextColumn Header="Sort type" Binding="{Binding SortType}" Width="145" />
+                <DataGridTextColumn Header="Format examples" Binding="{Binding FormatExamples}" Width="205" />
+            </DataGrid.Columns>
+        </DataGrid>
+        <StackPanel Grid.Row="3" Margin="0,8,0,0">
+            <TextBlock x:Name="ReferenceStatus" Text="Loading the Windows Property System catalog…" TextWrapping="Wrap" />
+            <TextBlock Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,3,0,0"
+                       Text="Examples are shared by property group, not confirmed for every property. All means no specific format is required. A blank cell means no example is listed." />
+        </StackPanel>
+    </Grid>
+</Window>
