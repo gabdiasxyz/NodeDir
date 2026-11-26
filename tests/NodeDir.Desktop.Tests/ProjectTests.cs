@@ -20,6 +20,18 @@ public sealed class ProjectTests
             Assert.True(graph.Connect(source.Output, range.Input));
             ProjectFile.Save(file, graph, new(true, false));
             Assert.Contains("photos/trip", File.ReadAllText(file));
+            using (var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(file)))
+            {
+                var root = document.RootElement;
+                Assert.Equal(3, root.GetProperty("version").GetInt32());
+                var saved = root.GetProperty("graph");
+                var nodes = saved.GetProperty("nodes");
+                Assert.Equal("goto", nodes[0].GetProperty("kind").GetString());
+                Assert.Equal("group-range", nodes[1].GetProperty("kind").GetString());
+                Assert.Equal("9", nodes[1].GetProperty("parameters").GetProperty("end").GetString());
+                Assert.Equal("files", saved.GetProperty("links")[0].GetProperty("source").GetString());
+                Assert.Equal("files", saved.GetProperty("links")[0].GetProperty("target").GetString());
+            }
             Assert.DoesNotContain(directory.FullName.Replace("\\", "\\\\"), File.ReadAllText(file));
 
             var restored = ProjectFile.Load(file);
@@ -50,6 +62,34 @@ public sealed class ProjectTests
         Assert.Same(pasted[0], link.From.Node);
         Assert.Same(pasted[1], link.To.Node);
     }
+    [Fact]
+    public void VersionTwoProjectsKeepCopyPathsAndConnectedRenameParameters()
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-legacy-");
+        try
+        {
+            var path = Path.Combine(folder.FullName, "Legacy.ndir");
+            File.WriteAllText(path, """
+                {"version":2,"options":{},"graph":{
+                    "nodes":[{"kind":"GoTo","x":0,"y":0,"value":"source","end":"2"},
+                             {"kind":"Copy","x":10,"y":0,"value":"out","end":"2"},
+                             {"kind":"Rename","x":20,"y":0,"value":"^.+$","end":"2","replacement":"literal"},
+                             {"kind":"Variable","x":30,"y":0,"value":"photo_{##}","end":"2"}],
+                    "links":[{"from":0,"to":1,"target":"Files"},{"from":1,"to":2,"target":"Files"},
+                             {"from":3,"to":2,"target":"Replacement"}]}}
+                """);
+            File.WriteAllText(Path.Combine(folder.CreateSubdirectory("source").FullName, "photo.png"), "original");
+            var (graph, _) = ProjectFile.Load(path);
+            var destination = Path.Combine(folder.FullName, "out");
+            Assert.Equal(destination, graph.Nodes[1].Value);
+            Assert.Equal("literal", graph.Nodes[2].Replacement);
+            Assert.Same(graph.Nodes[2].ReplacementPort, graph.Links[2].To);
+            Assert.Equal(Path.Combine(destination, "photo_01.png"), Assert.Single(graph.Capture(folder.FullName)()[graph.Nodes[2]].Files));
+            Assert.False(Directory.Exists(destination));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
     [Fact]
     public void VersionOneProjectsStillOpenWithFileConnections()
     {

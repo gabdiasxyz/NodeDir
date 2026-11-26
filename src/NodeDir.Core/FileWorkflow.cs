@@ -19,28 +19,8 @@ public sealed class FileWorkflow(string defaultFolder)
 
     public (IReadOnlyList<string> MissingPaths, IReadOnlyList<string> EmptyPaths) Sort(string property, bool descending)
     {
-        if (!OperatingSystem.IsWindows())
-            throw new PlatformNotSupportedException("Sorting by Windows properties requires Windows.");
-
-        var result = WindowsPropertySort.Sort(Files, property, descending);
-        var missing = new List<string>();
-        var empty = new List<string>();
-        foreach (var path in result.MissingPaths)
-            (IsEmptyFile(path) ? empty : missing).Add(path);
-
-        _files = result.Paths;
+        var (paths, missing, empty) = SortNode.Sort(Files, property, descending);
+        _files = paths;
         return (missing, empty);
-    }
-
-    private static bool IsEmptyFile(string path)
-    {
-        try
-        {
-            return new FileInfo(path).Length == 0;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            return false;
-        }
     }
 }

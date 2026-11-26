@@ -1,0 +1,30 @@
+namespace NodeDir.Core;
+
+public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnlyDictionary<string, string> parameters,
+    NodeResult? input, PathReservations? preview, CancellationToken cancellationToken, Predicate<string>? isCurrent = null,
+    PortType variableType = PortType.String, Func<string, IReadOnlyList<string>>? listFolder = null)
+{
+    public string DefaultFolder { get; } = defaultFolder;
+    public string PathBase { get; } = pathBase;
+    public NodeResult? Input { get; } = input;
+    // A preview has a planning state. Only an explicit Run supplies no planning state.
+    public PathReservations? Preview { get; } = preview;
+    public CancellationToken CancellationToken { get; } = cancellationToken;
+    public Predicate<string>? IsCurrent { get; } = isCurrent;
+    public PortType VariableType { get; } = variableType;
+    public string Value(string id) => parameters[id];
+
+    internal IReadOnlyList<string> ReadFolder(string folder) => listFolder?.Invoke(folder) ?? GoToNode.ListFolder(folder);
+
+    public IReadOnlyList<string> ReadFiles() => Input is null ? ReadFolder(DefaultFolder)
+        : IsCurrent is null ? Input.Files : Input.Files.Where(path => IsCurrent(path)).ToArray();
+
+    public NodeResult Selection(IReadOnlyList<string> current, IReadOnlyList<string> output, params string?[] warnings)
+    {
+        var messages = warnings.OfType<string>();
+        if (Input is not null && current.Count != Input.Files.Count)
+            messages = messages.Prepend("Some selected files were already renamed by an earlier node.");
+        var warning = string.Join("\n", messages);
+        return new(output, Warning: warning.Length == 0 ? null : warning) { PlannedFiles = Input?.PlannedFiles };
+    }
+}

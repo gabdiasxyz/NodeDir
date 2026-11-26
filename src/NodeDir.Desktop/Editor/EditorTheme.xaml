@@ -53,6 +53,35 @@
             </Setter.Value>
         </Setter>
     </Style>
+    <Style x:Key="AutoPreviewButton" TargetType="ToggleButton">
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ToggleButton">
+                    <Border x:Name="PreviewChrome" Background="#282828" BorderBrush="#E47C7C" BorderThickness="1.5" CornerRadius="5">
+                        <Viewbox Width="17" Height="17" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
+                            <Canvas Width="24" Height="24">
+                                <Path Stroke="#F0F0F0" StrokeThickness="1.8" StrokeLineJoin="Round"
+                                      Data="M2,12 C7,4 17,4 22,12 C17,20 7,20 2,12 Z M15,12 A3,3 0 1 0 9,12 A3,3 0 1 0 15,12" />
+                                <Path x:Name="PreviewSlash" Stroke="#F0F0F0" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      Data="M4,4 L20,20" />
+                            </Canvas>
+                        </Viewbox>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="PreviewChrome" Property="BorderBrush" Value="#78D69B" />
+                            <Setter TargetName="PreviewSlash" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="PreviewChrome" Property="Background" Value="#373737" /></Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="PreviewChrome" Property="Background" Value="#454545" /></Trigger>
+                        <Trigger Property="IsPressed" Value="True"><Setter TargetName="PreviewChrome" Property="Opacity" Value="0.75" /></Trigger>
+                        <Trigger Property="IsEnabled" Value="False"><Setter TargetName="PreviewChrome" Property="Opacity" Value="0.5" /></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
     <Style x:Key="NodeField" TargetType="TextBox">
         <Setter Property="Foreground" Value="#F0F0F0" />
         <Setter Property="Background" Value="#1D1D1D" />

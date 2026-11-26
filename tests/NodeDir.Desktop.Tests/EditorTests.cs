@@ -8,14 +8,136 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Nodify;
 
-using NodeDir.Core;
-
 namespace NodeDir.Desktop.Tests;
 
 public sealed class EditorTests
 {
     [Fact]
+    public Task CopyPreviewsInGreenAndOnlyRunCreatesDownstreamFiles() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-copy-");
+        var window = new MainWindow();
+        try
+        {
+            var source = folder.CreateSubdirectory("source").FullName;
+            var destination = Path.Combine(folder.FullName, "out");
+            var original = Path.Combine(source, "photo.jpg");
+            var copied = Path.Combine(destination, "photo.jpg");
+            File.WriteAllText(original, "original");
+            var graph = new WorkflowGraph();
+            var goTo = graph.Add(NodeKind.GoTo);
+            goTo.Value = "source";
+            var copy = graph.Add(NodeKind.Copy);
+            copy.Value = "out";
+            var scan = graph.Add(NodeKind.Scan);
+            Assert.True(graph.Connect(goTo.Output, copy.Input));
+            Assert.True(graph.Connect(copy.Output, scan.Input));
+            var project = Path.Combine(folder.FullName, "Copy.ndir");
+            ProjectFile.Save(project, graph, new(), folder.FullName);
+            window.OpenProject(project);
+            var active = Assert.IsType<WorkflowGraph>(window.DataContext);
+            Assert.Equal(destination, active.Nodes[1].Value);
+            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            editor.SelectedItem = active.Nodes[2];
+            var toggle = Assert.IsType<ToggleButton>(window.FindName("AutomaticPreviewToggle"));
+            var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
+            var manual = Assert.IsType<MenuItem>(window.FindName("RunButton"));
+            var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+
+            Assert.False(toggle.IsChecked);
+            Assert.Empty(list.Items);
+            toggle.IsChecked = true;
+            toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            PumpUntil(window.Dispatcher, () => list.Items.Count == 2);
+            Assert.False(Directory.Exists(destination));
+            Assert.Equal("out/", OutputRow(0).Name.Text);
+            var preview = OutputRow(1);
+            Assert.Equal("└─ ", preview.Prefix.Text);
+            Assert.Equal("photo.jpg", preview.Name.Text);
+            var green = Assert.IsType<SolidColorBrush>(preview.Name.Foreground).Color;
+            Assert.True(green.G > green.R && green.G > green.B);
+            Assert.NotEqual(green, Assert.IsType<SolidColorBrush>(preview.Prefix.Foreground).Color);
+
+            manual.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            PumpUntil(window.Dispatcher, () => list.Items.Count == 2);
+            Assert.False(Directory.Exists(destination));
+
+            run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            PumpUntil(window.Dispatcher, () => run.IsEnabled && list.Items.Count == 2);
+            Assert.Equal("original", File.ReadAllText(copied));
+            Assert.Equal("original", File.ReadAllText(original));
+            Assert.NotEqual(green, Assert.IsType<SolidColorBrush>(OutputRow(1).Name.Foreground).Color);
+
+            File.WriteAllText(copied, "keep me");
+            run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            PumpUntil(window.Dispatcher, () => run.IsEnabled && list.Items.Count == 0);
+            Assert.Equal("keep me", File.ReadAllText(copied));
+            editor.SelectedItem = active.Nodes[1];
+            Assert.Contains("already exists", Assert.IsType<TextBlock>(window.FindName("PreviewMessage")).Text);
+
+            (TextBlock Prefix, TextBlock Name) OutputRow(int index) => RenderRow(list, list.Items[index]);
+        }
+        finally
+        {
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Fact]
     public Task WindowBindsNodifyCommandsToTheWorkflowGraph() => RunOnSta(VerifyEditor);
+
+    [Fact]
+    public Task CanvasControlsKeepManualPreviewSeparateFromAutomaticPreview() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-controls-");
+        var window = new MainWindow();
+        try
+        {
+            File.WriteAllText(Path.Combine(folder.FullName, "photo.jpg"), "photo");
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            graph.Nodes[0].Value = folder.FullName;
+            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var toggle = Assert.IsType<ToggleButton>(window.FindName("AutomaticPreviewToggle"));
+            var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
+            var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+            var status = Assert.IsType<TextBlock>(window.FindName("PreviewStatus"));
+            var canvas = Assert.IsType<Grid>(editor.Parent);
+            canvas.Measure(new Size(800, 500));
+            canvas.Arrange(new Rect(0, 0, 800, 500));
+            Assert.InRange(run.TranslatePoint(new Point(run.ActualWidth, 0), canvas).X, 776, 799);
+            Assert.InRange(run.TranslatePoint(new Point(), canvas).Y, 1, 24);
+            Assert.True(toggle.TranslatePoint(new Point(toggle.ActualWidth, 0), canvas).X < run.TranslatePoint(new Point(), canvas).X);
+            Assert.InRange(run.ActualWidth, 80, 90);
+            var label = Assert.IsType<TextBlock>(window.FindName("RunProjectLabel"));
+            var play = Assert.IsType<System.Windows.Shapes.Path>(window.FindName("RunPlayIcon"));
+            Assert.Equal(FontWeights.Bold, label.FontWeight);
+            Assert.True(play.ActualWidth > 0 && play.TranslatePoint(new Point(play.ActualWidth, 0), canvas).X < label.TranslatePoint(new Point(), canvas).X);
+            Assert.Equal("Toggle Auto Preview", toggle.ToolTip);
+            var chrome = Assert.IsType<Border>(toggle.Template.FindName("PreviewChrome", toggle));
+            var slash = Assert.IsType<System.Windows.Shapes.Path>(toggle.Template.FindName("PreviewSlash", toggle));
+
+            Assert.True(toggle.IsChecked);
+            var on = Assert.IsType<SolidColorBrush>(chrome.BorderBrush).Color;
+            Assert.True(on.G > on.R && on.G > on.B);
+            Assert.Equal(Visibility.Collapsed, slash.Visibility);
+            toggle.IsChecked = false;
+            toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            var off = Assert.IsType<SolidColorBrush>(chrome.BorderBrush).Color;
+            Assert.True(off.R > off.G && off.R > off.B);
+            Assert.Equal(Visibility.Visible, slash.Visibility);
+            Assert.Contains("Run Preview", status.Text);
+            Assert.Empty(list.Items);
+            run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            PumpUntil(window.Dispatcher, () => run.IsEnabled && list.Items.Count > 0);
+            Assert.False(toggle.IsChecked);
+        }
+        finally
+        {
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
 
     [Fact]
     public Task InspectingTheSameOutputKeepsItsListSelection() => RunOnSta(() =>
@@ -33,7 +155,7 @@ public sealed class EditorTests
             var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
             run.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             PumpUntil(window.Dispatcher, () => list.Items.Count > 0);
-            Assert.Equal(new[] { folder.Name + "/", "└─ photo.jpg" }, list.Items.Cast<string>());
+            Assert.Equal(new[] { folder.Name + "/", "└─ photo.jpg" }, list.Items.Cast<PreviewRow>().Select(row => row.Text));
             var selected = list.Items[1];
             var before = list.ItemsSource;
             list.SelectedItem = selected;
@@ -70,7 +192,7 @@ public sealed class EditorTests
             Assert.Empty(second.Nodes);
             Assert.Equal(2, tabs.Items.Count);
             Click("Paste");
-            Assert.Equal(NodeKind.Scan, Assert.Single(second.Nodes).Definition.Kind);
+            Assert.Equal(NodeKind.Scan, Assert.Single(second.Nodes).Definition.Id);
             PumpUntil(window.Dispatcher, () => editor.Items.Count == 1);
             editor.SelectedItem = second.Nodes[0];
             Click("Cut");
@@ -121,7 +243,7 @@ public sealed class EditorTests
             Assert.Empty(list.Items);
             var preview = Assert.IsType<MenuItem>(window.FindName("RunButton"));
             preview.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-            PumpUntil(window.Dispatcher, () => list.Items.Contains("└─ picture.jpg"));
+            PumpUntil(window.Dispatcher, () => list.Items.Cast<PreviewRow>().Any(row => row.Text == "└─ picture.jpg"));
             editor.DisconnectConnectorCommand!.Execute(current.Nodes[1].Input);
             PumpUntil(window.Dispatcher, () => ProjectFile.Load(path).Graph.Links.Count == 0);
         }
@@ -221,12 +343,12 @@ public sealed class EditorTests
             search.Text = "vArI";
             Assert.Equal(Visibility.Collapsed, hint.Visibility);
             var definition = Assert.IsType<NodeDefinition>(Assert.Single(matches.Items.Cast<object>()));
-            Assert.Equal(NodeKind.Variable, definition.Kind);
+            Assert.Equal(NodeKind.Variable, definition.Id);
             var button = Assert.IsType<Button>(matches.ItemTemplate.LoadContent());
             button.DataContext = definition;
             button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Assert.Equal(new Point(80, 100), graph.Nodes.Last().Location);
-            Assert.Equal(NodeKind.Variable, graph.Nodes.Last().Definition.Kind);
+            Assert.Equal(NodeKind.Variable, graph.Nodes.Last().Definition.Id);
         }
         finally { window.Close(); }
     });
@@ -264,7 +386,7 @@ public sealed class EditorTests
             var template = Assert.IsType<DataTemplate>(window.FindResource("GraphNode"));
             var presenter = new ContentPresenter { Content = scan, ContentTemplate = template };
             presenter.ApplyTemplate();
-            var field = Assert.IsType<TextBox>(template.FindName("ValueField", presenter));
+            var field = FindParameterField(presenter, "EXTENSION");
             Assert.True(field.IsEnabled);
             Assert.True(graph.Connect(variable.Output, scan.ValuePort));
             PumpUntil(window.Dispatcher, () => !field.IsEnabled);
@@ -276,16 +398,38 @@ public sealed class EditorTests
     });
 
     [Fact]
+    public Task RenameReplacementFieldUsesAConnectableStringParameter() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var rename = graph.Add(NodeKind.Rename);
+            var variable = graph.Add(NodeKind.Variable);
+            var template = Assert.IsType<DataTemplate>(window.FindResource("GraphNode"));
+            var presenter = new ContentPresenter { Content = rename, ContentTemplate = template };
+            presenter.ApplyTemplate();
+            var field = FindParameterField(presenter, "REPLACEMENT");
+            field.Text = "foto_{###}";
+            Assert.Equal("foto_{###}", rename.Replacement);
+            Assert.True(graph.Connect(variable.Output, rename.ReplacementPort));
+            PumpUntil(window.Dispatcher, () => !field.IsEnabled);
+            Assert.True(graph.Disconnect(rename.ReplacementPort));
+            PumpUntil(window.Dispatcher, () => field.IsEnabled);
+            Assert.Equal("foto_{###}", field.Text);
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
     public Task PreviewDividerResizesThePanelAndRowsPreserveTreeText() => RunOnSta(() =>
     {
         var window = new MainWindow();
         try
         {
             var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
-            var row = new ContentPresenter { Content = "│  └─ lake.jpg", ContentTemplate = list.ItemTemplate };
-            row.ApplyTemplate();
-            var text = Assert.IsType<TextBlock>(VisualTreeHelper.GetChild(row, 0));
-            Assert.Equal("│  └─ lake.jpg", text.Text);
+            var (prefix, name) = RenderRow(list, new PreviewRow("│  └─ ", "lake.jpg"));
+            Assert.Equal("│  └─ lake.jpg", prefix.Text + name.Text);
 
             var splitter = Assert.IsType<GridSplitter>(window.FindName("PreviewDivider"));
             var grid = Assert.IsType<Grid>(splitter.Parent);
@@ -351,6 +495,60 @@ public sealed class EditorTests
     });
 
     [Fact]
+    public Task HelpMenuOpensTheRegexGuideBelowPropertyReference() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var menu = Assert.IsType<Menu>(window.FindName("MainMenu"));
+            var help = menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "_Help"));
+            var entry = Assert.Single(help.Items.OfType<MenuItem>(), item => Equals(item.Header, "Regex Help"));
+            var reference = help.Items.OfType<MenuItem>().Single(item => Equals(item.Tag, "PropertyReference"));
+            Assert.Equal(help.Items.IndexOf(reference) + 1, help.Items.IndexOf(entry));
+            new System.Windows.Interop.WindowInteropHelper(window).EnsureHandle();
+            Window? guide = null;
+            var inspect = window.Dispatcher.InvokeAsync(() =>
+            {
+                guide = window.OwnedWindows.OfType<Window>().OfType<RegexHelpWindow>().FirstOrDefault();
+                guide?.Close();
+            }, DispatcherPriority.ApplicationIdle);
+            entry.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.True(inspect.Task.IsCompletedSuccessfully);
+            Assert.NotNull(guide);
+            Assert.Equal("Regex Help", guide.Title);
+            var viewer = Assert.IsType<FlowDocumentScrollViewer>(guide.Content);
+            Assert.False(viewer.IsSelectionEnabled);
+            Assert.Same(System.Windows.Input.Cursors.Arrow, viewer.Cursor);
+            var document = viewer.Document;
+            Assert.Equal(800d, viewer.MaxWidth);
+            Assert.Equal(new Thickness(10, 18, 10, 18), document.PagePadding);
+            Assert.Equal(TextAlignment.Left, document.TextAlignment);
+            var text = new System.Windows.Documents.TextRange(document.ContentStart, document.ContentEnd).Text;
+            Assert.Contains("Regex Pattern", text);
+            Assert.Contains("Replacement", text);
+            Assert.Contains("{#}", text);
+            Assert.Contains("{##}", text);
+            Assert.Contains("{###}", text);
+            Assert.DoesNotContain("Rename", text);
+
+            var runs = document.Blocks.OfType<System.Windows.Documents.Paragraph>()
+                .SelectMany(paragraph => paragraph.Inlines.OfType<System.Windows.Documents.Run>()).ToArray();
+            var body = Assert.Single(runs, run => run.Text.StartsWith("A regular expression"));
+            Assert.Equal(12d, body.FontSize);
+            Assert.Equal(new TextBox().FontFamily.Source, body.FontFamily.Source);
+            foreach (var heading in new[] { "REGULAR EXPRESSIONS IN NODEDIR", "Regex Pattern: What to match", "Replacement: What to put in its place", "NUMBERING:" })
+                Assert.Contains(runs, run => run.Text.StartsWith(heading) && run.FontWeight == FontWeights.Bold);
+            var examples = runs.Where(run => run.Text == "Example:").ToArray();
+            Assert.Equal(2, examples.Length);
+            Assert.All(examples, run => Assert.Equal(FontWeights.Bold, run.FontWeight));
+            foreach (var snippet in new[] { @"^draft-(\d+)$", @"\s+", "final-$1", "{###}", "$1_{###}" })
+                Assert.Contains(runs, run => run.Text == snippet && run.FontFamily.Source == "Consolas" && run.Background is SolidColorBrush);
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
     public Task PropertyReferenceLoadsTheNativeTableAndFiltersByCanonicalName() => RunOnSta(() =>
     {
         var window = new PropertyReferenceWindow();
@@ -393,6 +591,114 @@ public sealed class EditorTests
         }
         finally { window.Close(); }
     });
+
+    [Fact]
+    public Task GeneratedBooleanFieldHasOnlyOneConnectionAnchor() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var sort = graph.Nodes[2];
+            var presenter = new ContentPresenter { Content = sort, ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
+            presenter.Measure(new Size(320, 420));
+            presenter.Arrange(new Rect(0, 0, 320, 420));
+            Assert.Single(VisualDescendants(presenter).OfType<Connector>(), connector => ReferenceEquals(connector.DataContext, sort.DescendingPort));
+            var check = Assert.Single(VisualDescendants(presenter).OfType<CheckBox>(), field => Equals(field.Content, "Descending"));
+            Assert.False(sort.Descending);
+            check.IsChecked = true;
+            Assert.True(sort.Descending);
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public Task SortPropertyAutocompleteCommitsTheCanonicalName() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        var host = new Window { ShowInTaskbar = false, Width = 420, Height = 320 };
+        try
+        {
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var sort = graph.Nodes[2];
+            var template = Assert.IsType<DataTemplate>(window.FindResource("GraphNode"));
+            var presenter = new ContentPresenter { Content = sort, ContentTemplate = template };
+            host.Content = presenter;
+            host.Show();
+            var field = FindParameterField(presenter, "WINDOWS PROPERTY");
+            var autocomplete = Assert.IsType<NodeParameterTextBox>(field);
+            field.Focus();
+            Assert.True(field.IsKeyboardFocusWithin);
+            field.SetCurrentValue(TextBox.TextProperty, "horizontalSi");
+            PumpUntil(window.Dispatcher, () => autocomplete.SuggestionPopup?.IsOpen == true);
+            var popup = Assert.IsType<Popup>(autocomplete.SuggestionPopup);
+            var options = Assert.IsType<ListBox>(popup.Child);
+            Assert.Equal("System.Image.HorizontalSize", Assert.IsType<string>(options.Items[0]));
+            Press(System.Windows.Input.Key.Escape);
+            Assert.False(popup.IsOpen);
+            Assert.Equal("horizontalSi", sort.Value);
+            Press(System.Windows.Input.Key.Down);
+            PumpUntil(window.Dispatcher, () => popup.IsOpen);
+            Press(System.Windows.Input.Key.Enter);
+            Assert.Equal("System.Image.HorizontalSize", sort.Value);
+            Assert.False(popup.IsOpen);
+            field.SetCurrentValue(TextBox.TextProperty, "System.Custom.Manual");
+            Assert.Equal("System.Custom.Manual", sort.Value);
+
+            void Press(System.Windows.Input.Key key) => field.RaiseEvent(new System.Windows.Input.KeyEventArgs(
+                System.Windows.Input.Keyboard.PrimaryDevice, PresentationSource.FromVisual(field)!, 0, key)
+                { RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent });
+        }
+        finally { host.Close(); window.Close(); }
+    });
+
+    [Fact]
+    public Task AutocompleteUsesAnInjectedSourceWithoutANodeContext() => RunOnSta(() =>
+    {
+        var field = new NodeParameterTextBox();
+        var host = new Window { ShowInTaskbar = false, Width = 360, Height = 180, Content = field };
+        try
+        {
+            field.SuggestionSource = query => Task.FromResult<IReadOnlyList<string>>([query + "-completed"]);
+            host.Show();
+            field.Focus();
+            Assert.True(field.IsKeyboardFocusWithin);
+            field.Text = "example";
+            PumpUntil(host.Dispatcher, () => field.SuggestionPopup?.IsOpen == true);
+            var options = Assert.IsType<ListBox>(field.SuggestionPopup!.Child);
+            Assert.Equal("example-completed", Assert.Single(options.Items.Cast<string>()));
+            field.SuggestionSource = null;
+            Assert.False(field.SuggestionPopup.IsOpen);
+        }
+        finally { host.Close(); }
+    });
+
+    private static TextBox FindParameterField(ContentPresenter presenter, string name)
+    {
+        presenter.Measure(new Size(320, 420));
+        presenter.Arrange(new Rect(0, 0, 320, 420));
+        return Assert.Single(VisualDescendants(presenter).OfType<TextBox>(), text =>
+            System.Windows.Automation.AutomationProperties.GetName(text) == name);
+    }
+
+    private static IEnumerable<DependencyObject> VisualDescendants(DependencyObject root)
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            yield return child;
+            foreach (var descendant in VisualDescendants(child))
+                yield return descendant;
+        }
+    }
+
+    private static (TextBlock Prefix, TextBlock Name) RenderRow(ListBox list, object item)
+    {
+        var presenter = new ContentPresenter { Content = item, ContentTemplate = list.ItemTemplate };
+        presenter.ApplyTemplate();
+        var row = Assert.IsType<StackPanel>(VisualTreeHelper.GetChild(presenter, 0));
+        return (Assert.IsType<TextBlock>(row.Children[0]), Assert.IsType<TextBlock>(row.Children[1]));
+    }
 
     private static void PumpUntil(Dispatcher dispatcher, Func<bool> ready)
     {

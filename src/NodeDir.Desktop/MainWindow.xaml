@@ -10,7 +10,7 @@
     <Window.Resources>
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
-                <ResourceDictionary Source="EditorTheme.xaml" />
+                <ResourceDictionary Source="/NodeDir.Desktop;component/Editor/EditorTheme.xaml" />
             </ResourceDictionary.MergedDictionaries>
             <Style x:Key="CompactMenuHeader" TargetType="MenuItem">
                 <Setter Property="Height" Value="24" />
@@ -82,32 +82,41 @@
                             <ComboBox Margin="0,2,0,6" ItemsSource="{x:Static local:NodeCard.VariableTypes}"
                                       SelectedItem="{Binding VariableType, Mode=TwoWay, NotifyOnSourceUpdated=True}"
                                       Visibility="{Binding IsVariable, Converter={StaticResource ShowWhenTrue}}" AutomationProperties.Name="Variable type" />
-                            <DockPanel Margin="-17,0,0,0" Height="22">
-                                <nodify:Connector DataContext="{Binding ValuePort}" Anchor="{Binding Anchor, Mode=OneWayToSource}" ToolTip="Parameter input · Alt-click to disconnect">
-                                    <nodify:Connector.Style>
-                                        <Style TargetType="nodify:Connector" BasedOn="{StaticResource FileConnector}">
-                                            <Style.Triggers><DataTrigger Binding="{Binding Node.IsVariable}" Value="True"><Setter Property="Visibility" Value="Hidden" /></DataTrigger></Style.Triggers>
-                                        </Style>
-                                    </nodify:Connector.Style>
-                                </nodify:Connector>
-                                <TextBlock Text="{Binding Definition.Label}" Style="{StaticResource Eyebrow}" VerticalAlignment="Center" />
-                            </DockPanel>
-                            <TextBox x:Name="ValueField" Style="{StaticResource NodeField}" Text="{Binding Value, UpdateSourceTrigger=PropertyChanged, NotifyOnSourceUpdated=True}"
-                                     IsEnabled="{Binding ValuePort.IsEditable}" ToolTip="{Binding Value}" AutomationProperties.Name="{Binding Definition.Label}" />
-                            <Button Content="Browse…" Margin="0,6,0,0" Padding="8,4" Click="BrowseFolder" IsEnabled="{Binding ValuePort.IsEditable}"
-                                    Visibility="{Binding IsSource, Converter={StaticResource ShowWhenTrue}}" ToolTip="An empty path uses the system drive." />
-                            <DockPanel Margin="-17,7,0,0" Visibility="{Binding ShowSort, Converter={StaticResource ShowWhenTrue}}">
-                                <nodify:Connector DataContext="{Binding DescendingPort}" Anchor="{Binding Anchor, Mode=OneWayToSource}" Style="{StaticResource FileConnector}" ToolTip="Boolean input" />
-                                <CheckBox Content="Descending" IsEnabled="{Binding DescendingPort.IsEditable}" IsChecked="{Binding Descending, NotifyOnSourceUpdated=True}" VerticalAlignment="Center" />
-                            </DockPanel>
-                            <StackPanel Margin="0,6,0,0" Visibility="{Binding ShowRange, Converter={StaticResource ShowWhenTrue}}">
-                                <DockPanel Margin="-17,0,0,0">
-                                    <nodify:Connector DataContext="{Binding EndPort}" Anchor="{Binding Anchor, Mode=OneWayToSource}" Style="{StaticResource FileConnector}" ToolTip="Integer input" />
-                                    <TextBlock Text="END INDEX" Style="{StaticResource Eyebrow}" VerticalAlignment="Center" />
-                                </DockPanel>
-                                <TextBox Style="{StaticResource NodeField}" Text="{Binding End, UpdateSourceTrigger=PropertyChanged, NotifyOnSourceUpdated=True}"
-                                         IsEnabled="{Binding EndPort.IsEditable}" AutomationProperties.Name="End index" />
-                            </StackPanel>
+                            <ItemsControl ItemsSource="{Binding Fields}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel>
+                                            <DockPanel x:Name="ParameterRow" Margin="-17,0,0,0" Height="22">
+                                                <nodify:Connector x:Name="ParameterConnector" DataContext="{Binding Port}" Anchor="{Binding Anchor, Mode=OneWayToSource}"
+                                                                  Style="{StaticResource FileConnector}" ToolTip="Parameter input · Alt-click to disconnect" />
+                                                <Grid>
+                                                    <TextBlock x:Name="ParameterLabel" Text="{Binding Definition.Label}" Style="{StaticResource Eyebrow}" VerticalAlignment="Center" />
+                                                    <CheckBox x:Name="BooleanParameter" Visibility="Collapsed" Content="{Binding Definition.Label}"
+                                                              IsEnabled="{Binding Port.IsEditable}" IsChecked="{Binding Checked, NotifyOnSourceUpdated=True}" VerticalAlignment="Center" />
+                                                </Grid>
+                                            </DockPanel>
+                                            <StackPanel x:Name="TextParameter">
+                                                <local:NodeParameterTextBox Style="{StaticResource NodeField}" Text="{Binding Value, UpdateSourceTrigger=PropertyChanged, NotifyOnSourceUpdated=True}"
+                                                         SuggestionSource="{Binding SuggestionSource}"
+                                                         IsEnabled="{Binding Port.IsEditable}" ToolTip="{Binding Value}" AutomationProperties.Name="{Binding Definition.Label}" />
+                                                <Button Content="Browse…" Margin="0,6,0,0" Padding="8,4" Click="BrowseFolder" IsEnabled="{Binding Port.IsEditable}"
+                                                        Visibility="{Binding Definition.IsFolder, Converter={StaticResource ShowWhenTrue}}" ToolTip="Choose a folder." />
+                                            </StackPanel>
+                                        </StackPanel>
+                                        <DataTemplate.Triggers>
+                                            <DataTrigger Binding="{Binding Definition.Connectable}" Value="False">
+                                                <Setter TargetName="ParameterConnector" Property="Visibility" Value="Hidden" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding IsBoolean}" Value="True">
+                                                <Setter TargetName="TextParameter" Property="Visibility" Value="Collapsed" />
+                                                <Setter TargetName="ParameterLabel" Property="Visibility" Value="Collapsed" />
+                                                <Setter TargetName="ParameterRow" Property="Margin" Value="-17,7,0,0" />
+                                                <Setter TargetName="BooleanParameter" Property="Visibility" Value="Visible" />
+                                            </DataTrigger>
+                                        </DataTemplate.Triggers>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
                         </StackPanel>
                     </StackPanel>
                 </Border>
@@ -145,6 +154,7 @@
             <MenuItem Header="_Help" Style="{StaticResource CompactMenuHeader}">
                 <MenuItem Header="_Documentation" />
                 <MenuItem Header="_Property Reference" Tag="PropertyReference" Click="MenuAction" />
+                <MenuItem Header="Regex Help" Tag="RegexHelp" Click="MenuAction" />
                 <MenuItem Header="_About" Tag="About" Click="MenuAction" />
             </MenuItem>
         </Menu>
@@ -220,6 +230,20 @@
                         </Style>
                     </nodify:NodifyEditor.ItemContainerStyle>
                 </nodify:NodifyEditor>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="12">
+                    <ToggleButton x:Name="AutomaticPreviewToggle" Style="{StaticResource AutoPreviewButton}"
+                                  Width="34" Height="34" Margin="0,0,8,0" Click="ToggleAutomaticPreview"
+                                  ToolTip="Toggle Auto Preview" AutomationProperties.Name="Toggle Auto Preview" />
+                    <Button x:Name="RunProjectButton" Width="88" Height="34" Padding="4,0" Click="RunProjectClicked"
+                            HorizontalContentAlignment="Center" VerticalContentAlignment="Center" AutomationProperties.Name="Run"
+                            ToolTip="Execute the project and apply file operations.">
+                        <StackPanel Orientation="Horizontal">
+                            <Path x:Name="RunPlayIcon" Width="10" Height="12" Stretch="Fill" Data="M0,0 L9,6 0,12 Z"
+                                  Fill="{Binding Foreground, ElementName=RunProjectButton}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                            <TextBlock x:Name="RunProjectLabel" Text="Run" FontWeight="Bold" FontSize="14" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
                 <Popup x:Name="NodePalette" StaysOpen="False" AllowsTransparency="True" Placement="RelativePoint" PlacementTarget="{Binding ElementName=Editor}">
                     <Border Width="250" Padding="7" Background="#252525" BorderBrush="#505050" BorderThickness="1" CornerRadius="5" PreviewKeyDown="PaletteKey">
                         <StackPanel>
@@ -300,7 +324,22 @@
                             </Style>
                         </ListBox.ItemContainerStyle>
                         <ListBox.ItemTemplate>
-                            <DataTemplate><TextBlock Text="{Binding}" FontFamily="Consolas" FontSize="12" /></DataTemplate>
+                            <DataTemplate>
+                                <StackPanel Orientation="Horizontal" TextElement.FontFamily="Consolas" TextElement.FontSize="12">
+                                    <TextBlock Text="{Binding Prefix}" />
+                                    <TextBlock Text="{Binding Name}">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsPlanned}" Value="True">
+                                                        <Setter Property="Foreground" Value="#78D69B" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                </StackPanel>
+                            </DataTemplate>
                         </ListBox.ItemTemplate>
                     </ListBox>
                 </DockPanel>

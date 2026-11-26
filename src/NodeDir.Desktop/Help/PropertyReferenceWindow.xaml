@@ -5,7 +5,7 @@
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False" Background="#161616" Foreground="#F0F0F0"
         Loaded="LoadReference" Closed="ReferenceClosed">
     <Window.Resources>
-        <ResourceDictionary Source="EditorTheme.xaml" />
+        <ResourceDictionary Source="/NodeDir.Desktop;component/Editor/EditorTheme.xaml" />
     </Window.Resources>
     <Grid Margin="14">
         <Grid.RowDefinitions>

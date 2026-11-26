@@ -2,10 +2,15 @@ using System.IO;
 
 namespace NodeDir.Desktop;
 
+internal sealed record PreviewRow(string Prefix, string Name, bool IsPlanned = false)
+{
+    public string Text => Prefix + Name;
+}
+
 internal static class PreviewTree
 {
     // Paths may include planned outputs that do not exist yet.
-    public static IReadOnlyList<string> Format(IReadOnlyList<string> paths)
+    public static IReadOnlyList<PreviewRow> Format(IReadOnlyList<string> paths, IReadOnlySet<string>? planned = null)
     {
         var roots = new Folder("");
         for (var index = 0; index < paths.Count; index++)
@@ -32,11 +37,12 @@ internal static class PreviewTree
         // A single branch per folder can group files that were interleaved in the node output.
         var position = 0;
         var reordered = rows.Any(row => row.Position != 0 && row.Position != ++position);
-        var lines = new List<string>(rows.Count + (reordered ? 1 : 0));
+        var lines = new List<PreviewRow>(rows.Count + (reordered ? 1 : 0));
         if (reordered)
-            lines.Add("Output order is numbered:");
+            lines.Add(new("", "Output order is numbered:"));
         foreach (var row in rows)
-            lines.Add(reordered && row.Position != 0 ? $"{row.Prefix}[{row.Position}] {row.Name}" : row.Prefix + row.Name);
+            lines.Add(new(reordered && row.Position != 0 ? $"{row.Prefix}[{row.Position}] " : row.Prefix, row.Name,
+                row.Position != 0 && planned?.Contains(paths[row.Position - 1]) == true));
         return lines;
     }
 

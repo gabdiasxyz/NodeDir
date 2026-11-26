@@ -18,12 +18,14 @@ public partial class MainWindow : Window
     private readonly PreviewRunner _previewRunner = new();
     private readonly string _defaultFolder = Path.GetPathRoot(Environment.SystemDirectory)!;
     private IReadOnlyDictionary<NodeCard, NodeResult> _results = new Dictionary<NodeCard, NodeResult>();
-    private IReadOnlyList<string>? _displayedPreviewPaths;
+    private NodeResult? _displayedResult;
     private readonly List<NodeCard> _selectionOrder = [];
     private NodeCard? LastSelectedNode => _selectionOrder.LastOrDefault() ?? Editor.SelectedItem as NodeCard;
     private CancellationTokenSource? _currentPreview;
     private string? _previewError;
+    private string? _runSummary;
     private bool _switching;
+    private bool _running;
 
     public ICommand ConnectCommand { get; }
     public ICommand DisconnectCommand { get; }
@@ -54,10 +56,10 @@ public partial class MainWindow : Window
         };
 
         NodeCard? previous = null;
-        foreach (var definition in NodeDefinition.All.Where(node => node.Kind != NodeKind.Variable))
+        foreach (var kind in new[] { NodeKind.GoTo, NodeKind.Scan, NodeKind.Sort, NodeKind.GroupRange })
         {
-            var index = (int)definition.Kind;
-            var node = initialGraph.Add(definition.Kind, new Point(225 * index, 22 * (index % 2)));
+            var index = initialGraph.Nodes.Count;
+            var node = initialGraph.Add(kind, new Point(225 * index, 22 * (index % 2)));
             if (previous is not null)
                 initialGraph.Connect(previous.Output, node.Input);
             previous = node;
@@ -78,12 +80,12 @@ public partial class MainWindow : Window
 
     private void BrowseFolder(object sender, RoutedEventArgs e)
     {
-        if (((FrameworkElement)sender).DataContext is not NodeCard node)
+        if (((FrameworkElement)sender).DataContext is not NodeField field)
             return;
-        var dialog = new OpenFolderDialog { Title = "Choose the source folder" };
+        var dialog = new OpenFolderDialog { Title = "Choose a folder" };
         if (dialog.ShowDialog(this) != true)
             return;
-        node.Value = dialog.FolderName;
+        field.Value = dialog.FolderName;
         GraphEdited();
     }
 
@@ -111,7 +113,7 @@ public partial class MainWindow : Window
 
     private void GraphEdited()
     {
-        if (_switching || _active is null)
+        if (_running || _switching || _active is null)
             return;
         MarkDirty();
         InvalidatePreview();
@@ -122,26 +124,62 @@ public partial class MainWindow : Window
     private void QueueAutomaticPreview()
     {
         _refresh.Stop();
-        if (_active is { PreviewAuthorized: true, Options.AutomaticPreview: true })
+        if (!_running && _active is { PreviewAuthorized: true, Options.AutomaticPreview: true })
             _refresh.Start();
     }
 
-    private async Task RefreshPreview(bool explicitlyRequested = false)
+    private void ToggleAutomaticPreview(object sender, RoutedEventArgs e)
+    {
+        if (_running || _active is not { } tab)
+            return;
+        var enabled = AutomaticPreviewToggle.IsChecked == true;
+        if (tab.Options.AutomaticPreview != enabled)
+        {
+            tab.Options = tab.Options with { AutomaticPreview = enabled };
+            MarkDirty();
+        }
+        if (enabled)
+            tab.PreviewAuthorized = true;
+        else
+            CancelPreview();
+        QueueAutomaticPreview();
+        ShowPreview();
+    }
+
+    private async void RunProjectClicked(object sender, RoutedEventArgs e) =>
+        await RefreshPreview(runProject: true);
+
+    private async Task RefreshPreview(bool explicitlyRequested = false, bool runProject = false)
     {
         _refresh.Stop();
-        if (_active is not { } tab || (!explicitlyRequested && !tab.PreviewAuthorized))
+        if (_running || _active is not { } tab ||
+            (!runProject && !explicitlyRequested && (!tab.PreviewAuthorized || !tab.Options.AutomaticPreview)))
             return;
-        tab.PreviewAuthorized = true;
+        if (explicitlyRequested)
+            tab.PreviewAuthorized = true;
         InvalidatePreview();
         using var request = new CancellationTokenSource();
         _currentPreview = request;
+        if (runProject)
+        {
+            _running = true;
+            NodePalette.IsOpen = false;
+            Editor.IsEnabled = MainMenu.IsEnabled = ProjectTabs.IsEnabled = false;
+        }
         ShowPreview();
         try
         {
-            var evaluate = tab.Graph.Capture(_defaultFolder, request.Token, ProjectFolder(tab));
-            var results = await _previewRunner.RunAsync(_ => evaluate(), request.Token);
+            var folder = ProjectFolder(tab);
+            var evaluate = runProject ? tab.Graph.CaptureRun(_defaultFolder, request.Token, folder)
+                : tab.Graph.Capture(_defaultFolder, request.Token, folder);
+            var results = runProject ? await Task.Run(evaluate, request.Token)
+                : await _previewRunner.RunAsync(_ => evaluate(), request.Token);
             if (_currentPreview == request)
+            {
                 _results = results;
+                if (runProject)
+                    _runSummary = SummarizeRun(results.Values);
+            }
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested)
         {
@@ -149,12 +187,17 @@ public partial class MainWindow : Window
         }
         catch (Exception error)
         {
-            Trace.TraceError("NodeDir preview failed: {0}", error);
+            Trace.TraceError("NodeDir {0} failed: {1}", runProject ? "run" : "preview", error);
             if (_currentPreview == request)
                 _previewError = error.GetBaseException().Message;
         }
         finally
         {
+            if (runProject)
+            {
+                _running = false;
+                Editor.IsEnabled = MainMenu.IsEnabled = ProjectTabs.IsEnabled = true;
+            }
             if (_currentPreview == request)
             {
                 _currentPreview = null;
@@ -168,6 +211,7 @@ public partial class MainWindow : Window
         CancelPreview();
         _results = new Dictionary<NodeCard, NodeResult>();
         _previewError = null;
+        _runSummary = null;
     }
 
     private void CancelPreview()
@@ -181,19 +225,28 @@ public partial class MainWindow : Window
     {
         if (PreviewTitle is null)
             return;
+        AutomaticPreviewToggle.IsChecked = _active is { PreviewAuthorized: true, Options.AutomaticPreview: true };
+        AutomaticPreviewToggle.IsEnabled = RunProjectButton.IsEnabled = _active is not null && !_running;
+        RunProjectLabel.Text = _running ? "Running…" : "Run";
         var node = LastSelectedNode;
         PreviewTitle.Text = node is null ? "Node output" : $"> {node.Definition.Name}";
         PreviewMessage.Text = _active?.SaveError ?? "";
+        AppendMessage(_runSummary);
         var result = node is null ? null : _results.GetValueOrDefault(node);
-        if (!ReferenceEquals(_displayedPreviewPaths, result?.Files))
+        if (!ReferenceEquals(_displayedResult, result))
         {
-            _displayedPreviewPaths = result?.Files;
-            PreviewFiles.ItemsSource = _displayedPreviewPaths is { Count: > 0 } paths ? PreviewTree.Format(paths) : null;
+            _displayedResult = result;
+            PreviewFiles.ItemsSource = result is { Files.Count: > 0 } ? PreviewTree.Format(result.Files, result.PlannedFiles) : null;
         }
         if (_previewError is not null)
         {
             PreviewStatus.Text = "Preview unavailable";
             AppendMessage(_previewError);
+            return;
+        }
+        if (_running)
+        {
+            PreviewStatus.Text = "Running project…";
             return;
         }
         if (node is null)
@@ -206,16 +259,42 @@ public partial class MainWindow : Window
             PreviewStatus.Text = _currentPreview is not null || _refresh.IsEnabled ? "Recalculating…" : "Choose Project → Run Preview. No files will be changed.";
             return;
         }
-        PreviewStatus.Text = result.Error is not null ? "Preview unavailable" : result.Scalar is not null
+        var plannedCount = result.PlannedFiles is { } planned ? result.Files.Count(planned.Contains) : 0;
+        PreviewStatus.Text = result.Error is not null ? "Output unavailable" : result.Scalar is not null
             ? $"{node.VariableType}: {(result.Scalar.Length == 0 ? "\"\"" : result.Scalar)}" : result.Files.Count == 0
-            ? "No matching files" : $"{result.Files.Count:N0} {(result.Files.Count == 1 ? "file" : "files")}";
+            ? "No matching files" : plannedCount > 0 ? $"{result.Files.Count:N0} {(result.Files.Count == 1 ? "file" : "files")} ({plannedCount:N0} planned)"
+            : $"{result.Files.Count:N0} {(result.Files.Count == 1 ? "file" : "files")}";
         AppendMessage(result.Error ?? result.Warning);
+        if (result.Effect is { Diagnostics.Count: > 0 } effect)
+            AppendMessage(FormatDiagnostics(effect));
     }
 
     private void AppendMessage(string? message)
     {
         if (!string.IsNullOrEmpty(message))
             PreviewMessage.Text = string.IsNullOrEmpty(PreviewMessage.Text) ? message : PreviewMessage.Text + "\n" + message;
+    }
+
+    private static string FormatDiagnostics(NodeEffect effect)
+    {
+        const int limit = 8;
+        var messages = effect.Diagnostics.Take(limit).Select(item => $"{(item.Skipped ? "Skipped" : "Failed")}: {item.Path} — {item.Reason}");
+        if (effect.Diagnostics.Count > limit)
+            messages = messages.Append($"{effect.Diagnostics.Count - limit:N0} more {effect.Action.ToLowerInvariant()} notices.");
+        return string.Join("\n", messages);
+    }
+
+    private static string SummarizeRun(IEnumerable<NodeResult> results)
+    {
+        var summary = "Run finished.";
+        foreach (var operation in results.Select(result => result.Effect).OfType<NodeEffect>().GroupBy(effect => (effect.Action, effect.Verb)))
+        {
+            var diagnostics = operation.SelectMany(effect => effect.Diagnostics).ToArray();
+            summary += $" {operation.Key.Action}: {operation.Sum(effect => effect.Succeeded):N0} {operation.Key.Verb}, " +
+                $"{diagnostics.Count(item => item.Skipped):N0} skipped, {diagnostics.Count(item => !item.Skipped):N0} failed.";
+        }
+        var errors = results.Count(result => result.Error is not null);
+        return errors == 0 ? summary : $"{summary} Node errors: {errors:N0}.";
     }
 
     private sealed class EditorCommand(Action<object?> execute, Predicate<object?>? canExecute = null) : ICommand

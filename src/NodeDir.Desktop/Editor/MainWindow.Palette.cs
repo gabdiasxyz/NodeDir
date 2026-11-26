@@ -38,7 +38,7 @@ public partial class MainWindow
         if (NodeMatches is null || NodeSearch is null)
             return;
         var terms = NodeSearch.Text.Split(' ', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        NodeMatches.ItemsSource = NodeDefinition.All.Where(node => terms.All(term =>
+        NodeMatches.ItemsSource = NodeRegistry.All.Where(node => terms.All(term =>
             node.Name.Contains(term, StringComparison.OrdinalIgnoreCase) ||
             node.Description.Contains(term, StringComparison.OrdinalIgnoreCase))).ToArray();
         NodeMatches.SelectedIndex = NodeMatches.Items.Count == 0 ? -1 : 0;
@@ -76,7 +76,7 @@ public partial class MainWindow
         if (_active is null)
             return;
         NodePalette.IsOpen = false;
-        Editor.SelectedItem = _graph.Add(definition.Kind, _paletteLocation);
+        Editor.SelectedItem = _graph.Add(definition.Id, _paletteLocation);
         Editor.Focus();
         GraphEdited();
     }

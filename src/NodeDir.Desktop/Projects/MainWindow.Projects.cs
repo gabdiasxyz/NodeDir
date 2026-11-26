@@ -32,7 +32,7 @@ public partial class MainWindow
         };
         Closing += (_, e) =>
         {
-            if (IsLoaded && _projects.Any(tab => !ConfirmClose(tab)))
+            if (_running || (IsLoaded && _projects.Any(tab => !ConfirmClose(tab))))
                 e.Cancel = true;
         };
         Closed += (_, _) => _autosave.Stop();
@@ -143,7 +143,7 @@ public partial class MainWindow
             var working = ProjectFile.Save(path, tab.Graph, tab.Options, previousFolder);
             if (!string.Equals(previousFolder, Path.GetDirectoryName(path), StringComparison.OrdinalIgnoreCase))
                 for (var index = 0; index < working.Nodes.Length; index++)
-                    tab.Graph.Nodes[index].Value = working.Nodes[index].Value;
+                    tab.Graph.Nodes[index].SetParameters(working.Nodes[index].Parameters);
             tab.SaveError = null;
             tab.Path = path;
             tab.MarkSaved(Path.GetFileNameWithoutExtension(path));

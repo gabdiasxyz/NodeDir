@@ -1,0 +1,214 @@
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace NodeDir.Core;
+
+// Keys identify directory entries, not the file contents: distinct hard links remain distinct.
+public sealed class FileEntryKeys
+{
+    private readonly Dictionary<string, string?> _folders = new(StringComparer.OrdinalIgnoreCase);
+
+    public string GetKey(string file)
+    {
+        file = Path.GetFullPath(NormalDriveSpelling(file));
+        return Path.GetDirectoryName(file) is { } folder ? Path.Combine(GetFolderKey(folder), Path.GetFileName(file)) : file;
+    }
+
+    public string GetFolderKey(string folder)
+    {
+        folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(NormalDriveSpelling(folder)));
+        return ResolveLocalFolder(folder) ?? folder;
+    }
+
+    internal const string UnverifiedDestination = "The destination is not a verified local path. Use Run to check it.";
+    private const string NetworkCopyDestination = "Copy does not support network destinations. Choose a local folder.";
+    private const string LocalCopyDestination = "Copy requires a verified local destination. Choose a local folder.";
+
+    internal sealed record FolderProbe(Func<string, string?> DriveMapping, Func<string, FileAttributes?> Attributes,
+        Func<string, string?> LinkTarget);
+    private static readonly FolderProbe RealFolderProbe = new(ReadDriveMapping, FileSafety.ReadAttributes,
+        folder => new DirectoryInfo(folder).LinkTarget);
+
+    internal static (string Destination, string FolderKey) GetCopyFolder(string folder, string pathBase, bool preview, FolderProbe? probe = null)
+    {
+        probe ??= RealFolderProbe;
+        try
+        {
+            var destination = NormalizeCopyFolder(folder, pathBase, probe);
+            var ordinary = NormalDriveSpelling(destination);
+            var key = ResolveLocalPath(ordinary, probe, forCopy: true) ?? throw new PreviewDeferredException(UnverifiedDestination);
+            if (preview && destination != ordinary)
+                throw new PreviewDeferredException(UnverifiedDestination);
+            // Preserve the extended spelling for Run and for reporting its outputs.
+            return (destination, key);
+        }
+        catch (PreviewDeferredException) when (!preview)
+        {
+            throw new IOException(LocalCopyDestination);
+        }
+    }
+
+    private static string NormalizeCopyFolder(string folder, string pathBase, FolderProbe probe)
+    {
+        var usesBase = !Path.IsPathFullyQualified(folder);
+        if (OperatingSystem.IsWindows() && (IsUnc(folder) || (usesBase && IsUnc(pathBase))))
+            throw new IOException(NetworkCopyDestination);
+        var ordinary = NormalDriveSpelling(folder);
+        var ordinaryBase = usesBase ? NormalDriveSpelling(pathBase) : pathBase;
+        if (OperatingSystem.IsWindows() && (ordinary.Contains('~') || (usesBase && ordinaryBase.Contains('~'))))
+        {
+            // Check the mapping before normalization could expand a short name on that drive.
+            var root = Path.GetPathRoot(ordinary);
+            root = root is { Length: >= 2 } && root[1] == ':' ? root[..2] : Path.GetPathRoot(ordinaryBase);
+            if (root is { Length: >= 2 } && root[1] == ':')
+                _ = IsVerifiedLocalRoot(root[..2] + "\\", probe, forCopy: true);
+        }
+        var normalized = NormalizePreviewFolder(ordinary, ordinaryBase);
+        return ordinary == folder && ordinaryBase == pathBase ? normalized
+            : Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder, pathBase));
+
+        static bool IsUnc(string path)
+        {
+            path = path.Replace('/', '\\');
+            if (path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal) ||
+                path.StartsWith(@"\??\", StringComparison.Ordinal))
+                return path.AsSpan(4).StartsWith(@"UNC\", StringComparison.OrdinalIgnoreCase);
+            return path.StartsWith(@"\\", StringComparison.Ordinal);
+        }
+    }
+
+    internal static string GetPreviewFolderKey(string folder)
+    {
+        var path = NormalizePreviewFolder(NormalDriveSpelling(folder), Environment.CurrentDirectory);
+        try { return ResolveLocalPath(path, RealFolderProbe) ?? throw new PreviewDeferredException(UnverifiedDestination); }
+        catch (Exception error) when (error is not PreviewDeferredException && FileSafety.IsFileError(error))
+        {
+            throw new PreviewDeferredException(UnverifiedDestination, error);
+        }
+    }
+
+    internal static string NormalizePreviewFolder(string folder, string pathBase)
+    {
+        // Do not reinterpret extended/device paths as normal drive paths. Full-path normalization
+        // can also look up DOS short names through the filesystem.
+        if (OperatingSystem.IsWindows() && (IsUnsupported(folder) || (!Path.IsPathFullyQualified(folder) && IsUnsupported(pathBase))))
+            throw new PreviewDeferredException(UnverifiedDestination);
+        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder, pathBase));
+
+        static bool IsUnsupported(string path) => path.Contains('~') || path.StartsWith(@"\??\", StringComparison.Ordinal) ||
+            (path.Length >= 2 && path[0] is '\\' or '/' && path[1] is '\\' or '/');
+    }
+
+    internal static string TrimFolderOperand(string value)
+    {
+        value = value.TrimStart();
+        // Validate before trimming: the end of a verbatim path is part of the name.
+        return NormalDriveSpelling(value) == value ? value.TrimEnd() : value;
+    }
+
+    private static string NormalDriveSpelling(string path)
+    {
+        if (!OperatingSystem.IsWindows() || path.Length < 6 || !char.IsAsciiLetter(path[4]) || path[5] != ':' ||
+            !(path.StartsWith(@"\??\", StringComparison.Ordinal) ||
+              (IsSeparator(path[0]) && IsSeparator(path[1]) && path[2] is '?' or '.' && IsSeparator(path[3]))))
+            return path;
+
+        var normal = path[4..];
+        // Only remove the prefix for an absolute drive path with ordinary Win32 names.
+        // Keep the caller's spelling for I/O; this spelling is for identity comparisons only.
+        if (!path.StartsWith(@"\\?\", StringComparison.Ordinal) || normal.Length < 3 || normal[2] != '\\' ||
+            (normal.Length > 3 && Path.TrimEndingDirectorySeparator(normal)[3..].Split('\\')
+                .Any(name => name.Length == 0 || !FileSafety.IsValidFilename(name))))
+            throw new ArgumentException("Unsupported verbatim drive path. Use an absolute drive path with ordinary file and folder names.");
+        return normal;
+
+        static bool IsSeparator(char c) => c is '\\' or '/';
+    }
+
+    private static string? ResolveLocalPath(string path, FolderProbe probe, int links = 0, bool forCopy = false)
+    {
+        if (links >= 40)
+            return null;
+        var names = new Stack<string>();
+        while (Path.GetDirectoryName(path) is { } parent)
+        {
+            names.Push(Path.GetFileName(path));
+            path = parent;
+        }
+        if (!IsVerifiedLocalRoot(path, probe, forCopy))
+            return forCopy ? throw new IOException(LocalCopyDestination) : null;
+        foreach (var name in names)
+        {
+            if (!FileSafety.IsValidFilename(name))
+                return null;
+            var folder = Path.Combine(path, name);
+            // Check just this entry, never a descendant of an unresolved reparse point.
+            if (probe.Attributes(folder) is { } attributes && attributes.HasFlag(FileAttributes.ReparsePoint))
+            {
+                // Use the raw target: constructing a DirectoryInfo for it can normalize an unsafe path.
+                if (!attributes.HasFlag(FileAttributes.Directory) || probe.LinkTarget(folder) is not { } target)
+                    return null;
+                var targetPath = forCopy ? NormalDriveSpelling(NormalizeCopyFolder(target, path, probe)) : NormalizePreviewFolder(target, path);
+                var resolved = ResolveLocalPath(targetPath, probe, links + 1, forCopy);
+                if (resolved is null || probe.Attributes(resolved) is not { } targetAttributes || !targetAttributes.HasFlag(FileAttributes.Directory))
+                    return null;
+                folder = resolved;
+            }
+            path = folder;
+        }
+        return path;
+    }
+
+    private static bool IsVerifiedLocalRoot(string path, FolderProbe probe, bool forCopy)
+    {
+        if (!OperatingSystem.IsWindows())
+            return true;
+        if (path is not [var drive, ':', '\\'] || !char.IsAsciiLetter(drive))
+            return false;
+        const string volumePrefix = @"\Device\HarddiskVolume";
+        if (probe.DriveMapping(path[..2]) is not { } target)
+            return false;
+        if (forCopy && (target.StartsWith(@"\Device\Mup", StringComparison.OrdinalIgnoreCase) ||
+            target.StartsWith(@"\Device\LanmanRedirector", StringComparison.OrdinalIgnoreCase) ||
+            target.StartsWith(@"\Device\WebDavRedirector", StringComparison.OrdinalIgnoreCase) ||
+            target.StartsWith(@"\??\UNC\", StringComparison.OrdinalIgnoreCase)))
+            throw new IOException(NetworkCopyDestination);
+        return target.StartsWith(volumePrefix, StringComparison.OrdinalIgnoreCase) &&
+            target.Length > volumePrefix.Length && target[volumePrefix.Length..].All(char.IsAsciiDigit);
+    }
+
+    private static string? ReadDriveMapping(string drive)
+    {
+        // Inspect the mapping without opening the drive. SUBST and mapped drives are not native volumes.
+        var mapping = new StringBuilder(1024);
+        return QueryDosDevice(drive, mapping, mapping.Capacity) == 0 ? null : mapping.ToString().Split('\0')[0];
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, EntryPoint = "QueryDosDeviceW")]
+    private static extern uint QueryDosDevice(string name, StringBuilder targetPath, int maxChars);
+
+    private string? ResolveLocalFolder(string path, int links = 0)
+    {
+        if (_folders.TryGetValue(path, out var resolved))
+            return resolved;
+        if (links >= 40)
+            throw new IOException("Too many directory links while resolving a selected file.");
+
+        var parent = Path.GetDirectoryName(path);
+        if (parent is null)
+            return _folders[path] = IsLocalRoot(path) ? path : null;
+        if (ResolveLocalFolder(parent, links) is not { } resolvedParent)
+            return _folders[path] = null;
+        var folder = Path.Combine(resolvedParent, Path.GetFileName(path));
+        // A planned folder needn't exist yet; existing parent junctions still matter.
+        // Inspect one link at a time; do not follow paths onto a network share for identity.
+        var info = new DirectoryInfo(folder);
+        if (info.Exists && info.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            return _folders[path] = info.ResolveLinkTarget(returnFinalTarget: false) is { } target
+                ? ResolveLocalFolder(Path.TrimEndingDirectorySeparator(NormalDriveSpelling(target.FullName)), links + 1) : null;
+        return _folders[path] = folder;
+    }
+
+    private static bool IsLocalRoot(string path) => !OperatingSystem.IsWindows() ||
+        (path is [_, ':', '\\'] && new DriveInfo(path).DriveType is DriveType.Fixed or DriveType.Removable or DriveType.Ram or DriveType.CDRom);
+}

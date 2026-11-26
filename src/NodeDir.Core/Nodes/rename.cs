@@ -1,0 +1,140 @@
+using System.Globalization;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace NodeDir.Core;
+
+public static class FileRename
+{
+    private static readonly Regex NumberToken = new(@"\{(#{1,9})\}", RegexOptions.CultureInvariant);
+
+    public sealed record Notice(string Path, string Reason, bool Skipped);
+    public sealed record Batch(IReadOnlyList<string> Files, IReadOnlySet<string> ChangedPaths, IReadOnlyList<Notice> Notices,
+        IReadOnlyList<string> MovedSources);
+
+    public static Batch Plan(IReadOnlyList<string> files, string pattern, string replacement,
+        PathReservations reservations, CancellationToken token, Predicate<string>? isCurrent = null)
+    {
+        ArgumentNullException.ThrowIfNull(reservations);
+        return Process(files, pattern, replacement, reservations, token, isCurrent);
+    }
+
+    public static Batch Execute(IReadOnlyList<string> files, string pattern, string replacement, CancellationToken token,
+        Predicate<string>? isCurrent = null) => Process(files, pattern, replacement, reservations: null, token, isCurrent);
+
+    private static Batch Process(IReadOnlyList<string> files, string pattern, string replacement,
+        PathReservations? reservations, CancellationToken token, Predicate<string>? isCurrent)
+    {
+        if (pattern.Length == 0)
+            throw new ArgumentException("Enter a regular expression such as ^.+$.");
+        var regex = new Regex(pattern, RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(200));
+        var parts = NumberToken.Split(replacement);
+        // Compute names before moving anything; invalid or timed-out regex evaluation is not a partial run.
+        var names = new string[files.Count];
+        for (var i = 0; i < files.Count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var number = i + 1;
+            var stem = Path.GetFileNameWithoutExtension(files[i]);
+            names[i] = parts.Length == 1 ? regex.Replace(stem, replacement)
+                : regex.Replace(stem, match => ExpandReplacement(match, parts, number));
+        }
+
+        var output = new List<string>();
+        var changed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var moved = new List<string>();
+        var notices = new List<Notice>();
+        for (var i = 0; i < files.Count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var source = files[i];
+            var filename = names[i] + Path.GetExtension(source);
+            try
+            {
+                if (isCurrent?.Invoke(source) == false || reservations?.IsVacated(source) == true)
+                    throw new IOException("The selected file was already renamed by an earlier node.");
+                if (reservations is null && (FileSafety.ReadAttributes(source) is not { } attributes || attributes.HasFlag(FileAttributes.Directory)))
+                    throw new FileNotFoundException("The selected file no longer exists as a file.", source);
+                if (filename == Path.GetFileName(source))
+                {
+                    output.Add(source);
+                    continue;
+                }
+                if (names[i].Length == 0 || !FileSafety.IsValidFilename(filename))
+                    throw new ArgumentException("The replacement must produce a valid file name without a directory.");
+                var folder = Path.GetDirectoryName(source)!;
+                var destination = Path.Combine(folder, filename);
+                var caseOnly = OperatingSystem.IsWindows() && string.Equals(source, destination, StringComparison.OrdinalIgnoreCase);
+                var success = reservations is null
+                    ? (caseOnly || FileSafety.ReadAttributes(destination) is null) && FileSafety.TryMoveWithoutOverwrite(source, destination)
+                    : TryPlanRename(reservations, source, destination, folder, caseOnly);
+                if (!success)
+                {
+                    notices.Add(new(source, $"Destination already exists or is already planned: {filename}", Skipped: true));
+                    continue;
+                }
+                output.Add(destination);
+                changed.Add(destination);
+                moved.Add(source);
+            }
+            catch (Exception error) when (error is not PreviewDeferredException && FileSafety.IsFileError(error))
+            {
+                notices.Add(new(source, error.Message, Skipped: false));
+            }
+        }
+        return new(output, changed, notices, moved);
+    }
+
+    private static string ExpandReplacement(Match match, string[] parts, int number)
+    {
+        var text = new StringBuilder();
+        for (var i = 0; i < parts.Length; i++)
+            text.Append(i % 2 == 0 ? match.Result(parts[i])
+                : number.ToString(new string('0', parts[i].Length), CultureInfo.InvariantCulture));
+        return text.ToString();
+    }
+
+    private static bool TryPlanRename(PathReservations reservations, string source, string destination, string folder, bool caseOnly)
+    {
+        if (caseOnly)
+            _ = FileEntryKeys.GetPreviewFolderKey(folder);
+        if (!caseOnly && !reservations.TryReserveUnoccupied(destination, folder))
+            return false;
+        if (!caseOnly)
+            reservations.Vacate(source);
+        return true;
+    }
+}
+
+internal static class RenameNode
+{
+    public static NodeDefinition Definition { get; } = new("rename", "Rename", "Rename", "\uE8AC", "Rename file names with a regular expression",
+        PortType.Files, PortType.Files, [new("value", "REGEX PATTERN", PortType.String, "^.+$"),
+            new("replacement", "REPLACEMENT", PortType.String, "$0")], Evaluate, HasEffects: true);
+
+    private static NodeResult Evaluate(NodeContext context)
+    {
+        if (context.Input is not { } input)
+            return new([], "Connect a file selection to Rename.");
+        var pattern = context.Value("value");
+        var replacement = context.Value("replacement");
+        try
+        {
+            var batch = context.Preview is { } reservations
+                ? FileRename.Plan(input.Files, pattern, replacement, reservations, context.CancellationToken, context.IsCurrent)
+                : FileRename.Execute(input.Files, pattern, replacement, context.CancellationToken, context.IsCurrent);
+            var planned = context.Preview is null ? null : batch.Files.Where(file => batch.ChangedPaths.Contains(file) ||
+                input.PlannedFiles?.Contains(file) == true).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            return new(batch.Files)
+            {
+                Effect = new("Rename", "renamed", batch.ChangedPaths.Count, batch.Notices.Select(n => new NodeDiagnostic(n.Path, n.Reason, n.Skipped)).ToArray()),
+                PlannedFiles = planned is { Count: > 0 } ? planned : null,
+                InvalidatedPaths = batch.MovedSources.Concat(batch.ChangedPaths).ToArray()
+            };
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return new([], "The rename regular expression took too long. Try a simpler pattern.");
+        }
+    }
+}

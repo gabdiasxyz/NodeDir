@@ -12,7 +12,7 @@ public sealed class PreviewTreeTests
             @"C:\Downloads\second.jpg"
         ]);
 
-        Assert.Equal(new[] { "Downloads/", "├─ photo.jpg", "├─ Test/", "│  ├─ photo.jpg", "│  └─ notes.txt", "└─ second.jpg" }, lines);
+        Assert.Equal(new[] { "Downloads/", "├─ photo.jpg", "├─ Test/", "│  ├─ photo.jpg", "│  └─ notes.txt", "└─ second.jpg" }, lines.Select(row => row.Text));
     }
 
     [Fact]
@@ -20,14 +20,14 @@ public sealed class PreviewTreeTests
     {
         Assert.Equal(new[] { "Output order is numbered:", "Downloads/", "├─ Test/", "│  ├─ [1] first.jpg",
             "│  └─ [3] third.jpg", "└─ [2] second.jpg" },
-            PreviewTree.Format([@"C:\Downloads\Test\first.jpg", @"C:\Downloads\second.jpg", @"C:\Downloads\Test\third.jpg"]));
+            PreviewTree.Format([@"C:\Downloads\Test\first.jpg", @"C:\Downloads\second.jpg", @"C:\Downloads\Test\third.jpg"]).Select(row => row.Text));
     }
 
     [Fact]
     public void KeepsSeparateDriveRootsWhenThereIsNoCommonFolder()
     {
         Assert.Equal(new[] { "C:/", "└─ Source/", "   └─ a.txt", "D:/", "└─ Target/", "   └─ a.txt" },
-            PreviewTree.Format([@"C:\Source\a.txt", @"D:\Target\a.txt"]));
+            PreviewTree.Format([@"C:\Source\a.txt", @"D:\Target\a.txt"]).Select(row => row.Text));
     }
 
     [Fact]

@@ -34,6 +34,8 @@ public partial class MainWindow
 
     private async void ExecuteAction(string action)
     {
+        if (_running)
+            return;
         switch (action)
         {
             case "New": AddProject(new ProjectTab($"Untitled {_nextUntitled++}", new WorkflowGraph())); break;
@@ -52,13 +54,14 @@ public partial class MainWindow
             case "Preferences": ShowPreferences(); break;
             case "Hotkeys": ShowHotkeys(); break;
             case "PropertyReference": new PropertyReferenceWindow { Owner = this }.ShowDialog(); break;
+            case "RegexHelp": new RegexHelpWindow { Owner = this }.ShowDialog(); break;
             case "About": MessageBox.Show(this, "NodeDir version 0.0.001", "About NodeDir"); break;
         }
     }
 
     private void HandleKey(object sender, KeyEventArgs e)
     {
-        if (e.IsRepeat)
+        if (_running || e.IsRepeat)
             return;
         var key = ReadKey(e);
         if (key.Key == Key.None)
