@@ -1,7 +1,5 @@
 using System.Collections.ObjectModel;
-using System.IO;
 using System.ComponentModel;
-using System.Runtime.InteropServices;
 using System.Windows;
 
 namespace NodeDir.Desktop;
@@ -126,117 +124,12 @@ public sealed class WorkflowGraph
 
     private Func<IReadOnlyDictionary<NodeCard, NodeResult>> Capture(string defaultFolder, CancellationToken cancellationToken, string? pathBase, bool execute)
     {
-        var inputs = _links.ToDictionary(link => (link.To.Node, link.To.Id), link => link.From.Node);
-        var settings = _nodes.ToDictionary(node => node,
-            node => new Settings(node.Definition, node.CaptureParameters(), node.VariableType));
+        var cards = _nodes.ToArray();
+        var snapshot = this.CaptureData(cards);
         var baseFolder = pathBase ?? Environment.CurrentDirectory;
-        return () => Evaluate(settings, inputs, defaultFolder, baseFolder, execute, cancellationToken);
+        return () => (execute
+            ? WorkflowRunner.Run(snapshot, defaultFolder, baseFolder, cancellationToken)
+            : WorkflowRunner.Preview(snapshot, defaultFolder, baseFolder, cancellationToken))
+            .ToDictionary(pair => cards[pair.Key], pair => pair.Value);
     }
-
-    private static IReadOnlyDictionary<NodeCard, NodeResult> Evaluate(Dictionary<NodeCard, Settings> settings,
-        Dictionary<(NodeCard, string), NodeCard> inputs, string defaultFolder, string pathBase, bool execute, CancellationToken cancellationToken)
-    {
-        var results = new Dictionary<NodeCard, NodeResult>();
-        var pathKeys = new FileEntryKeys();
-        var plannedPaths = execute ? null : new PathReservations(pathKeys);
-        // A cached path may now name a different file if another branch renamed into it.
-        var lastMove = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        var changedFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var resultEpochs = new Dictionary<NodeCard, int>();
-        var epoch = 0;
-        var deferredMutation = false;
-        const string afterDeferred = "An earlier file operation could not be planned. Use Run to see the updated files.";
-        foreach (var node in settings.Keys)
-            EvaluateNode(node);
-        return results;
-
-        NodeResult EvaluateNode(NodeCard node)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (results.TryGetValue(node, out var cached))
-                return cached;
-            var data = settings[node];
-            var parameters = new Dictionary<string, string>(data.Parameters);
-            NodeResult? fileInput = null;
-            Predicate<string>? isCurrent = null;
-            if (data.Definition.HasFileInput && inputs.TryGetValue((node, NodeDefinition.FilesPort), out var filesSource))
-            {
-                fileInput = EvaluateNode(filesSource);
-                if (fileInput.Error is not null)
-                    return results[node] = UpstreamError(node, filesSource, fileInput);
-                var inputEpoch = resultEpochs[filesSource];
-                isCurrent = path => lastMove.GetValueOrDefault(pathKeys.GetKey(path)) <= inputEpoch;
-            }
-            foreach (var parameter in data.Definition.Parameters)
-            {
-                if (!inputs.TryGetValue((node, parameter.Id), out var source))
-                    continue;
-                var input = EvaluateNode(source);
-                if (input.Error is not null)
-                    return results[node] = UpstreamError(node, source, input);
-                if (input.Scalar is not { } scalar)
-                    return results[node] = new([], $"No value for {parameter.Label}.");
-                parameters[parameter.Id] = scalar;
-            }
-            // Even a cached selection may name an entry changed by the unplanned mutation.
-            if (deferredMutation && fileInput is { Files.Count: > 0 })
-                return results[node] = Defer(node, afterDeferred);
-            cancellationToken.ThrowIfCancellationRequested();
-            NodeResult result;
-            try
-            {
-                result = data.Definition.Evaluate(new NodeContext(defaultFolder, pathBase, parameters, fileInput,
-                    plannedPaths, cancellationToken, isCurrent, data.VariableType, execute ? null : ReadPreviewFolder));
-                if (result.InvalidatedPaths.Count > 0)
-                {
-                    epoch++;
-                    foreach (var path in result.InvalidatedPaths)
-                        lastMove[pathKeys.GetKey(path)] = epoch;
-                }
-                if (!execute && result.Effect is not null)
-                    foreach (var path in result.InvalidatedPaths.Concat(result.PlannedFiles?.AsEnumerable() ?? []))
-                        changedFolders.Add(pathKeys.GetFolderKey(Path.GetDirectoryName(path)!));
-            }
-            catch (PreviewDeferredException error) when (!execute)
-            {
-                result = Defer(node, error.Message);
-            }
-            catch (Exception error) when (IsFileError(error))
-            {
-                result = new([], error.GetBaseException().Message);
-            }
-            resultEpochs[node] = epoch;
-            return results[node] = result;
-        }
-
-        IReadOnlyList<string> ReadPreviewFolder(string folder)
-        {
-            if (deferredMutation)
-                throw new PreviewDeferredException(afterDeferred);
-            // A fresh listing would miss planned mutations before filtering, sorting, or indexing.
-            if (changedFolders.Count > 0 && changedFolders.Contains(pathKeys.GetFolderKey(folder)))
-                throw new PreviewDeferredException("An earlier node plans changes in this folder. Use Run to see the updated files.");
-            return FileNodes.ListFolder(folder);
-        }
-
-        NodeResult Defer(NodeCard node, string message)
-        {
-            deferredMutation |= settings[node].Definition.HasEffects;
-            return new([], message) { PreviewDeferred = true };
-        }
-
-        NodeResult UpstreamError(NodeCard node, NodeCard source, NodeResult input) => input.PreviewDeferred
-            ? Defer(node, $"{settings[source].Definition.Name}: {input.Error}")
-            : new([], $"Fix the upstream node: {settings[source].Definition.Name}. {input.Error}");
-    }
-
-    private static bool IsFileError(Exception error) => error switch
-    {
-        AggregateException group => group.Flatten().InnerExceptions.All(IsFileError),
-        IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException
-            or ExternalException or System.Security.SecurityException => true,
-        _ => false
-    };
-
-    private sealed record Settings(NodeDefinition Definition, Dictionary<string, string> Parameters, PortType VariableType);
 }

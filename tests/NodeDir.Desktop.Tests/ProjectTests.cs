@@ -55,7 +55,7 @@ public sealed class ProjectTests
         source.Connect(scan.Output, sort.Input);
         var dest = new WorkflowGraph();
 
-        var pasted = GraphData.Capture(source, [scan, sort]).Insert(dest, new Vector(20, 40));
+        var pasted = source.CaptureData([scan, sort]).Insert(dest, new Vector(20, 40));
         Assert.Equal(new Point(20, 40), pasted[0].Location);
         Assert.NotSame(scan, pasted[0]);
         var link = Assert.Single(dest.Links);

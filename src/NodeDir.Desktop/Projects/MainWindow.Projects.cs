@@ -15,6 +15,7 @@ public partial class MainWindow
     private const string ProjectFilter = "NodeDir project (*.ndir)|*.ndir";
     private readonly ObservableCollection<ProjectTab> _projects = [];
     private readonly ObservableCollection<object> _selectedNodes = [];
+    private readonly ObservableCollection<object> _selectedLinks = [];
     private readonly DispatcherTimer _autosave = new() { Interval = TimeSpan.FromSeconds(2) };
     private ProjectTab? _active;
     private int _nextUntitled = 2;
@@ -23,6 +24,8 @@ public partial class MainWindow
     private void ConfigureWorkspace()
     {
         Editor.SelectedItems = _selectedNodes;
+        Editor.SelectedConnections = _selectedLinks;
+        ConfigureWireMarquee();
         ProjectTabs.ItemsSource = _projects;
         _autosave.Tick += (_, _) =>
         {
@@ -66,6 +69,7 @@ public partial class MainWindow
             NodePalette.IsOpen = false;
             _selectionOrder.Clear();
             _selectedNodes.Clear();
+            _selectedLinks.Clear();
             DataContext = _graph;
             if (_active is { } current)
             {
@@ -218,7 +222,7 @@ public partial class MainWindow
         var nodes = SelectedNodes();
         if (nodes.Length == 0)
             return;
-        try { _clipboard = ProjectFile.ResolveWorkingPaths(GraphData.Capture(_graph, nodes), ProjectFolder(_active)); }
+        try { _clipboard = Core.ProjectFile.ResolveWorkingPaths(_graph.CaptureData(nodes), ProjectFolder(_active)); }
         catch (Exception error) when (IsDocumentError(error)) { ReportError("Copy Nodes", error); return; }
         if (cut)
             DeleteNodes(nodes);
@@ -234,6 +238,21 @@ public partial class MainWindow
         Editor.SelectedItem = null;
         foreach (var node in inserted)
             _selectedNodes.Add(node);
+        GraphEdited();
+    }
+
+    private void DeleteSelection()
+    {
+        var links = _selectedLinks.OfType<NodeLink>().Where(_graph.Links.Contains).ToArray();
+        if (links.Length == 0)
+        {
+            DeleteNodes(SelectedNodes());
+            return;
+        }
+
+        Editor.UnselectAllConnections();
+        foreach (var link in links)
+            _graph.Remove(link);
         GraphEdited();
     }
 

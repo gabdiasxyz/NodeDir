@@ -1,96 +1,65 @@
-﻿using NodeDir.Core;
+using System.Security;
+using System.Text.Json;
+using NodeDir.Core;
 
-var missingExtensions = new SortedSet<string>(StringComparer.Ordinal);
-var emptyExtensions = new SortedSet<string>(StringComparer.Ordinal);
-var commands = new Dictionary<string, (string Usage, Func<string[], Action<FileWorkflow>?> Bind)>
-{
-    ["goto"] = ("<folder>", values => values is [var folder] && !string.IsNullOrWhiteSpace(folder)
-        ? flow => flow.GoTo(folder) : null),
-    ["scan"] = ("<extension>", values => values is [var extension] && FileNodes.IsExtension(extension)
-        ? flow => flow.Scan(extension) : null),
-    ["sort"] = ("<property> <asc/dsc>", values => values is [var property, var order]
-        && !string.IsNullOrWhiteSpace(property) && order is "asc" or "dsc"
-        ? flow => Sort(flow, property, descending: order == "dsc") : null),
-    ["group-range"] = ("<start> <end>", values => values is [var first, var last]
-        && int.TryParse(first, out var start) && start >= 0 && int.TryParse(last, out var end) && end >= start
-        ? flow => flow.GroupRange(start, end) : null)
-};
-
+const string usage = "dotnet run --project src/NodeDir.Cli -- run <.ndir path>";
 if (args is ["--help"] or ["-h"])
 {
-    Console.WriteLine("Usage: <command> [arguments] [-- <command> [arguments] ...]");
-    foreach (var (name, command) in commands)
-        Console.WriteLine($"  {name} {command.Usage}");
+    Console.WriteLine($"Usage: {usage}");
     return 0;
 }
 
-var steps = new List<Action<FileWorkflow>>();
-for (var start = 0; ;)
+if (args is not ["run", var path] || string.IsNullOrWhiteSpace(path) ||
+    !string.Equals(Path.GetExtension(path), ".ndir", StringComparison.OrdinalIgnoreCase))
 {
-    var separator = Array.IndexOf(args, "--", start);
-    var end = separator < 0 ? args.Length : separator;
-    if (start == end)
-        return Error("Expected a command at the start of the pipeline or after --.", 2);
-
-    var name = args[start];
-    if (!commands.TryGetValue(name, out var command))
-        return Error($"Unknown command: {name}", 2);
-
-    var step = command.Bind(args[(start + 1)..end]);
-    if (step is null)
-        return Error($"Invalid Syntax: {name} {command.Usage}", 2);
-
-    steps.Add(step);
-    if (separator < 0)
-        break;
-    start = separator + 1;
+    Console.Error.WriteLine($"Invalid Syntax: {usage}");
+    return 2;
 }
 
+GraphData graph;
+string folder;
 try
 {
-    var flow = new FileWorkflow(Path.GetPathRoot(Environment.SystemDirectory) ?? Path.GetFullPath("/"));
-    foreach (var step in steps)
-        step(flow);
-
-    PrintExtensionWarning("Some files in the current group does not support this property:", missingExtensions);
-    PrintExtensionWarning("Some files in the current group are empty:", emptyExtensions);
-    foreach (var path in flow.Files)
-        Console.WriteLine(path);
-    return 0;
+    (graph, _, folder) = ProjectFile.Load(path);
 }
-catch (ArgumentException error) when (error.ParamName == "property")
+catch (Exception error) when (error is JsonException or InvalidDataException or IOException or
+    UnauthorizedAccessException or ArgumentException or NotSupportedException or SecurityException)
 {
-    return Error(error.Message.Split(Environment.NewLine, 2)[0], 2);
-}
-catch (Exception error) when (error is PlatformNotSupportedException or System.Runtime.InteropServices.COMException)
-{
-    return Error($"Could not sort by Windows property: {error.Message}", 1);
-}
-catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
-{
-    return Error($"Could not list the directory: {error.Message}", 1);
+    Console.Error.WriteLine($"Could not load project: {error.Message}");
+    return 1;
 }
 
-static int Error(string message, int code)
+IReadOnlyDictionary<int, NodeResult> results;
+try
 {
-    Console.Error.WriteLine(message);
-    return code;
+    results = WorkflowRunner.Run(graph, WorkflowRunner.DefaultFolder, folder);
+}
+catch (Exception error)
+{
+    Console.Error.WriteLine($"Could not finish project run: {error.GetBaseException().Message}");
+    return 1;
 }
 
-void Sort(FileWorkflow flow, string property, bool descending)
+var failed = false;
+foreach (var (index, result) in results)
 {
-    var (missing, empty) = flow.Sort(property, descending);
-    missingExtensions.UnionWith(missing.Select(Extension));
-    emptyExtensions.UnionWith(empty.Select(Extension));
+    var name = $"{NodeRegistry.Get(graph.Nodes[index].Kind).Name} (node {index + 1})";
+    if (result.Error is { } error)
+    {
+        Console.Error.WriteLine($"{name}: {error}");
+        failed = true;
+    }
+    if (result.Warning is { } warning)
+        Console.Error.WriteLine($"{name}: {warning}");
+    if (result.Effect is not { } effect)
+        continue;
+    Console.WriteLine($"{name}: {effect.Succeeded} {effect.Verb}.");
+    foreach (var diagnostic in effect.Diagnostics)
+    {
+        Console.Error.WriteLine($"{name}: {(diagnostic.Skipped ? "Skipped" : "Failed")}: {diagnostic.Path}: {diagnostic.Reason}");
+        failed |= !diagnostic.Skipped;
+    }
 }
 
-static string Extension(string path) => Path.GetExtension(path).ToLowerInvariant();
-
-static void PrintExtensionWarning(string message, SortedSet<string> extensions)
-{
-    if (extensions.Count == 0)
-        return;
-
-    var suffix = string.Join(", ", extensions.Where(extension => extension.Length > 0));
-    Console.WriteLine(suffix.Length == 0 ? message : $"{message} {suffix}");
-}
+Console.WriteLine(failed ? "Run finished with errors." : "Run finished.");
+return failed ? 1 : 0;

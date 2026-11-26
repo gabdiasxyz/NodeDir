@@ -108,7 +108,7 @@ public static class FileRename
 
 internal static class RenameNode
 {
-    public static NodeDefinition Definition { get; } = new("rename", "Rename", "Rename", "\uE8AC", "Rename file names with a regular expression",
+    public static NodeDefinition Definition { get; } = new("rename", "Rename", "Rename", "Rename file names with a regular expression",
         PortType.Files, PortType.Files, [new("value", "REGEX PATTERN", PortType.String, "^.+$"),
             new("replacement", "REPLACEMENT", PortType.String, "$0")], Evaluate, HasEffects: true);
 

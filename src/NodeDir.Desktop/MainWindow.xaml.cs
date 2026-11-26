@@ -16,7 +16,7 @@ public partial class MainWindow : Window
     private readonly WorkflowGraph _emptyGraph = new();
     private readonly DispatcherTimer _refresh = new() { Interval = TimeSpan.FromMilliseconds(420) };
     private readonly PreviewRunner _previewRunner = new();
-    private readonly string _defaultFolder = Path.GetPathRoot(Environment.SystemDirectory)!;
+    private readonly string _defaultFolder = WorkflowRunner.DefaultFolder;
     private IReadOnlyDictionary<NodeCard, NodeResult> _results = new Dictionary<NodeCard, NodeResult>();
     private NodeResult? _displayedResult;
     private readonly List<NodeCard> _selectionOrder = [];

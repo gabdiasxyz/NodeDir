@@ -50,6 +50,12 @@ public partial class MainWindow
             InsertPaletteNode(node);
     }
 
+    private void SelectHoveredNode(object sender, MouseEventArgs e)
+    {
+        if (sender is ListBoxItem item)
+            item.IsSelected = true;
+    }
+
     private void PaletteKey(object sender, KeyEventArgs e)
     {
         switch (e.Key)

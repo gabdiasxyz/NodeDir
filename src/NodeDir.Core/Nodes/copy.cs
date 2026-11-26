@@ -109,7 +109,7 @@ public static class FileCopy
 
 internal static class CopyNode
 {
-    public static NodeDefinition Definition { get; } = new("copy", "Copy", "Copy", "\uE8C8", "Copy selected files on Run",
+    public static NodeDefinition Definition { get; } = new("copy", "Copy", "Copy", "Copy selected files on Run",
         PortType.Files, PortType.Files, [new("value", "DESTINATION FOLDER", PortType.String, "", IsFolder: true)], Evaluate, HasEffects: true);
 
     private static NodeResult Evaluate(NodeContext context)

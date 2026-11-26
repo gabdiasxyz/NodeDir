@@ -2,9 +2,9 @@ namespace NodeDir.Core;
 
 internal static class SortNode
 {
-    public static NodeDefinition Definition { get; } = new("sort", "Sort", "Sort", "\uE8CB", "Order by file property",
+    public static NodeDefinition Definition { get; } = new("sort", "Sort", "Sort", "Order by file property",
         PortType.Files, PortType.Files, [new("value", "WINDOWS PROPERTY", PortType.String, "System.FileName", SuggestionSourceId: "windows-property"),
-            new("descending", "Descending", PortType.Boolean, "false")], Evaluate);
+            new("descending", "DESCENDING", PortType.Boolean, "false")], Evaluate);
 
     private static NodeResult Evaluate(NodeContext context)
     {

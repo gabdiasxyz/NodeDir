@@ -19,7 +19,7 @@ public partial class MainWindow
         ("Save", "Save Project", Key.S, ModifierKeys.Control), ("SaveAs", "Save Project As", Key.S, ModifierKeys.Control | ModifierKeys.Shift),
         ("Close", "Close Project", Key.W, ModifierKeys.Control), ("Quit", "Quit", Key.Q, ModifierKeys.Control),
         ("Cut", "Cut Nodes", Key.X, ModifierKeys.Control), ("Copy", "Copy Nodes", Key.C, ModifierKeys.Control),
-        ("Paste", "Paste Nodes", Key.V, ModifierKeys.Control), ("Delete", "Delete Nodes", Key.Delete, ModifierKeys.None),
+        ("Paste", "Paste Nodes", Key.V, ModifierKeys.Control), ("Delete", "Delete Selection", Key.Delete, ModifierKeys.None),
         ("Fit", "Fit Graph", Key.F, ModifierKeys.Control), ("Preview", "Run Preview", Key.F5, ModifierKeys.None),
         ("Preferences", "Preferences", Key.None, ModifierKeys.None), ("Hotkeys", "Hotkeys", Key.None, ModifierKeys.None),
         ("AddNode", "Add Node", Key.Tab, ModifierKeys.None), ("About", "About", Key.None, ModifierKeys.None)
@@ -47,7 +47,7 @@ public partial class MainWindow
             case "Cut": CopyNodes(cut: true); break;
             case "Copy": CopyNodes(cut: false); break;
             case "Paste": PasteNodes(); break;
-            case "Delete": DeleteNodes(SelectedNodes()); break;
+            case "Delete": DeleteSelection(); break;
             case "AddNode": OpenNodePalette(Mouse.GetPosition(Editor)); break;
             case "Fit": Editor.FitToScreen(); break;
             case "Preview": await RefreshPreview(explicitlyRequested: true); break;
@@ -166,7 +166,7 @@ public partial class MainWindow
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(ShortcutPath)!);
-            ProjectFile.WriteAtomically(ShortcutPath, JsonSerializer.Serialize(values));
+            Core.ProjectFile.WriteAtomically(ShortcutPath, JsonSerializer.Serialize(values));
             _shortcuts = values;
             UpdateShortcutLabels();
         }

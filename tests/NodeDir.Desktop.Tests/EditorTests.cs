@@ -354,6 +354,40 @@ public sealed class EditorTests
     });
 
     [Fact]
+    public Task PaletteHoverMovesTheOnlyWhiteOutlineWithoutChangingTheFill() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            window.OpenNodePalette(new Point(80, 100));
+            var matches = Assert.IsType<ListBox>(window.FindName("NodeMatches"));
+            Arrange(matches);
+            var first = Assert.IsType<ListBoxItem>(matches.ItemContainerGenerator.ContainerFromIndex(0));
+            var hovered = Assert.IsType<ListBoxItem>(matches.ItemContainerGenerator.ContainerFromIndex(3));
+
+            hovered.RaiseEvent(new System.Windows.Input.MouseEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0)
+            {
+                RoutedEvent = System.Windows.Input.Mouse.MouseEnterEvent
+            });
+
+            Assert.Equal(3, matches.SelectedIndex);
+            AssertOutline(first, Colors.Transparent);
+            AssertOutline(hovered, Colors.White);
+            matches.SelectedIndex = 1;
+            AssertOutline(hovered, Colors.Transparent);
+            AssertOutline(Assert.IsType<ListBoxItem>(matches.ItemContainerGenerator.ContainerFromIndex(1)), Colors.White);
+        }
+        finally { window.Close(); }
+
+        static void AssertOutline(ListBoxItem item, Color expected)
+        {
+            var frame = Assert.IsType<Border>(item.Template.FindName("PaletteRowFrame", item));
+            Assert.Equal(expected, Assert.IsType<SolidColorBrush>(frame.BorderBrush).Color);
+            Assert.Equal(Colors.Transparent, Assert.IsType<SolidColorBrush>(frame.Background).Color);
+        }
+    });
+
+    [Fact]
     public Task OutputFollowsTheMostRecentlySelectedNode() => RunOnSta(() =>
     {
         var window = new MainWindow();
@@ -444,6 +478,111 @@ public sealed class EditorTests
             grid.Measure(viewport);
             grid.Arrange(new Rect(viewport));
             Assert.Equal(initial + 100, preview.ActualWidth, 1);
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public Task SelectedConnectionsCanBeDeletedWithoutDeletingTheirNodes() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var links = graph.Links.Take(2).ToArray();
+            var variable = graph.Add(NodeKind.Variable);
+            var scan = graph.Add(NodeKind.Scan);
+            Assert.True(graph.Connect(variable.Output, scan.ValuePort));
+            var keep = graph.Links.Except(links).ToArray();
+            var nodes = graph.Nodes.ToArray();
+            _ = new System.Windows.Interop.WindowInteropHelper(window).EnsureHandle();
+            editor.ApplyTemplate();
+            editor.Measure(new Size(900, 600));
+            editor.Arrange(new Rect(0, 0, 900, 600));
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+            var host = Assert.IsType<ConnectionsMultiSelector>(editor.Template.FindName("PART_ConnectionsHost", editor));
+            host.ApplyTemplate();
+            host.Measure(new Size(900, 600));
+            host.Arrange(new Rect(0, 0, 900, 600));
+            var wires = VisualDescendants(host).OfType<ConnectionContainer>().ToArray();
+            Assert.Equal(graph.Links.Count, wires.Length);
+            editor.SelectedItems!.Add(nodes[0]);
+            foreach (var link in links)
+            {
+                var wire = Assert.Single(wires, candidate => ReferenceEquals(candidate.Content, link));
+                Assert.True(wire.IsSelectable);
+                wire.Select(SelectionType.Append);
+                var connection = Assert.IsType<Nodify.Connection>(wire.Connection);
+                Assert.True(BaseConnection.GetIsSelected(connection));
+                Assert.Equal(4, connection.StrokeThickness);
+            }
+            Assert.NotNull(editor.SelectedConnections);
+            Assert.Equal(2, editor.SelectedConnections.Count);
+            var menu = Assert.IsType<Menu>(window.FindName("MainMenu"));
+            var edit = Assert.IsType<MenuItem>(menu.Items[1]);
+            var delete = Assert.Single(edit.Items.OfType<MenuItem>(), item => Equals(item.Tag, "Delete"));
+            delete.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Assert.Equal(keep, graph.Links.ToArray());
+            Assert.Equal(nodes, graph.Nodes.ToArray());
+            Assert.Empty(editor.SelectedConnections);
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public Task DragSelectionCrossingAWireSelectsItWithoutSelectingItsEndpoints() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var links = graph.Links.ToArray();
+            foreach (var link in links.Skip(2))
+                graph.Remove(link);
+            _ = new System.Windows.Interop.WindowInteropHelper(window).EnsureHandle();
+            editor.ApplyTemplate();
+            editor.Measure(new Size(900, 600));
+            editor.Arrange(new Rect(0, 0, 900, 600));
+            var host = Assert.IsType<ConnectionsMultiSelector>(editor.Template.FindName("PART_ConnectionsHost", editor));
+            host.Measure(new Size(900, 600));
+            host.Arrange(new Rect(0, 0, 900, 600));
+            host.UpdateLayout();
+            links[0].From.Anchor = new Point(300, 300);
+            links[0].To.Anchor = new Point(500, 300);
+            links[1].From.Anchor = new Point(300, 380);
+            links[1].To.Anchor = new Point(500, 380);
+            var wires = links.Take(2).Select(link => Assert.IsType<Nodify.Connection>(
+                Assert.IsType<ConnectionContainer>(host.ItemContainerGenerator.ContainerFromItem(link)).Connection)).ToArray();
+            foreach (var visual in wires)
+            {
+                visual.Measure(new Size(900, 600));
+                visual.Arrange(new Rect(0, 0, 900, 600));
+            }
+            var wire = wires[0];
+            Assert.Equal(new Point(300, 300), wire.Source);
+            Assert.Equal(new Point(500, 300), wire.Target);
+
+            editor.BeginSelecting(new Point(390, 290));
+            editor.UpdateSelection(new Point(410, 310));
+            Assert.Equal(new Rect(390, 290, 20, 20), editor.SelectedArea);
+            var items = Assert.IsAssignableFrom<UIElement>(editor.Template.FindName("PART_ItemsHost", editor));
+            var local = new Rect(items.TranslatePoint(editor.SelectedArea.TopLeft, wire), items.TranslatePoint(editor.SelectedArea.BottomRight, wire));
+            Assert.True(wire.RenderedGeometry.StrokeContainsWithDetail(new Pen(wire.Stroke, wire.StrokeThickness), new RectangleGeometry(local)) != IntersectionDetail.Empty,
+                $"Wire geometry {wire.RenderedGeometry.Bounds} did not cross {local}.");
+            editor.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0, System.Windows.Input.MouseButton.Left)
+            {
+                RoutedEvent = System.Windows.Input.Mouse.PreviewMouseUpEvent
+            });
+            editor.EndSelecting();
+            editor.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0, System.Windows.Input.MouseButton.Left)
+            {
+                RoutedEvent = System.Windows.Input.Mouse.MouseUpEvent
+            });
+
+            Assert.Same(links[0], Assert.Single(editor.SelectedConnections!.Cast<NodeLink>()));
+            Assert.Empty(editor.SelectedItems!);
         }
         finally { window.Close(); }
     });
@@ -593,6 +732,91 @@ public sealed class EditorTests
     });
 
     [Fact]
+    public Task NodeLabelsAndConnectorDotsFollowTheCardEdges() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var graph = new WorkflowGraph();
+            foreach (var kind in new[] { NodeKind.Sort, NodeKind.GoTo, NodeKind.Variable })
+            {
+                var node = graph.Add(kind);
+                var presenter = new ContentPresenter { Content = node, ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
+                Arrange(presenter);
+                var card = Assert.IsType<Border>(VisualTreeHelper.GetChild(presenter, 0));
+                var labels = VisualDescendants(card).OfType<TextBlock>().ToArray();
+                var lanes = Assert.Single(VisualDescendants(card).OfType<Grid>(), grid => grid.Name == "FilePorts");
+                var output = Assert.Single(lanes.Children.OfType<TextBlock>(), label => label.Text == (node.IsVariable ? node.VariableType.ToString() : "Files"));
+                var bodyField = VisualDescendants(card).OfType<Control>().First(field => node.IsVariable ? field is ComboBox : field is TextBox);
+                double Left(FrameworkElement item) => item.TranslatePoint(new Point(), card).X;
+                var inset = Left(bodyField);
+                Assert.Equal(inset, card.ActualWidth - Left(output) - output.ActualWidth, 1);
+                if (node.HasFileInput)
+                    Assert.Equal(inset, Left(Assert.Single(labels, label => label.Text == "Files in")), 1);
+                var ports = VisualDescendants(card).OfType<Connector>().Where(port => port.Visibility == Visibility.Visible).ToArray();
+                Assert.Equal(node.Fields.Count(field => field.Definition.Connectable) + (node.HasFileInput ? 2 : 1), ports.Length);
+                foreach (var port in ports)
+                {
+                    var dot = Assert.IsType<System.Windows.Shapes.Ellipse>(port.Template.FindName("PART_Connector", port));
+                    var center = dot.TranslatePoint(new Point(dot.ActualWidth / 2, dot.ActualHeight / 2), card);
+                    var edge = ReferenceEquals(port.DataContext, node.Output) ? card.ActualWidth - card.BorderThickness.Right / 2 : card.BorderThickness.Left / 2;
+                    Assert.InRange(center.X, edge - 0.1, edge + 0.1);
+                    Assert.Equal(13, dot.ActualWidth);
+                    Assert.Equal(13, dot.ActualHeight);
+                    var outerHalf = new Point(center.X + (ReferenceEquals(port.DataContext, node.Output) ? 4 : -4), center.Y);
+                    var hit = VisualTreeHelper.HitTest(presenter, card.TranslatePoint(outerHalf, presenter));
+                    Assert.NotNull(hit);
+                    Assert.True(ReferenceEquals(hit.VisualHit, port) || VisualDescendants(port).Contains(hit.VisualHit));
+                }
+            }
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public Task NodeTitleAndPaletteUseCenteredIconImages() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var graph = new WorkflowGraph();
+            var matches = Assert.IsType<ListBox>(window.FindName("NodeMatches"));
+            var sources = new HashSet<ImageSource>();
+            foreach (var kind in new[] { NodeKind.GoTo, NodeKind.Scan, NodeKind.Sort, NodeKind.GroupRange, NodeKind.Variable, NodeKind.Copy, NodeKind.Rename })
+            {
+                var node = graph.Add(kind);
+                var title = new ContentPresenter { Content = node, ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
+                var palette = new ContentPresenter { Content = node.Definition, ContentTemplate = matches.ItemTemplate };
+                var asset = Assert.IsType<DrawingImage>(window.FindResource($"NodeIcon.{kind}"));
+                Assert.True(sources.Add(asset));
+                foreach (var surface in new[] { title, palette })
+                {
+                    Arrange(surface);
+                    var icon = Assert.Single(VisualDescendants(surface).OfType<Image>());
+                    var label = Assert.Single(VisualDescendants(surface).OfType<TextBlock>(), text => text.Text == node.Definition.Name);
+                    var drawing = Assert.IsType<DrawingImage>(icon.Source);
+                    Assert.Same(asset, drawing);
+                    Assert.False(drawing.Drawing.Bounds.IsEmpty);
+                    double Center(FrameworkElement item) => item.TranslatePoint(new Point(0, item.ActualHeight / 2), surface).Y;
+                    Assert.InRange(Center(icon) - Center(label), -0.1, 0.1);
+                }
+            }
+
+            var futureNode = NodeRegistry.Get(NodeKind.GoTo) with { Id = "future-node" };
+            var fallback = new ContentPresenter { Content = futureNode, ContentTemplate = matches.ItemTemplate };
+            Arrange(fallback);
+            Assert.Same(window.FindResource("NodeIcon.default"), Assert.Single(VisualDescendants(fallback).OfType<Image>()).Source);
+        }
+        finally { window.Close(); }
+    });
+
+    private static void Arrange(FrameworkElement element)
+    {
+        element.Measure(new Size(320, 420));
+        element.Arrange(new Rect(0, 0, 320, 420));
+    }
+
+    [Fact]
     public Task GeneratedBooleanFieldHasOnlyOneConnectionAnchor() => RunOnSta(() =>
     {
         var window = new MainWindow();
@@ -604,10 +828,29 @@ public sealed class EditorTests
             presenter.Measure(new Size(320, 420));
             presenter.Arrange(new Rect(0, 0, 320, 420));
             Assert.Single(VisualDescendants(presenter).OfType<Connector>(), connector => ReferenceEquals(connector.DataContext, sort.DescendingPort));
-            var check = Assert.Single(VisualDescendants(presenter).OfType<CheckBox>(), field => Equals(field.Content, "Descending"));
+            var check = Assert.Single(VisualDescendants(presenter).OfType<CheckBox>(), item => item.Visibility == Visibility.Visible);
+            var property = Assert.Single(VisualDescendants(presenter).OfType<TextBlock>(), label => label.Text == "Windows Property" || label.Text == "WINDOWS PROPERTY");
+            var label = Assert.IsType<TextBlock>(check.Template.FindName("CheckLabel", check));
+            Assert.Equal("DESCENDING", label.Text);
+            Assert.Equal(property.FontFamily, label.FontFamily);
+            Assert.Equal(property.FontSize, label.FontSize);
+            Assert.Equal(property.FontWeight, label.FontWeight);
+            Assert.Equal(property.FontStretch, label.FontStretch);
+            Assert.Equal(property.FontStyle, label.FontStyle);
+            Assert.Equal(property.ActualHeight, label.ActualHeight, 1);
+            Assert.Equal(property.Foreground, label.Foreground);
+            var box = Assert.IsType<Border>(check.Template.FindName("CheckFrame", check));
+            var mark = Assert.IsType<System.Windows.Shapes.Path>(check.Template.FindName("CheckMark", check));
+            Assert.Equal(12, box.ActualWidth);
+            Assert.Equal(12, box.ActualHeight);
+            Assert.Equal(Visibility.Collapsed, mark.Visibility);
             Assert.False(sort.Descending);
             check.IsChecked = true;
+            Assert.Equal(Visibility.Visible, mark.Visibility);
             Assert.True(sort.Descending);
+            check.IsChecked = false;
+            Assert.Equal(Visibility.Collapsed, mark.Visibility);
+            Assert.False(sort.Descending);
         }
         finally { window.Close(); }
     });

@@ -2,7 +2,7 @@ namespace NodeDir.Core;
 
 internal static class GroupRangeNode
 {
-    public static NodeDefinition Definition { get; } = new("group-range", "GroupRange", "Group Range", "\uE71D", "Select by position",
+    public static NodeDefinition Definition { get; } = new("group-range", "GroupRange", "Group Range", "Select by position",
         PortType.Files, PortType.Files, [new("value", "START INDEX", PortType.Integer, "0"), new("end", "END INDEX", PortType.Integer, "2")], Evaluate);
 
     private static NodeResult Evaluate(NodeContext context)

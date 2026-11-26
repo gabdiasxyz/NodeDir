@@ -2,7 +2,7 @@ namespace NodeDir.Core;
 
 internal static class ScanNode
 {
-    public static NodeDefinition Definition { get; } = new("scan", "Scan", "Scan", "\uE721", "Filter by extension",
+    public static NodeDefinition Definition { get; } = new("scan", "Scan", "Scan", "Filter by extension",
         PortType.Files, PortType.Files, [new("value", "EXTENSION", PortType.String, ".jpg")], Evaluate);
 
     private static NodeResult Evaluate(NodeContext context)

@@ -1,0 +1,235 @@
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+from tempfile import TemporaryDirectory
+import unittest
+import zlib
+
+ROOT = Path(__file__).resolve().parents[1]
+CLI = ROOT / 'src/NodeDir.Cli/bin/Debug/net10.0/NodeDir.Cli.dll'
+USAGE = 'dotnet run --project src/NodeDir.Cli -- run <.ndir path>'
+
+
+def node(kind, value, **parameters):
+    return {'kind': kind, 'x': 0, 'y': 0, 'parameters': {'value': value, **parameters}}
+
+
+def link(source, target, output='files', input_port='files'):
+    return {'from': source, 'to': target, 'source': output, 'target': input_port}
+
+
+class ProjectRunTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory(prefix='nodedir-run-')
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.folder = self.root / 'project folder'
+        self.folder.mkdir()
+        self.source = self.folder / 'input'
+        self.source.mkdir()
+        self.original = self.source / 'original.txt'
+        self.original.write_bytes(b'original contents')
+        self.output = self.folder / 'output'
+        self.project = self.folder / 'file workflow.ndir'
+
+    def save(self, nodes, links):
+        self.project.write_text(json.dumps({'version': 3, 'options': {},
+                                            'graph': {'nodes': nodes, 'links': links}}), encoding='utf-8')
+        return self.project.read_bytes()
+
+    def copy_graph(self):
+        return [node('goto', './input'), node('copy', './output')], [link(0, 1)]
+
+    def run_cli(self, *args):
+        self.assertTrue(CLI.is_file(), 'Run dotnet build first.')
+        return subprocess.run(['dotnet', str(CLI), *map(str, args)], cwd=self.root, capture_output=True,
+                              text=True, encoding='utf-8', errors='replace', timeout=20)
+
+    def assert_no_effects(self, project_contents):
+        self.assertFalse(self.output.exists())
+        self.assertEqual({p.name: p.read_bytes() for p in self.source.iterdir()},
+                         {'original.txt': b'original contents'})
+        self.assertEqual(self.project.read_bytes(), project_contents)
+
+    def test_run_copies_then_renames_from_another_working_directory(self):
+        # Both dependencies come after the effect in the saved node order.
+        nodes = [node('rename', '^original$', replacement='renamed'), node('copy', './unused'),
+                 node('goto', './input'), node('variable', './output')]
+        nodes[3]['encodedFolderPath'] = True
+        before = self.save(nodes, [link(1, 0), link(2, 1), link(3, 1, 'value', 'value')])
+        result = self.run_cli('run', self.project.relative_to(self.root))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, '')
+        self.assertEqual({p.name: p.read_bytes() for p in self.output.iterdir()},
+                         {'renamed.txt': b'original contents'})
+        self.assertEqual(self.original.read_bytes(), b'original contents')
+        self.assertEqual(self.project.read_bytes(), before)
+        self.assertFalse((self.folder / 'unused').exists())
+        self.assertFalse((self.root / 'output').exists())
+
+    def test_deep_dependencies_observe_earlier_effects_and_finish(self):
+        # The rename reads the independent copy's output through a deep, reverse-ordered chain.
+        self.output.mkdir()
+        depth = 50_000
+        nodes = [node('copy', 'output'), node('rename', '^original$', replacement='renamed'),
+                 *[node('scan', '.txt') for _ in range(depth)], node('goto', 'output'), node('goto', 'input')]
+        before = self.save(nodes, [link(depth + 3, 0), *[link(i + 1, i) for i in range(1, depth + 2)]])
+
+        result = self.run_cli('run', self.project)
+        self.assertEqual(result.returncode, 0, result.stderr[:2000])
+        self.assertEqual(result.stderr, '')
+        self.assertEqual(result.stdout.splitlines(), ['Copy (node 1): 1 copied.', 'Rename (node 2): 1 renamed.',
+                                                      'Run finished.'])
+        self.assertEqual({p.name: p.read_bytes() for p in self.output.iterdir()},
+                         {'renamed.txt': b'original contents'})
+        self.assertEqual(self.original.read_bytes(), b'original contents')
+        self.assertEqual(self.project.read_bytes(), before)
+
+    def test_help_lists_only_the_project_run_syntax(self):
+        result = self.run_cli('--help')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [f'Usage: {USAGE}'])
+        self.assertEqual(result.stderr, '')
+
+    def test_documented_dotnet_run_command_resolves_connected_relative_paths(self):
+        nodes = [node('goto', 'input'), node('copy', ''), node('variable', './output'),
+                 node('rename', '^original$', replacement='renamed')]
+        before = self.save(nodes, [link(0, 1), link(2, 1, 'value', 'value'), link(1, 3)])
+        result = subprocess.run(['dotnet', 'run', '--project', 'src/NodeDir.Cli', '--', 'run', str(self.project)],
+                                cwd=ROOT, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn('Copy (node 2): 1 copied.', result.stdout)
+        self.assertIn('Rename (node 4): 1 renamed.', result.stdout)
+        self.assertEqual({p.name: p.read_bytes() for p in self.output.iterdir()},
+                         {'renamed.txt': b'original contents'})
+        self.assertEqual(self.original.read_bytes(), b'original contents')
+        self.assertEqual(self.project.read_bytes(), before)
+
+    def test_invalid_syntax_never_executes_a_valid_project(self):
+        before = self.save(*self.copy_graph())
+        for args in [(), ('run',), ('run', 'other.json'), ('run', self.project, '--preview'),
+                     ('preview', self.project), ('goto', self.source), ('scan', '.txt'),
+                     ('sort', 'System.Size', 'asc'), ('group-range', '0', '1')]:
+            with self.subTest(args=args):
+                result = self.run_cli(*args)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.stderr.splitlines(), [f'Invalid Syntax: {USAGE}'])
+                self.assertEqual(result.stdout, '')
+                self.assert_no_effects(before)
+
+    def test_missing_project_reports_a_load_error(self):
+        result = self.run_cli('run', self.project)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('Could not load project:', result.stderr)
+        self.assertEqual(result.stdout, '')
+        self.assertFalse(self.output.exists())
+
+    def test_invalid_projects_are_rejected_before_any_effects(self):
+        nodes, links = self.copy_graph()
+        self.save(nodes, links)
+        original = json.loads(self.project.read_bytes())
+        cases = [
+            ('malformed JSON', '{'),
+            ('unknown version', json.dumps({**original, 'version': 99})),
+            ('unknown node', json.dumps({**original, 'graph': {'nodes': [*nodes, node('other', '')], 'links': links}})),
+            ('bad link index', json.dumps({**original, 'graph': {'nodes': nodes, 'links': [*links, link(9, 1)]}})),
+            ('duplicate input', json.dumps({**original, 'graph': {'nodes': nodes, 'links': [*links, link(0, 1)]}})),
+            ('type mismatch', json.dumps({**original, 'graph': {'nodes': nodes, 'links': [link(0, 1, 'files', 'value')]}})),
+            ('independent cycle', json.dumps({**original, 'graph': {
+                'nodes': [*nodes, node('scan', '.txt'), node('scan', '.txt')],
+                'links': [*links, link(2, 3), link(3, 2)]}})),
+            ('absolute folder', json.dumps({**original, 'graph': {
+                'nodes': [nodes[0], node('copy', str(self.output))], 'links': links}})),
+        ]
+        for label, contents in cases:
+            with self.subTest(label=label):
+                self.project.write_text(contents, encoding='utf-8')
+                result = self.run_cli('run', self.project)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('Could not load project:', result.stderr)
+                self.assertEqual(result.stdout, '')
+                self.assert_no_effects(contents.encode('utf-8'))
+
+    def test_node_errors_prevent_dependent_effects(self):
+        before = self.save([node('goto', './missing'), node('copy', 'output')], [link(0, 1)])
+        result = self.run_cli('run', self.project)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('Go To (node 1):', result.stderr)
+        self.assertIn('Copy (node 2): Fix the upstream node: Go To.', result.stderr)
+        self.assert_no_effects(before)
+
+    def test_copy_item_failure_is_reported_as_a_failed_run(self):
+        self.output.write_bytes(b'file occupying the destination folder')
+        before = self.save(*self.copy_graph())
+        result = self.run_cli('run', self.project)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('Copy (node 2): Failed:', result.stderr)
+        self.assertEqual(self.output.read_bytes(), b'file occupying the destination folder')
+        self.assertEqual(self.project.read_bytes(), before)
+
+    def test_copy_collision_does_not_overwrite_or_rename_existing_files(self):
+        self.output.mkdir()
+        (self.output / 'original.txt').write_bytes(b'keep me')
+        nodes, links = self.copy_graph()
+        before = self.save([*nodes, node('rename', '^original$', replacement='renamed')], [*links, link(1, 2)])
+        result = self.run_cli('run', self.project)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Copy (node 2): Skipped:', result.stderr)
+        self.assertEqual({p.name: p.read_bytes() for p in self.output.iterdir()}, {'original.txt': b'keep me'})
+        self.assertEqual(self.original.read_bytes(), b'original contents')
+        self.assertEqual(self.project.read_bytes(), before)
+
+    def test_runs_versions_one_and_two(self):
+        for version in [1, 2]:
+            with self.subTest(version=version):
+                self.project.write_text(json.dumps({'version': version, 'options': {}, 'graph': {
+                    'nodes': [{'kind': 'GoTo', 'value': 'input', 'end': '2'},
+                              {'kind': 'Copy', 'value': f'out-{version}', 'end': '2'}],
+                    'links': [{'from': 0, 'to': 1}],
+                }}), encoding='utf-8')
+                before = self.project.read_bytes()
+                result = self.run_cli('run', self.project.relative_to(self.root))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((self.folder / f'out-{version}' / 'original.txt').read_bytes(), self.original.read_bytes())
+                self.assertEqual(self.project.read_bytes(), before)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows file property handlers required')
+    def test_scan_sort_and_range_feed_copy_in_order(self):
+        (self.source / 'a-small.JPG').write_bytes(b'1')
+        (self.source / 'b-big.jpg').write_bytes(b'22222')
+        (self.source / 'c-medium.jpg').write_bytes(b'333')
+        nodes = [node('goto', 'input'), node('scan', '.jpg'), node('sort', 'System.Size', descending='true'),
+                 node('group-range', '0', end='1'), node('copy', 'output')]
+        self.save(nodes, [link(i, i + 1) for i in range(len(nodes) - 1)])
+        result = self.run_cli('run', self.project)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, '')
+        self.assertEqual({p.name for p in self.output.iterdir()}, {'b-big.jpg', 'c-medium.jpg'})
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows file property handlers required')
+    def test_sort_reports_missing_and_empty_metadata_without_failing(self):
+        (self.source / 'empty.png').touch()
+        (self.source / 'wide.png').write_bytes(make_png(12))
+        nodes = [node('goto', 'input'), node('sort', 'System.Image.HorizontalSize', descending='false'),
+                 node('group-range', '0', end='0'), node('copy', 'output')]
+        self.save(nodes, [link(i, i + 1) for i in range(len(nodes) - 1)])
+        result = self.run_cli('run', self.project)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Sort (node 2): Some files do not provide this property: .txt', result.stderr)
+        self.assertIn('Some files are empty: .png', result.stderr)
+        self.assertEqual({p.name for p in self.output.iterdir()}, {'wide.png'})
+
+
+def make_png(width):
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+    return (b'\x89PNG\r\n\x1a\n'
+            + chunk(b'IHDR', struct.pack('>IIBBBBB', width, 1, 8, 0, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(bytes(width + 1)))
+            + chunk(b'IEND', b''))
+
+
+if __name__ == '__main__':
+    unittest.main()
