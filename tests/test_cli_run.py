@@ -87,6 +87,50 @@ class ProjectRunTests(unittest.TestCase):
         self.assertEqual(self.original.read_bytes(), b'original contents')
         self.assertEqual(self.project.read_bytes(), before)
 
+    def test_queue_at_branch_end_prioritizes_upstream_copy_and_rename(self):
+        earlier = self.folder / 'earlier'
+        earlier.mkdir()
+        (earlier / self.original.name).write_bytes(b'lower priority')
+        before = self.save([
+            node('copy', 'output'), node('goto', 'earlier'), node('run-queue', '20'),
+            node('copy', 'output'), node('goto', 'input'),
+            node('rename', '^original$', replacement='winner'), node('run-queue', '-2'),
+        ], [link(1, 0), link(0, 2), link(4, 3), link(3, 5), link(5, 6)])
+
+        result = self.run_cli('run', self.project)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, '')
+        self.assertEqual(result.stdout.splitlines(), ['Copy (node 4): 1 copied.', 'Rename (node 6): 1 renamed.',
+                                                      'Copy (node 1): 1 copied.', 'Run finished.'])
+        self.assertEqual({p.name: p.read_bytes() for p in self.output.iterdir()},
+                         {'winner.txt': b'original contents', 'original.txt': b'lower priority'})
+        self.assertEqual(self.project.read_bytes(), before)
+
+    def test_invalid_queue_cannot_run_an_independent_copy(self):
+        for value, error in [('1.5', 'Queue Order must be a signed 32-bit integer'),
+                             ('1\0', 'Queue Order must be a signed 32-bit integer'),
+                             ('-2147483649', 'Queue Order must be a signed 32-bit integer'),
+                             ('-1', 'Conflicting Queue Order values')]:
+            with self.subTest(value=value):
+                before = self.save([node('goto', 'input'), node('copy', 'output'), node('run-queue', '0'),
+                                    node('run-queue', value)], [link(0, 1), link(0, 2), link(2, 3)])
+                result = self.run_cli('run', self.project)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stdout, '')
+                self.assertIn(error, result.stderr)
+                self.assert_no_effects(before)
+
+    def test_queue_order_rejects_integer_variable_links(self):
+        variable = node('variable', '1')
+        variable['variableType'] = 'Integer'
+        before = self.save([node('goto', 'input'), node('copy', 'output'), node('run-queue', '0'), variable],
+                           [link(0, 1), link(0, 2), link(3, 2, 'value', 'value')])
+        result = self.run_cli('run', self.project)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('Could not load project: The project contains an invalid connection.', result.stderr)
+        self.assert_no_effects(before)
+
     def test_help_lists_only_the_project_run_syntax(self):
         result = self.run_cli('--help')
         self.assertEqual(result.returncode, 0, result.stderr)

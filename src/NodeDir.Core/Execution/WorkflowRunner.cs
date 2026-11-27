@@ -17,6 +17,8 @@ public static class WorkflowRunner
     {
         var settings = graph.Nodes.Select(node => new Settings(NodeRegistry.Get(node.Kind), node.Parameters, node.VariableType)).ToArray();
         var inputs = graph.Links.ToDictionary(link => (link.To, link.Target), link => link.From);
+        var savedOrder = Enumerable.Range(0, settings.Length);
+        var roots = RunQueueSchedule.Plan(graph, inputs, cancellationToken)?.Concat(savedOrder) ?? savedOrder;
         var results = new Dictionary<int, NodeResult>();
         var pathKeys = new FileEntryKeys();
         var plannedPaths = execute ? null : new PathReservations(pathKeys);
@@ -29,14 +31,14 @@ public static class WorkflowRunner
         const string afterDeferred = "An earlier file operation could not be planned. Use Run to see the updated files.";
         var pending = new Stack<EvaluationFrame>();
         var active = new bool[settings.Length];
-        for (var node = 0; node < settings.Length; node++)
+        foreach (var node in roots)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (results.ContainsKey(node))
                 continue;
             Push(node);
             // Suspend each node at its next input; resolve files before scalar parameters,
-            // depth-first, so that independent branches observe effects in saved node order.
+            // depth-first. A queued terminal pulls its whole branch before the next terminal.
             while (pending.TryPeek(out var frame))
             {
                 var definition = settings[frame.Node].Definition;
@@ -94,8 +96,9 @@ public static class WorkflowRunner
             var node = frame.Node;
             var data = settings[node];
             var fileInput = frame.FileInput;
-            // Even a cached selection may name an entry changed by the unplanned mutation.
-            if (deferredMutation && fileInput is { Files.Count: > 0 })
+            var isQueueMarker = data.Definition.Id == RunQueueNode.Id;
+            // A queue marker does not inspect entries; its consumer still obeys the deferral.
+            if (!isQueueMarker && deferredMutation && fileInput is { Files.Count: > 0 })
                 return Defer(node, afterDeferred);
             cancellationToken.ThrowIfCancellationRequested();
             var inputEpoch = frame.FileInputEpoch;
@@ -123,7 +126,8 @@ public static class WorkflowRunner
             {
                 result = new([], error.GetBaseException().Message);
             }
-            resultEpochs[node] = epoch;
+            // Forwarding an older selection must not make a replacement file look current.
+            resultEpochs[node] = isQueueMarker ? inputEpoch : epoch;
             return result;
         }
 

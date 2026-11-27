@@ -46,6 +46,12 @@
         </DrawingImage.Drawing>
     </DrawingImage>
 
+    <DrawingImage x:Key="NodeIcon.run-queue">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,3 H4 M1,8 H4 M1,13 H4 M8,4 L15,8 L8,12 Z" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+
     <Style x:Key="CenteredNodeIcon" TargetType="Image">
         <Setter Property="Width" Value="14" />
         <Setter Property="Height" Value="14" />
@@ -61,6 +67,7 @@
             <DataTrigger Binding="{Binding Id}" Value="{x:Static local:NodeKind.Variable}"><Setter Property="Source" Value="{StaticResource NodeIcon.variable}" /></DataTrigger>
             <DataTrigger Binding="{Binding Id}" Value="{x:Static local:NodeKind.Copy}"><Setter Property="Source" Value="{StaticResource NodeIcon.copy}" /></DataTrigger>
             <DataTrigger Binding="{Binding Id}" Value="{x:Static local:NodeKind.Rename}"><Setter Property="Source" Value="{StaticResource NodeIcon.rename}" /></DataTrigger>
+            <DataTrigger Binding="{Binding Id}" Value="{x:Static local:NodeKind.RunQueue}"><Setter Property="Source" Value="{StaticResource NodeIcon.run-queue}" /></DataTrigger>
         </Style.Triggers>
     </Style>
 </ResourceDictionary>

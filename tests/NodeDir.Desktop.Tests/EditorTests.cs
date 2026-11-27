@@ -84,6 +84,127 @@ public sealed class EditorTests
         }
     });
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task RunQueueAroundSortMakesPreviewAndRunChooseTheSameCollisionWinner(bool beforeSort) => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-queue-sort-");
+        var window = new MainWindow();
+        try
+        {
+            var slow = folder.CreateSubdirectory("slow");
+            var fast = folder.CreateSubdirectory("fast");
+            var slowFile = Path.Combine(slow.FullName, "a.txt");
+            var fastFile = Path.Combine(fast.FullName, "a.txt");
+            File.WriteAllText(slowFile, "saved first");
+            File.WriteAllText(fastFile, "priority first");
+            File.WriteAllText(Path.Combine(fast.FullName, "z.txt"), "second file");
+            var output = Path.Combine(folder.FullName, "out");
+
+            var graph = new WorkflowGraph();
+            var slowCopy = graph.Add(NodeKind.Copy, new Point(10, 5));
+            slowCopy.Value = "out";
+            var slowSource = graph.Add(NodeKind.GoTo);
+            slowSource.Value = "slow";
+            var fastCopy = graph.Add(NodeKind.Copy, new Point(50, 300));
+            fastCopy.Value = "out";
+            var fastSource = graph.Add(NodeKind.GoTo);
+            fastSource.Value = "fast";
+            var sort = graph.Add(NodeKind.Sort);
+            sort.Descending = true;
+            var marker = graph.Add(NodeKind.RunQueue, new Point(400, 400));
+            marker.Value = "-2";
+
+            Assert.True(graph.Connect(slowSource.Output, slowCopy.Input));
+            var (first, second) = beforeSort ? (marker, sort) : (sort, marker);
+            Assert.True(graph.Connect(fastSource.Output, first.Input));
+            Assert.True(graph.Connect(first.Output, second.Input));
+            Assert.True(graph.Connect(second.Output, fastCopy.Input));
+
+            var project = Path.Combine(folder.FullName, "Sort.ndir");
+            ProjectFile.Save(project, graph, new(AutomaticPreview: false), folder.FullName);
+            window.OpenProject(project);
+            var active = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var manual = Assert.IsType<MenuItem>(window.FindName("RunButton"));
+            var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
+            var message = Assert.IsType<TextBlock>(window.FindName("PreviewMessage"));
+            var status = Assert.IsType<TextBlock>(window.FindName("PreviewStatus"));
+            var rows = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+            editor.SelectedItem = active.Nodes[0];
+            manual.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            PumpUntil(window.Dispatcher, () => message.Text.Contains("already planned"));
+            Assert.Empty(rows.Items);
+            Assert.False(Directory.Exists(output));
+
+            editor.SelectedItem = active.Nodes[2];
+            Assert.Contains("2 planned", status.Text);
+            Assert.Equal(new[] { "z.txt", "a.txt" }, rows.Items.Cast<object>().Skip(1).Select(row => RenderRow(rows, row).Name.Text));
+            run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            PumpUntil(window.Dispatcher, () => run.IsEnabled && rows.Items.Count == 3);
+            Assert.Equal("priority first", File.ReadAllText(Path.Combine(output, "a.txt")));
+            Assert.Equal("saved first", File.ReadAllText(slowFile));
+            Assert.Equal("priority first", File.ReadAllText(fastFile));
+        }
+        finally
+        {
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Theory]
+    [InlineData("wrong", "Queue Order must be a signed 32-bit integer")]
+    [InlineData("2147483648", "Queue Order must be a signed 32-bit integer")]
+    [InlineData("2", "Conflicting Queue Order values")]
+    public Task RunQueueScheduleErrorsReachPreviewAndRunWithoutEffects(string secondOrder, string error) => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-queue-error-");
+        var window = new MainWindow();
+        try
+        {
+            var source = folder.CreateSubdirectory("source");
+            File.WriteAllText(Path.Combine(source.FullName, "file.txt"), "source");
+            var graph = new WorkflowGraph();
+            var goTo = graph.Add(NodeKind.GoTo);
+            goTo.Value = "source";
+            var independent = graph.Add(NodeKind.Copy);
+            independent.Value = "independent";
+            var copy = graph.Add(NodeKind.Copy);
+            copy.Value = "out";
+            var first = graph.Add("run-queue");
+            first.Value = "1";
+            var second = graph.Add("run-queue");
+            second.Value = secondOrder;
+            Assert.True(graph.Connect(goTo.Output, independent.Input));
+            Assert.True(graph.Connect(goTo.Output, copy.Input));
+            Assert.True(graph.Connect(copy.Output, first.Input));
+            Assert.True(graph.Connect(first.Output, second.Input));
+            var project = Path.Combine(folder.FullName, "Queue.ndir");
+            ProjectFile.Save(project, graph, new(), folder.FullName);
+            window.OpenProject(project);
+
+            var manual = Assert.IsType<MenuItem>(window.FindName("RunButton"));
+            var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
+            var message = Assert.IsType<TextBlock>(window.FindName("PreviewMessage"));
+            manual.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            PumpUntil(window.Dispatcher, () => message.Text.Length > 0);
+            Assert.Contains(error, message.Text);
+
+            run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            PumpUntil(window.Dispatcher, () => run.IsEnabled && message.Text.Length > 0);
+            Assert.Contains(error, message.Text);
+            Assert.False(Directory.Exists(Path.Combine(folder.FullName, "independent")));
+            Assert.False(Directory.Exists(Path.Combine(folder.FullName, "out")));
+        }
+        finally
+        {
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
     [Fact]
     public Task WindowBindsNodifyCommandsToTheWorkflowGraph() => RunOnSta(VerifyEditor);
 
@@ -351,6 +472,66 @@ public sealed class EditorTests
             Assert.Equal(NodeKind.Variable, graph.Nodes.Last().Definition.Id);
         }
         finally { window.Close(); }
+    });
+
+    [Fact]
+    public Task RunQueuePaletteInsertsAnIconAndAnEditableLiteralThatRoundTrips() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-queue-palette-");
+        var window = new MainWindow();
+        try
+        {
+            var project = Path.Combine(folder.FullName, "Queue.ndir");
+            var source = new WorkflowGraph();
+            source.Add(NodeKind.GoTo).Value = ".";
+            ProjectFile.Save(project, source, new(Autosave: true, AutomaticPreview: false), folder.FullName);
+            window.OpenProject(project);
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            window.OpenNodePalette(new Point(80, 100));
+            Assert.IsType<TextBox>(window.FindName("NodeSearch")).Text = "run queue";
+            var matches = Assert.IsType<ListBox>(window.FindName("NodeMatches"));
+            var definition = Assert.IsType<NodeDefinition>(Assert.Single(matches.Items.Cast<object>()));
+            var palette = new ContentPresenter { Content = definition, ContentTemplate = matches.ItemTemplate };
+            Arrange(palette);
+            var paletteIcon = Assert.Single(VisualDescendants(palette).OfType<Image>());
+            Assert.NotSame(window.FindResource("NodeIcon.default"), paletteIcon.Source);
+            Assert.False(Assert.IsType<DrawingImage>(paletteIcon.Source).Drawing.Bounds.IsEmpty);
+            var button = Assert.IsType<Button>(matches.ItemTemplate.LoadContent());
+            button.DataContext = definition;
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+            var marker = graph.Nodes.Last();
+            Assert.Equal("run-queue", marker.Definition.Id);
+            var presenter = new ContentPresenter { Content = marker,
+                ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
+            var field = FindParameterField(presenter, "QUEUE ORDER");
+            Assert.Same(paletteIcon.Source, Assert.Single(VisualDescendants(presenter).OfType<Image>()).Source);
+            Assert.Equal("0", field.Text);
+            Assert.True(field.IsEnabled);
+            var parameter = Assert.Single(marker.Fields);
+            Assert.Equal(PortType.Integer, parameter.Definition.Type);
+            Assert.Null(marker.InputPort(parameter.Definition.Id));
+            Assert.Equal(2, VisualDescendants(presenter).OfType<Connector>().Count(c => c.Visibility == Visibility.Visible));
+            field.Text = "-17";
+            Assert.Equal("-17", marker.Value);
+            Assert.True(graph.Connect(graph.Nodes[0].Output, marker.Input));
+
+            var menu = Assert.IsType<Menu>(window.FindName("MainMenu"));
+            var save = Assert.Single(menu.Items.OfType<MenuItem>().SelectMany(item => item.Items.OfType<MenuItem>()),
+                item => Equals(item.Tag, "Save"));
+            save.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            var reloaded = ProjectFile.Load(project).Graph;
+            var savedMarker = reloaded.Nodes.Last();
+            Assert.Equal(marker.Definition.Id, savedMarker.Definition.Id);
+            Assert.Equal(marker.Location, savedMarker.Location);
+            Assert.Equal("-17", savedMarker.Value);
+            Assert.Same(savedMarker.Input, Assert.Single(reloaded.Links).To);
+        }
+        finally
+        {
+            window.Close();
+            folder.Delete(recursive: true);
+        }
     });
 
     [Fact]

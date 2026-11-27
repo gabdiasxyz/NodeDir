@@ -8,7 +8,7 @@ namespace NodeDir.Desktop;
 public static class NodeKind
 {
     public const string GoTo = "goto", Scan = "scan", Sort = "sort", GroupRange = "group-range",
-        Variable = "variable", Copy = "copy", Rename = "rename";
+        Variable = "variable", Copy = "copy", Rename = "rename", RunQueue = "run-queue";
 }
 
 public sealed class NodeCard : INotifyPropertyChanged
