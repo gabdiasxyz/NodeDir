@@ -20,6 +20,7 @@ public partial class MainWindow
         ("Close", "Close Project", Key.W, ModifierKeys.Control), ("Quit", "Quit", Key.Q, ModifierKeys.Control),
         ("Cut", "Cut Nodes", Key.X, ModifierKeys.Control), ("Copy", "Copy Nodes", Key.C, ModifierKeys.Control),
         ("Paste", "Paste Nodes", Key.V, ModifierKeys.Control), ("Delete", "Delete Selection", Key.Delete, ModifierKeys.None),
+        ("Collapse", "Collapse into Subnet", Key.G, ModifierKeys.Control),
         ("Fit", "Fit Graph", Key.F, ModifierKeys.Control), ("Preview", "Run Preview", Key.F5, ModifierKeys.None),
         ("Preferences", "Preferences", Key.None, ModifierKeys.None), ("Hotkeys", "Hotkeys", Key.None, ModifierKeys.None),
         ("AddNode", "Add Node", Key.Tab, ModifierKeys.None), ("About", "About", Key.None, ModifierKeys.None)
@@ -42,12 +43,15 @@ public partial class MainWindow
             case "Open": OpenProjects(); break;
             case "Save": if (_active is { } tab) SaveProject(tab); break;
             case "SaveAs": if (_active is { } copy) SaveProject(copy, saveAs: true); break;
+            case "SaveSubnet": SaveSubnet(); break;
+            case "AddSubnet": AddSubnet(); break;
             case "Close": CloseProject(); break;
             case "Quit": Close(); break;
             case "Cut": CopyNodes(cut: true); break;
             case "Copy": CopyNodes(cut: false); break;
             case "Paste": PasteNodes(); break;
             case "Delete": DeleteSelection(); break;
+            case "Collapse": CollapseSelection(); break;
             case "AddNode": OpenNodePalette(Mouse.GetPosition(Editor)); break;
             case "Fit": Editor.FitToScreen(); break;
             case "Preview": await RefreshPreview(explicitlyRequested: true); break;
@@ -64,13 +68,19 @@ public partial class MainWindow
         if (_running || e.IsRepeat)
             return;
         var key = ReadKey(e);
+        if (key is { Key: Key.Escape, Modifiers: ModifierKeys.None } && !NodePalette.IsOpen && Editor.IsKeyboardFocusWithin &&
+            e.OriginalSource is not (TextBoxBase or ComboBox) && !Editor.IsSelecting && LeaveSubnet())
+        {
+            e.Handled = true;
+            return;
+        }
         if (key.Key == Key.None)
             return;
         var action = _shortcuts.FirstOrDefault(pair => pair.Value == key).Key;
         if (action is null)
             return;
         var editing = e.OriginalSource is TextBoxBase or PasswordBox;
-        var graphAction = action is "Cut" or "Copy" or "Paste" or "Delete";
+        var graphAction = action is "Cut" or "Copy" or "Paste" or "Delete" or "Collapse";
         if ((action == "AddNode" && (_active is null || NodePalette.IsOpen || editing ||
             MainMenu.IsKeyboardFocusWithin || !(Editor.IsKeyboardFocusWithin || Editor.IsMouseOver))) ||
             (graphAction && (editing || !Editor.IsKeyboardFocusWithin)) ||
@@ -208,6 +218,8 @@ public partial class MainWindow
             if (!File.Exists(ShortcutPath) || JsonSerializer.Deserialize<Dictionary<string, Shortcut>>(File.ReadAllText(ShortcutPath)) is not { } saved)
                 return defaults;
             var applied = defaults.ToDictionary(p => p.Key, p => saved.TryGetValue(p.Key, out var value) && Enum.IsDefined(value.Key) ? value : p.Value);
+            if (!saved.ContainsKey("Collapse") && applied.Any(p => p.Key != "Collapse" && p.Value == applied["Collapse"]))
+                applied["Collapse"] = default;
             var assignments = applied.Values.Where(v => v.Key != Key.None).ToArray();
             return assignments.Distinct().Count() == assignments.Length ? applied : defaults;
         }

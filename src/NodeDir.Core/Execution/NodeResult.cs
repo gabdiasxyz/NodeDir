@@ -11,4 +11,19 @@ public sealed record NodeResult(IReadOnlyList<string> Files, string? Error = nul
     public IReadOnlySet<string>? PlannedFiles { get; init; }
     public NodeEffect? Effect { get; init; }
     public IReadOnlyList<string> InvalidatedPaths { get; init; } = [];
+    public IReadOnlyDictionary<string, NodeResult> Ports { get; init; } = new Dictionary<string, NodeResult>();
+    public IReadOnlyDictionary<int, NodeResult>? Children { get; init; }
+    internal IReadOnlyDictionary<string, string>? RelatedFiles { get; init; }
+    internal IReadOnlyDictionary<string, FileIdentity.CopyWitness>? CopyWitnesses { get; init; }
+    internal IReadOnlySet<string>? PlannedRelatedFiles { get; init; }
+    internal int? RelatedEpoch { get; init; }
+
+    public IEnumerable<NodeResult> DescendantsAndSelf()
+    {
+        yield return this;
+        if (Children is not null)
+            foreach (var child in Children.Values)
+                foreach (var result in child.DescendantsAndSelf())
+                    yield return result;
+    }
 }

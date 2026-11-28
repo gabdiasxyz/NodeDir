@@ -1,0 +1,147 @@
+namespace NodeDir.Core;
+
+// Trace demand, not values, through scalar wires. This never evaluates the graph or probes a folder.
+internal sealed class ProjectPaths
+{
+    [Flags]
+    private enum Use { None = 0, Folder = 1, Text = 2 }
+
+    private sealed class Slot
+    {
+        public Use Use { get; set; }
+        public List<Slot> Sources { get; } = [];
+    }
+
+    private sealed record Paths(GraphData Graph, NodePaths[] Nodes);
+    private sealed record NodePaths(Dictionary<string, Slot> Inputs, Dictionary<string, Slot> Outputs,
+        Dictionary<string, Slot> Literals, Paths? Child);
+
+    private readonly Paths _root;
+    private readonly Queue<Slot> _pending = new();
+
+    public ProjectPaths(GraphData data)
+    {
+        _root = Build(data);
+        while (_pending.TryDequeue(out var slot))
+            foreach (var upstream in slot.Sources)
+                Mark(upstream, slot.Use);
+    }
+
+    public GraphData Load(string folder) => Transform(_root, (node, operand, use, value) =>
+    {
+        // Older files only encoded explicit folder operands and opted-in Variables.
+        var explicitFolder = GraphPorts.Describe(node).Parameters.Any(p => p.Id == operand && p.IsFolder);
+        var variable = node.Kind == "variable";
+        if ((variable && node.EncodedFolderPath) || (!variable && use == Use.Folder) || (explicitFolder && node.Network is null))
+            return (ResolveStored(value, folder), variable);
+        return (value, false);
+    });
+
+    public GraphData Working(string source, string target) => Transform(_root, (node, _, use, value) =>
+    {
+        if (!use.HasFlag(Use.Folder) && !node.EncodedFolderPath)
+            return (value, false);
+        var resolved = Path.GetFullPath(FileEntryKeys.TrimFolderOperand(value), source);
+        if (use.HasFlag(Use.Text))
+        {
+            var literal = FileEntryKeys.TrimFolderOperand(value);
+            if (!Path.IsPathFullyQualified(literal) &&
+                !string.Equals(resolved, Path.GetFullPath(literal, target), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Use separate variables for folder paths and text before moving the graph to a different folder.");
+            // Preserve the verbatim string, including separators and whitespace.
+            return (value, node.Kind == "variable" && string.Equals(value, resolved, StringComparison.Ordinal));
+        }
+        return (resolved, node.Kind == "variable");
+    });
+
+    public GraphData Store(GraphData working, string folder) => Transform(_root, (node, _, use, value) =>
+    {
+        var encodedVariable = node.Kind == "variable" && node.EncodedFolderPath;
+        return (encodedVariable || use == Use.Folder ? Relative(value, folder) : value, encodedVariable);
+    }, working, storing: true);
+
+    private Paths Build(GraphData graph)
+    {
+        var nodes = graph.Nodes.Select(BuildNode).ToArray();
+        foreach (var link in graph.Links)
+            if (nodes[link.To].Inputs.TryGetValue(link.Target, out var target) && nodes[link.From].Outputs.TryGetValue(link.Source, out var source))
+                target.Sources.Add(source);
+        return new(graph, nodes);
+    }
+
+    private NodePaths BuildNode(SavedNode node)
+    {
+        var inputs = GraphPorts.Inputs(node).Where(p => p.Type == PortType.String).ToDictionary(p => p.Id, _ => new Slot());
+        var outputs = GraphPorts.Outputs(node).Where(p => p.Type == PortType.String).ToDictionary(p => p.Id, _ => new Slot());
+        var literals = new Dictionary<string, Slot>();
+        var definition = GraphPorts.Describe(node);
+        foreach (var parameter in definition.Parameters.Where(p => p.Type == PortType.String))
+        {
+            var slot = definition.HasVariableOutput && parameter.Id == "value" ? outputs.GetValueOrDefault("value") ?? new()
+                : inputs.GetValueOrDefault(parameter.Id) ?? new();
+            if (parameter.IsFolder)
+                Mark(slot, Use.Folder);
+            else if (node.Network is null && !definition.HasVariableOutput)
+                Mark(slot, Use.Text);
+            if (node.EncodedFolderPath && definition.HasVariableOutput && node.VariableType == PortType.String)
+                Mark(slot, Use.Folder);
+            literals.Add(parameter.Id, slot);
+        }
+        var child = node.Network is { } network ? Build(network) : null;
+        if (child is not null)
+            for (var i = 0; i < child.Nodes.Length; i++)
+            {
+                var boundary = child.Graph.Nodes[i];
+                if (boundary is not { Port.Type: PortType.String })
+                    continue;
+                var id = boundary.Port.Id;
+                if (boundary.Kind == GraphPorts.Input)
+                    child.Nodes[i].Outputs[GraphPorts.Boundary].Sources.Add(inputs[id]);
+                else
+                    outputs[id].Sources.Add(child.Nodes[i].Inputs[GraphPorts.Boundary]);
+            }
+        return new(inputs, outputs, literals, child);
+    }
+
+    private void Mark(Slot slot, Use use)
+    {
+        if ((slot.Use | use) == slot.Use)
+            return;
+        slot.Use |= use;
+        _pending.Enqueue(slot);
+    }
+
+    private static GraphData Transform(Paths paths, Func<SavedNode, string, Use, string, (string Value, bool Encoded)> convert,
+        GraphData? data = null, bool storing = false)
+    {
+        var graph = data ?? paths.Graph;
+        var nodes = new SavedNode[graph.Nodes.Length];
+        for (var i = 0; i < nodes.Length; i++)
+        {
+            var node = graph.Nodes[i];
+            var pathsForNode = paths.Nodes[i];
+            var values = new Dictionary<string, string>(node.Parameters);
+            var encoded = false;
+            foreach (var (operand, slot) in pathsForNode.Literals)
+                if (!string.IsNullOrWhiteSpace(values[operand]))
+                    (values[operand], encoded) = convert(node, operand, slot.Use, values[operand]);
+            var port = node.Port;
+            if (storing && port?.Parameter is { IsFolder: true } parameter)
+                port = port with { Parameter = parameter with { DefaultValue = "" } };
+            nodes[i] = node with { Parameters = values, EncodedFolderPath = encoded, Port = port,
+                Network = pathsForNode.Child is { } child ? Transform(child, convert, node.Network, storing) : null };
+        }
+        return new(nodes, graph.Links);
+    }
+
+    private static string ResolveStored(string value, string folder) => Path.IsPathRooted(value)
+        ? throw new InvalidDataException("Project paths must be relative.") : Path.GetFullPath(value, folder);
+
+    private static string Relative(string path, string folder)
+    {
+        var relative = Path.GetRelativePath(folder, path);
+        if (Path.IsPathRooted(relative))
+            throw new InvalidDataException("Source folders and the project file must be on the same drive.");
+        return relative.Replace('\\', '/');
+    }
+}

@@ -1,0 +1,294 @@
+using System.Runtime.InteropServices;
+
+namespace NodeDir.Core;
+
+internal sealed class WorkflowEvaluation(string defaultFolder, string pathBase, bool execute, CancellationToken token)
+{
+    private readonly FileEntryKeys _keys = new();
+    private PathReservations? _preview;
+    private readonly Dictionary<string, int> _lastChange = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _changedFolders = new(StringComparer.OrdinalIgnoreCase);
+    private int _epoch;
+    private bool _deferredMutation;
+    private const string AfterDeferred = "An earlier file operation could not be planned. Use Run to see the updated files.";
+
+    public IReadOnlyDictionary<int, NodeResult> Evaluate(GraphData graph)
+    {
+        graph.Validate();
+        var plan = Compile(graph, token);
+        _preview = execute ? null : new(_keys);
+        return Run(plan, new Dictionary<string, Signal>()).Results;
+    }
+
+    private static Plan Compile(GraphData graph, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var nodes = graph.Nodes.Select(node => new Settings(node, GraphPorts.Describe(node), GraphPorts.Inputs(node), GraphPorts.Outputs(node),
+            node.Network is { } network ? Compile(network, token) : null)).ToArray();
+        var inputs = graph.Links.ToDictionary(link => (link.To, link.Target));
+        var savedOrder = Enumerable.Range(0, nodes.Length);
+        var roots = RunQueueSchedule.Plan(graph, token)?.Concat(savedOrder) ?? savedOrder;
+        return new(nodes, inputs, roots);
+    }
+
+    internal static void ValidateCollapseOrder(GraphData original, GraphData candidate, int[] selected)
+    {
+        var before = Compile(original, default);
+        var after = Compile(candidate, default);
+        var position = selected[0];
+        var remaining = Enumerable.Range(0, before.Nodes.Length).Except(selected).ToArray();
+        var expanded = StaticOrder(after).SelectMany(index => index == position
+            // Existing subnets are unchanged and execute as units. Ignore only the new boundaries.
+            ? StaticOrder(after.Nodes[position].Child!).Where(inner => inner < selected.Length).Select(inner => selected[inner])
+            : new[] { remaining[index < position ? index : index - 1] });
+        if (!StaticOrder(before).SequenceEqual(expanded))
+            throw new InvalidDataException("Collapsing these nodes would change the workflow execution order. Select a different group.");
+        if (MayReorderEffectsAfterInputError(before, selected))
+            throw new InvalidDataException("Collapsing these nodes could change the workflow execution order after an upstream error. Select a different group.");
+    }
+
+    private static bool MayReorderEffectsAfterInputError(Plan plan, int[] selected)
+    {
+        var inside = selected.ToHashSet();
+        var groupsEffects = selected.Length > 1 && selected.Length < plan.Nodes.Length &&
+            selected.Any(node => HasEffects(plan.Nodes[node]));
+        var pending = new Stack<(int Node, bool ConsumerInside)>();
+        for (var node = 0; node < plan.Nodes.Length; node++)
+        {
+            var data = plan.Nodes[node];
+            var consumerInside = inside.Contains(node);
+            if (!data.ShortCircuitsInputs || (!consumerInside && !groupsEffects))
+                continue;
+            // A failed first (or later) connected input can skip every following dependency.
+            foreach (var port in data.Inputs.Where(port => plan.Links.ContainsKey((node, port.Id))).Skip(1))
+                pending.Push((plan.Links[(node, port.Id)].From, consumerInside));
+        }
+
+        // The wrapper eagerly resolves crossing inputs, including those feeding a skipped
+        // dependency inside the selection. It also groups fallback roots: even if a consumer
+        // skips a selected dependency, another selected node can run the whole group earlier.
+        var visited = new HashSet<(int, bool)>();
+        while (pending.TryPop(out var item))
+        {
+            if (!visited.Add(item))
+                continue;
+            var (node, consumerInside) = item;
+            var data = plan.Nodes[node];
+            if (inside.Contains(node)
+                ? groupsEffects && (!consumerInside || HasEffects(data))
+                : consumerInside && HasEffects(data))
+                return true;
+            foreach (var port in data.Inputs)
+                if (plan.Links.TryGetValue((node, port.Id), out var source))
+                    pending.Push((source.From, consumerInside));
+        }
+        return false;
+
+        static bool HasEffects(Settings data) => data.Child is { } child
+            ? child.Nodes.Any(HasEffects)
+            : data.Definition.HasEffects;
+    }
+
+    // Follow the same roots and port-ordered DFS as Run, without evaluating any nodes.
+    private static IEnumerable<int> StaticOrder(Plan plan)
+    {
+        var completed = new bool[plan.Nodes.Length];
+        var pending = new Stack<Frame>();
+        foreach (var root in plan.Roots)
+        {
+            if (completed[root])
+                continue;
+            pending.Push(new(root));
+            while (pending.TryPeek(out var frame))
+            {
+                var inputs = plan.Nodes[frame.Node].Inputs;
+                if (frame.Next == inputs.Length)
+                {
+                    pending.Pop();
+                    completed[frame.Node] = true;
+                    yield return frame.Node;
+                }
+                else if (plan.Links.TryGetValue((frame.Node, inputs[frame.Next++].Id), out var source) && !completed[source.From])
+                    pending.Push(new(source.From));
+            }
+        }
+    }
+
+    private NetworkResult Run(Plan plan, IReadOnlyDictionary<string, Signal> external)
+    {
+        var results = new Dictionary<int, NodeResult>();
+        var values = new Dictionary<(int, string), Signal>();
+        var exports = new Dictionary<string, Signal>();
+        var pending = new Stack<Frame>();
+        foreach (var node in plan.Roots)
+        {
+            token.ThrowIfCancellationRequested();
+            if (results.ContainsKey(node))
+                continue;
+            Push(node);
+            while (pending.TryPeek(out var frame))
+            {
+                token.ThrowIfCancellationRequested();
+                var data = plan.Nodes[frame.Node];
+                if (frame.Next == data.Inputs.Length)
+                {
+                    EvaluateReady(frame, data);
+                    continue;
+                }
+                var port = data.Inputs[frame.Next];
+                if (plan.Links.TryGetValue((frame.Node, port.Id), out var source))
+                {
+                    if (!results.ContainsKey(source.From))
+                    {
+                        Push(source.From);
+                        continue;
+                    }
+                    var signal = values[(source.From, source.Source)];
+                    if (signal.Result.Error is { } error && data.ShortCircuitsInputs)
+                    {
+                        var name = plan.Nodes[source.From].Definition.Name;
+                        Complete(data, signal.Result.PreviewDeferred ? Defer(data, $"{name}: {error}")
+                            : new([], $"Fix the upstream node: {name}. {error}"), _epoch);
+                        continue;
+                    }
+                    frame.Inputs.Add(port.Id, signal);
+                }
+                frame.Next++;
+            }
+        }
+        return new(results, exports);
+
+        void Push(int node) => pending.Push(new(node));
+
+        void Complete(Settings data, NodeResult result, int epoch, Dictionary<string, Signal>? outputs = null)
+        {
+            var frame = pending.Pop();
+            results.Add(frame.Node, result);
+            for (var i = 0; i < data.Outputs.Length; i++)
+            {
+                var port = data.Outputs[i];
+                var ordinary = i == 0 ? result : result.Ports.GetValueOrDefault(port.Id) ?? new NodeResult([], result.Error, result.Warning)
+                { PreviewDeferred = result.PreviewDeferred };
+                values.Add((frame.Node, port.Id), outputs?.GetValueOrDefault(port.Id) ?? new(ordinary, epoch));
+            }
+        }
+
+        void EvaluateReady(Frame frame, Settings data)
+        {
+            var node = data.Node;
+            if (node.Kind == GraphPorts.Input)
+            {
+                var signal = external[node.Port!.Id];
+                Complete(data, BoundaryResult(signal.Result), signal.Epoch);
+                return;
+            }
+            if (node.Kind == GraphPorts.Output)
+            {
+                var signal = frame.Inputs.GetValueOrDefault(GraphPorts.Boundary) ?? new(new([], $"Connect {node.Port!.Label} to Output."), _epoch);
+                exports.Add(node.Port!.Id, signal);
+                Complete(data, BoundaryResult(signal.Result), signal.Epoch);
+                return;
+            }
+            if (data.Child is { } child)
+            {
+                foreach (var port in data.Inputs)
+                    if (!frame.Inputs.ContainsKey(port.Id))
+                        frame.Inputs.Add(port.Id, new(port.Parameter is null ? new([], $"Connect {port.Label} to {data.Definition.Name}.")
+                            : new([], Scalar: node.Parameters[port.Id]), _epoch));
+                var inner = Run(child, frame.Inputs);
+                var primary = data.Outputs.FirstOrDefault() is { } first ? inner.Exports[first.Id].Result : new NodeResult([]);
+                // Keep child effects out of the parent result; reporting walks the actual operators once.
+                var result = primary with { Effect = null, InvalidatedPaths = [], Children = inner.Results,
+                    Ports = inner.Exports.ToDictionary(pair => pair.Key, pair => pair.Value.Result) };
+                Complete(data, result, _epoch, inner.Exports);
+                return;
+            }
+
+            var file = frame.Inputs.GetValueOrDefault(NodeDefinition.FilesPort);
+            var isQueue = node.Kind == RunQueueNode.Id;
+            if (!isQueue && _deferredMutation && file is { Result.Files.Count: > 0 })
+            {
+                Complete(data, Defer(data, AfterDeferred), _epoch);
+                return;
+            }
+            var parameters = new Dictionary<string, string>(node.Parameters);
+            foreach (var parameter in data.Definition.Parameters)
+                if (frame.Inputs.TryGetValue(parameter.Id, out var input))
+                {
+                    if (input.Result.Scalar is not { } scalar)
+                    {
+                        Complete(data, new([], $"No value for {parameter.Label}."), _epoch);
+                        return;
+                    }
+                    parameters[parameter.Id] = scalar;
+                }
+            try
+            {
+                var result = data.Definition.Evaluate(new(defaultFolder, pathBase, parameters, file?.Result, _preview, token,
+                    file is null ? null : path => IsCurrent(path, file.Epoch), node.VariableType, execute ? null : ReadPreviewFolder,
+                    file is null ? null : path => IsCurrent(path, file.Result.RelatedEpoch ?? file.Epoch)));
+                if (result.InvalidatedPaths.Count > 0)
+                {
+                    _epoch++;
+                    foreach (var path in result.InvalidatedPaths)
+                        _lastChange[_keys.GetKey(path)] = _epoch;
+                }
+                if (!execute && result.Effect is not null)
+                    foreach (var path in result.InvalidatedPaths.Concat(result.Files.Where(path => result.PlannedFiles?.Contains(path) == true)))
+                        _changedFolders.Add(_keys.GetFolderKey(Path.GetDirectoryName(path)!));
+                if (result.Ports.Count > 0)
+                    result = result with { Ports = result.Ports.ToDictionary(pair => pair.Key,
+                        pair => pair.Value.RelatedFiles is not null ? pair.Value with { RelatedEpoch = _epoch } : pair.Value) };
+                Complete(data, result, isQueue ? file?.Epoch ?? _epoch : _epoch);
+            }
+            catch (PreviewDeferredException error) when (!execute)
+            {
+                Complete(data, Defer(data, error.Message), _epoch);
+            }
+            catch (Exception error) when (IsFileError(error))
+            {
+                Complete(data, new([], error.GetBaseException().Message), _epoch);
+            }
+        }
+    }
+
+    private bool IsCurrent(string file, int epoch) => _lastChange.GetValueOrDefault(_keys.GetKey(file)) <= epoch;
+
+    private static NodeResult BoundaryResult(NodeResult result) => result with { Effect = null, InvalidatedPaths = [], Children = null, Ports = new Dictionary<string, NodeResult>() };
+
+    private IReadOnlyList<string> ReadPreviewFolder(string folder)
+    {
+        if (_deferredMutation)
+            throw new PreviewDeferredException(AfterDeferred);
+        if (_changedFolders.Count > 0 && _changedFolders.Contains(_keys.GetFolderKey(folder)))
+            throw new PreviewDeferredException("An earlier node plans changes in this folder. Use Run to see the updated files.");
+        return FileNodes.ListFolder(folder);
+    }
+
+    private NodeResult Defer(Settings data, string error)
+    {
+        _deferredMutation |= data.Definition.HasEffects;
+        return new([], error) { PreviewDeferred = true };
+    }
+
+    private static bool IsFileError(Exception error) => error switch
+    {
+        AggregateException group => group.Flatten().InnerExceptions.All(IsFileError),
+        ExternalException => true,
+        _ => FileSafety.IsFileError(error)
+    };
+
+    private sealed record Settings(SavedNode Node, NodeDefinition Definition, GraphPort[] Inputs, GraphPort[] Outputs, Plan? Child)
+    {
+        public bool ShortCircuitsInputs => Child is null && Node.Kind != GraphPorts.Output;
+    }
+    private sealed record Plan(Settings[] Nodes, Dictionary<(int, string), SavedLink> Links, IEnumerable<int> Roots);
+    private sealed record Signal(NodeResult Result, int Epoch);
+    private sealed record NetworkResult(Dictionary<int, NodeResult> Results, Dictionary<string, Signal> Exports);
+    private sealed class Frame(int node)
+    {
+        public int Node { get; } = node;
+        public int Next { get; set; }
+        public Dictionary<string, Signal> Inputs { get; } = new();
+    }
+}

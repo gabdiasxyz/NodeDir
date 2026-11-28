@@ -4,73 +4,60 @@ namespace NodeDir.Core;
 
 internal static class RunQueueSchedule
 {
-    public static int[]? Plan(GraphData graph, IReadOnlyDictionary<(int, string), int> inputs, CancellationToken token)
+    public static int[]? Plan(GraphData graph, CancellationToken token)
     {
         if (!graph.Nodes.Any(node => node.Kind == RunQueueNode.Id))
             return null;
 
         var count = graph.Nodes.Length;
-        var isSource = new bool[count];
-        var predecessors = new int[count];
-        Array.Fill(predecessors, -1);
-        foreach (var ((target, port), source) in inputs)
+        var outgoing = graph.Nodes.Select(_ => new List<int>()).ToArray();
+        var incoming = new int[count];
+        var fileNodes = graph.Nodes.Select(node => GraphPorts.Outputs(node).Any(port => port.Type == PortType.Files)).ToArray();
+        var fileInputs = graph.Nodes.Select(node => GraphPorts.Inputs(node).Where(port => port.Type == PortType.Files)
+            .Select(port => port.Id).ToHashSet()).ToArray();
+        foreach (var link in graph.Links)
         {
             token.ThrowIfCancellationRequested();
-            if (port != NodeDefinition.FilesPort)
+            if (!fileInputs[link.To].Contains(link.Target))
                 continue;
-            predecessors[target] = source;
-            isSource[source] = true;
+            outgoing[link.From].Add(link.To);
+            incoming[link.To]++;
+            fileNodes[link.To] = true;
         }
         bool IsActiveMarker(int node) => graph.Nodes[node].Kind == RunQueueNode.Id &&
-            (predecessors[node] >= 0 || isSource[node]);
-        if (!Enumerable.Range(0, count).Any(IsActiveMarker))
+            (incoming[node] > 0 || outgoing[node].Count > 0);
+        var orders = new (int Node, int Value)?[count];
+        var active = false;
+        for (var node = 0; node < count; node++)
+            if (IsActiveMarker(node))
+            {
+                active = true;
+                orders[node] = (node, ReadOrder(graph.Nodes[node], node));
+            }
+        if (!active)
             return null;
 
-        var orders = new (int Node, int Value)?[count];
-        var seen = new bool[count];
-        var resolved = new bool[count];
-        var pending = new Stack<int>();
-        var terminals = new List<int>();
-        for (var node = 0; node < count; node++)
+        var ready = new Queue<int>(Enumerable.Range(0, count).Where(i => incoming[i] == 0));
+        while (ready.TryDequeue(out var node))
         {
             token.ThrowIfCancellationRequested();
-            if (NodeRegistry.Get(graph.Nodes[node].Kind).OutputType != PortType.Files)
-                continue;
-            if (!isSource[node])
-                terminals.Add(node);
-
-            // Each file node has at most one file predecessor. Resolve each prefix once,
-            // then inherit its priority on each outgoing path without enumerating the paths.
-            var current = node;
-            while (current >= 0 && !resolved[current])
+            foreach (var next in outgoing[node])
             {
-                token.ThrowIfCancellationRequested();
-                if (seen[current])
-                    throw new InvalidDataException("The project contains a connection cycle.");
-                seen[current] = true;
-                pending.Push(current);
-                current = predecessors[current];
-            }
-            var order = current >= 0 ? orders[current] : null;
-            while (pending.TryPop(out current))
-            {
-                token.ThrowIfCancellationRequested();
-                if (IsActiveMarker(current))
+                if (orders[node] is { } order)
                 {
-                    var value = ReadOrder(graph.Nodes[current], current);
-                    if (order is { } previous && previous.Value != value)
-                        throw new InvalidDataException($"Conflicting Queue Order values on the same file branch: " +
-                            $"Run Queue (node {previous.Node + 1}) has {previous.Value} and Run Queue (node {current + 1}) has {value}. " +
+                    if (orders[next] is { } other && other.Value != order.Value)
+                        throw new InvalidDataException("Conflicting Queue Order values on the same file branch: " +
+                            $"Run Queue (node {order.Node + 1}) has {order.Value} and Run Queue (node {other.Node + 1}) has {other.Value}. " +
                             "Use the same order or remove one of the markers.");
-                    order ??= (current, value);
+                    orders[next] ??= order;
                 }
-                orders[current] = order;
-                resolved[current] = true;
+                if (--incoming[next] == 0)
+                    ready.Enqueue(next);
             }
         }
-
-        // OrderBy is stable: equal priorities and unmarked branches keep saved terminal order.
-        return terminals.OrderBy(node => !orders[node].HasValue).ThenBy(node => orders[node]?.Value).ToArray();
+        // Stable terminal order breaks ties. A subnet's own markers schedule its local graph.
+        return Enumerable.Range(0, count).Where(i => fileNodes[i] && outgoing[i].Count == 0)
+            .OrderBy(i => !orders[i].HasValue).ThenBy(i => orders[i]?.Value).ToArray();
     }
 
     private static int ReadOrder(SavedNode node, int index)

@@ -73,7 +73,7 @@ public partial class MainWindow
             DataContext = _graph;
             if (_active is { } current)
             {
-                foreach (var node in current.Selection.Where(current.Graph.Nodes.Contains))
+                foreach (var node in current.Selection.Where(current.Canvas.Nodes.Contains))
                 {
                     _selectedNodes.Add(node);
                     _selectionOrder.Add(node);
@@ -85,6 +85,7 @@ public partial class MainWindow
             Editor.ViewportLocation = _active?.Viewport ?? default;
         }
         finally { _switching = false; }
+        UpdateSubnetNavigation();
         InvalidatePreview();
         QueueAutomaticPreview();
         ShowPreview();
@@ -146,8 +147,7 @@ public partial class MainWindow
             var previousFolder = ProjectFolder(tab);
             var working = ProjectFile.Save(path, tab.Graph, tab.Options, previousFolder);
             if (!string.Equals(previousFolder, Path.GetDirectoryName(path), StringComparison.OrdinalIgnoreCase))
-                for (var index = 0; index < working.Nodes.Length; index++)
-                    tab.Graph.Nodes[index].SetParameters(working.Nodes[index].Parameters);
+                working.ApplyWorkingPaths(tab.Graph);
             tab.SaveError = null;
             tab.Path = path;
             tab.MarkSaved(Path.GetFileNameWithoutExtension(path));
@@ -222,7 +222,7 @@ public partial class MainWindow
         var nodes = SelectedNodes();
         if (nodes.Length == 0)
             return;
-        try { _clipboard = Core.ProjectFile.ResolveWorkingPaths(_graph.CaptureData(nodes), ProjectFolder(_active)); }
+        try { _clipboard = Core.ProjectFile.ResolveWorkingPaths(_graph.CaptureData(nodes), ProjectFolder(_active), _graph.Depth); }
         catch (Exception error) when (IsDocumentError(error)) { ReportError("Copy Nodes", error); return; }
         if (cut)
             DeleteNodes(nodes);
@@ -234,11 +234,25 @@ public partial class MainWindow
             return;
         var anchor = Editor.ViewportLocation + new Vector(48, 80);
         var origin = new Point(data.Nodes.Min(n => n.X), data.Nodes.Min(n => n.Y));
-        var inserted = data.Insert(_graph, anchor - origin);
+        NodeCard[] inserted;
+        try
+        {
+            // Boundary IDs are interface identities, not transferable links to the original parent.
+            data = data with { Nodes = data.Nodes.Select(n => n.Port is { } p ? NewBoundaryIdentity(n, p) : n).ToArray() };
+            data.ValidateAtDepth(_graph.Depth);
+            inserted = data.Insert(_graph, anchor - origin);
+        }
+        catch (InvalidDataException error) { ReportError("Paste Nodes", error); return; }
         Editor.SelectedItem = null;
         foreach (var node in inserted)
             _selectedNodes.Add(node);
         GraphEdited();
+    }
+
+    private static SavedNode NewBoundaryIdentity(SavedNode node, BoundaryPort port)
+    {
+        var id = WorkflowGraph.NewPortId();
+        return node with { Port = port with { Id = id, Parameter = port.Parameter is { } p ? p with { Id = id } : null } };
     }
 
     private void DeleteSelection()
@@ -275,6 +289,8 @@ public partial class MainWindow
         public string Title => Dirty ? Name + " *" : Name;
         public string? Path { get; set; }
         public WorkflowGraph Graph { get; } = graph;
+        public List<SubnetFrame> Subnets { get; } = [];
+        public WorkflowGraph Canvas => Subnets.LastOrDefault()?.Subnet.Network ?? Graph;
         public ProjectOptions Options { get; set; } = new();
         public bool PreviewAuthorized { get; set; } = true;
         public bool Dirty { get; private set; }

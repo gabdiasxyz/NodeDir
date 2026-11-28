@@ -43,7 +43,7 @@
                                   StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
                                   HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
                         </Border>
-                        <TextBlock x:Name="CheckLabel" Text="{TemplateBinding Content}" Style="{StaticResource Eyebrow}" VerticalAlignment="Center" />
+                        <ContentPresenter ContentSource="Content" VerticalAlignment="Center" />
                     </StackPanel>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsChecked" Value="True"><Setter TargetName="CheckMark" Property="Visibility" Value="Visible" /></Trigger>

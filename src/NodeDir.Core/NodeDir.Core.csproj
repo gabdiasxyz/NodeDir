@@ -8,6 +8,8 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="NodeDir.Tests" />
+    <InternalsVisibleTo Include="NodeDir.Desktop" />
+    <EmbeddedResource Include="Templates/Move.ndir" LogicalName="NodeDir.Move.ndir" />
   </ItemGroup>
 
 </Project>

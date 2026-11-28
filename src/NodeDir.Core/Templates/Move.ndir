@@ -1,0 +1,28 @@
+{
+  "version": 4,
+  "options": {},
+  "graph": {
+    "nodes": [
+      {
+        "kind": "subnet", "name": "Move", "templateId": "move", "parameters": { "destination": "" },
+        "network": {
+          "nodes": [
+            { "kind": "input", "x": 0, "y": 0, "parameters": {}, "port": { "id": "source", "label": "Files in", "type": "Files" } },
+            { "kind": "input", "x": 0, "y": 120, "parameters": {}, "port": { "id": "destination", "label": "Destination folder", "type": "String",
+              "parameter": { "id": "destination", "label": "Destination folder", "type": "String", "defaultValue": "", "isFolder": true } } },
+            { "kind": "copy", "x": 240, "y": 0, "parameters": { "value": "" } },
+            { "kind": "remove", "x": 480, "y": 0, "parameters": {} },
+            { "kind": "output", "x": 720, "y": 0, "parameters": {}, "port": { "id": "moved", "label": "Moved files", "type": "Files" } }
+          ],
+          "links": [
+            { "from": 0, "to": 2, "source": "port", "target": "files" },
+            { "from": 1, "to": 2, "source": "port", "target": "value" },
+            { "from": 2, "to": 3, "source": "copied-sources", "target": "files" },
+            { "from": 3, "to": 4, "source": "related", "target": "port" }
+          ]
+        }
+      }
+    ],
+    "links": []
+  }
+}

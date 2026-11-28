@@ -14,21 +14,36 @@ public static class NodeKind
 public sealed class NodeCard : INotifyPropertyChanged
 {
     private PortType _variableType = PortType.String;
-    private readonly Dictionary<string, NodeField> _fields;
+    private Dictionary<string, NodeField> _fields = new();
 
-    public NodeCard(NodeDefinition definition)
+    internal NodeCard(SavedNode node, WorkflowGraph? network)
     {
-        Definition = definition;
-        Input = new(this, NodeDefinition.FilesPort, definition.FileInputType ?? PortType.Files);
-        Output = new(this, definition.OutputId, definition.OutputType ?? PortType.String, IsOutput: true);
-        Fields = definition.Parameters.Select(parameter => new NodeField(this, parameter)).ToArray();
-        _fields = Fields.ToDictionary(field => field.Definition.Id);
+        Definition = GraphPorts.Describe(node);
+        Network = network;
+        TemplateId = network is null ? null : node.TemplateId;
+        Boundary = node.Port;
+        _variableType = node.VariableType;
+        ConfigurePorts(node);
+        SetParameters(node.Parameters);
+        EncodedFolderPath = node.EncodedFolderPath;
     }
 
     public NodeDefinition Definition { get; }
+    public WorkflowGraph? Network { get; }
+    public string? TemplateId { get; }
+    public string IconId => TemplateId == SubnetTemplate.MoveTemplateId ? SubnetTemplate.MovePaletteId : Definition.Id;
+    public BoundaryPort? Boundary { get; }
+    internal bool EncodedFolderPath { get; set; }
     public bool IsVariable => Definition.HasVariableOutput;
-    public bool HasFileInput => Definition.HasFileInput;
-    public IReadOnlyList<NodeField> Fields { get; }
+    public bool HasFileInput => PlainInputs.Count > 0;
+    public bool HasOutput => Outputs.Count > 0;
+    public bool HasPortRow => HasFileInput || HasOutput;
+    public IReadOnlyList<NodeField> Fields { get; private set; } = [];
+    public IReadOnlyList<NodePort> Inputs { get; private set; } = [];
+    public IReadOnlyList<NodePort> Outputs { get; private set; } = [];
+    private IReadOnlyList<NodePort> PlainInputs { get; set; } = [];
+    public IEnumerable<NodePort> ExtraInputs => PlainInputs.Skip(1);
+    public IEnumerable<NodePort> ExtraOutputs => Outputs.Skip(1);
     public static IReadOnlyList<PortType> VariableTypes { get; } = [PortType.String, PortType.Integer, PortType.Boolean];
     public PortType VariableType
     {
@@ -38,17 +53,44 @@ public sealed class NodeCard : INotifyPropertyChanged
             if (!VariableTypes.Contains(value) || _variableType == value)
                 return;
             _variableType = value;
+            EncodedFolderPath = false;
             PropertyChanged?.Invoke(this, new(nameof(VariableType)));
             Output.NotifyTypeChanged();
         }
     }
     public Point Location { get; set; }
-    public NodePort Input { get; }
-    public NodePort Output { get; }
+    public NodePort Input => PlainInputs.FirstOrDefault()!;
+    public NodePort Output => Outputs.FirstOrDefault()!;
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    public NodePort? InputPort(string id) => id == NodeDefinition.FilesPort && HasFileInput ? Input
-        : _fields.GetValueOrDefault(id) is { Definition.Connectable: true } field ? field.Port : null;
+    public NodePort? InputPort(string id) => Inputs.FirstOrDefault(p => p.Id == id);
+    public NodePort? OutputPort(string id) => Outputs.FirstOrDefault(p => p.Id == id);
+
+    internal void RefreshInterface()
+    {
+        var boundaries = Network!.Nodes.Where(n => n.Boundary is not null).Select(n => n.CaptureNode()).ToArray();
+        ConfigurePorts(new(GraphPorts.Subnet, 0, 0, new(), Name: Definition.Name, Network: new(boundaries, [])));
+        foreach (var property in new[] { nameof(Fields), nameof(Inputs), nameof(Outputs), nameof(Input), nameof(Output),
+            nameof(ExtraInputs), nameof(ExtraOutputs), nameof(HasFileInput), nameof(HasOutput), nameof(HasPortRow) })
+            PropertyChanged?.Invoke(this, new(property));
+    }
+
+    private void ConfigurePorts(SavedNode node)
+    {
+        Fields = GraphPorts.Describe(node).Parameters.Select(p =>
+            _fields.GetValueOrDefault(p.Id) is { } old && old.Definition == p ? old : new NodeField(this, p)).ToArray();
+        _fields = Fields.ToDictionary(f => f.Definition.Id);
+        var inputs = GraphPorts.Inputs(node);
+        PlainInputs = inputs.Where(p => p.Parameter is null).Select(p => Reuse(InputPort(p.Id), p, false)).ToArray();
+        Inputs = [.. PlainInputs, .. Fields.Where(f => f.Definition.Connectable).Select(f => f.Port)];
+        Outputs = GraphPorts.Outputs(node).Select(p => Reuse(OutputPort(p.Id), p, true)).ToArray();
+
+        NodePort Reuse(NodePort? old, GraphPort p, bool output) => old is not null && old.Type == p.Type && old.Label == p.Label
+            ? old : new(this, p.Id, p.Type, output, p.Label);
+    }
+
+    internal SavedNode CaptureNode() => new(Definition.Id, Location.X, Location.Y, CaptureParameters(), VariableType, EncodedFolderPath,
+        Network is null ? null : Definition.Name, Network?.CaptureData(), Boundary, TemplateId);
     internal Dictionary<string, string> CaptureParameters() => Fields.ToDictionary(field => field.Definition.Id, field => field.Value);
     internal void SetParameters(IReadOnlyDictionary<string, string> values)
     {
@@ -71,8 +113,9 @@ public sealed class NodeField(NodeCard node, NodeParameter definition) : INotify
 {
     private string _value = definition.DefaultValue;
     public NodeParameter Definition { get; } = definition;
+    public string DisplayLabel => Definition.Label.ToUpperInvariant();
     public Func<string, Task<IReadOnlyList<string>>>? SuggestionSource { get; } = ParameterSuggestionSources.Resolve(definition.SuggestionSourceId);
-    public NodePort Port { get; } = new(node, definition.Id, definition.Type);
+    public NodePort Port { get; } = new(node, definition.Id, definition.Type, Label: definition.Label);
     public bool IsBoolean => Definition.Type == PortType.Boolean;
     public string Value
     {
@@ -82,6 +125,8 @@ public sealed class NodeField(NodeCard node, NodeParameter definition) : INotify
             if (_value == value)
                 return;
             _value = value;
+            if (node.IsVariable)
+                node.EncodedFolderPath = false;
             PropertyChanged?.Invoke(this, new(nameof(Value)));
             PropertyChanged?.Invoke(this, new(nameof(Checked)));
         }
@@ -90,12 +135,13 @@ public sealed class NodeField(NodeCard node, NodeParameter definition) : INotify
     public event PropertyChangedEventHandler? PropertyChanged;
 }
 
-public sealed class NodePort(NodeCard node, string id, PortType type, bool IsOutput = false) : INotifyPropertyChanged
+public sealed class NodePort(NodeCard node, string id, PortType type, bool IsOutput = false, string Label = "") : INotifyPropertyChanged
 {
     private Point _anchor;
     public NodeCard Node { get; } = node;
     public string Id { get; } = id;
     public bool IsOutput { get; } = IsOutput;
+    public string Label { get; } = Label;
     public PortType Type => IsOutput && Node.IsVariable ? Node.VariableType : type;
     public bool IsEditable { get; private set; } = true;
 

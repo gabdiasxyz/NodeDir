@@ -12,7 +12,7 @@ namespace NodeDir.Desktop;
 
 public partial class MainWindow : Window
 {
-    private WorkflowGraph _graph => _active?.Graph ?? _emptyGraph;
+    private WorkflowGraph _graph => _active?.Canvas ?? _emptyGraph;
     private readonly WorkflowGraph _emptyGraph = new();
     private readonly DispatcherTimer _refresh = new() { Interval = TimeSpan.FromMilliseconds(420) };
     private readonly PreviewRunner _previewRunner = new();
@@ -47,7 +47,6 @@ public partial class MainWindow : Window
         });
         InitializeComponent();
         ConfigureWorkspace();
-        var initialGraph = new WorkflowGraph();
         _refresh.Tick += async (_, _) => await RefreshPreview();
         Closed += (_, _) =>
         {
@@ -55,16 +54,7 @@ public partial class MainWindow : Window
             CancelPreview();
         };
 
-        NodeCard? previous = null;
-        foreach (var kind in new[] { NodeKind.GoTo, NodeKind.Scan, NodeKind.Sort, NodeKind.GroupRange })
-        {
-            var index = initialGraph.Nodes.Count;
-            var node = initialGraph.Add(kind, new Point(225 * index, 22 * (index % 2)));
-            if (previous is not null)
-                initialGraph.Connect(previous.Output, node.Input);
-            previous = node;
-        }
-        AddProject(new ProjectTab("Untitled", initialGraph) { Selection = previous is null ? [] : [previous] });
+        AddProject(new ProjectTab("Untitled", new WorkflowGraph()));
         ShowPreview();
     }
 
@@ -115,6 +105,8 @@ public partial class MainWindow : Window
     {
         if (_running || _switching || _active is null)
             return;
+        if (_active.Subnets.LastOrDefault() is { } frame)
+            frame.Parent.RefreshSubnet(frame.Subnet);
         MarkDirty();
         InvalidatePreview();
         QueueAutomaticPreview();
@@ -164,7 +156,7 @@ public partial class MainWindow : Window
         {
             _running = true;
             NodePalette.IsOpen = false;
-            Editor.IsEnabled = MainMenu.IsEnabled = ProjectTabs.IsEnabled = false;
+            Editor.IsEnabled = MainMenu.IsEnabled = ProjectTabs.IsEnabled = SubnetNavigation.IsEnabled = false;
         }
         ShowPreview();
         try
@@ -176,7 +168,7 @@ public partial class MainWindow : Window
                 : await _previewRunner.RunAsync(_ => evaluate(), request.Token);
             if (_currentPreview == request)
             {
-                _results = results;
+                _results = MapResults(results);
                 if (runProject)
                     _runSummary = SummarizeRun(results.Values);
             }
@@ -196,7 +188,7 @@ public partial class MainWindow : Window
             if (runProject)
             {
                 _running = false;
-                Editor.IsEnabled = MainMenu.IsEnabled = ProjectTabs.IsEnabled = true;
+                Editor.IsEnabled = MainMenu.IsEnabled = ProjectTabs.IsEnabled = SubnetNavigation.IsEnabled = true;
             }
             if (_currentPreview == request)
             {
@@ -212,6 +204,22 @@ public partial class MainWindow : Window
         _results = new Dictionary<NodeCard, NodeResult>();
         _previewError = null;
         _runSummary = null;
+    }
+
+    private static IReadOnlyDictionary<NodeCard, NodeResult> MapResults(IReadOnlyDictionary<NodeCard, NodeResult> root)
+    {
+        var mapped = new Dictionary<NodeCard, NodeResult>();
+        foreach (var (node, result) in root)
+            Add(node, result);
+        return mapped;
+
+        void Add(NodeCard node, NodeResult result)
+        {
+            mapped.Add(node, result);
+            if (node.Network is { } child && result.Children is { } inner)
+                foreach (var (index, output) in inner)
+                    Add(child.Nodes[index], output);
+        }
     }
 
     private void CancelPreview()
@@ -261,12 +269,15 @@ public partial class MainWindow : Window
         }
         var plannedCount = result.PlannedFiles is { } planned ? result.Files.Count(planned.Contains) : 0;
         PreviewStatus.Text = result.Error is not null ? "Output unavailable" : result.Scalar is not null
-            ? $"{node.VariableType}: {(result.Scalar.Length == 0 ? "\"\"" : result.Scalar)}" : result.Files.Count == 0
+            ? $"{(node.Output?.Type ?? node.Input?.Type ?? node.VariableType)}: {(result.Scalar.Length == 0 ? "\"\"" : result.Scalar)}" : result.Files.Count == 0
             ? "No matching files" : plannedCount > 0 ? $"{result.Files.Count:N0} {(result.Files.Count == 1 ? "file" : "files")} ({plannedCount:N0} planned)"
             : $"{result.Files.Count:N0} {(result.Files.Count == 1 ? "file" : "files")}";
         AppendMessage(result.Error ?? result.Warning);
         if (result.Effect is { Diagnostics.Count: > 0 } effect)
             AppendMessage(FormatDiagnostics(effect));
+        if (result.Children is not null)
+            foreach (var child in result.DescendantsAndSelf().Skip(1).Where(item => item.Error is not null || item.Effect?.Diagnostics.Count > 0).Take(8))
+                AppendMessage(child.Error ?? FormatDiagnostics(child.Effect!));
     }
 
     private void AppendMessage(string? message)
@@ -287,13 +298,14 @@ public partial class MainWindow : Window
     private static string SummarizeRun(IEnumerable<NodeResult> results)
     {
         var summary = "Run finished.";
-        foreach (var operation in results.Select(result => result.Effect).OfType<NodeEffect>().GroupBy(effect => (effect.Action, effect.Verb)))
+        var allResults = results.SelectMany(result => result.DescendantsAndSelf()).ToArray();
+        foreach (var operation in allResults.Select(result => result.Effect).OfType<NodeEffect>().GroupBy(effect => (effect.Action, effect.Verb)))
         {
             var diagnostics = operation.SelectMany(effect => effect.Diagnostics).ToArray();
             summary += $" {operation.Key.Action}: {operation.Sum(effect => effect.Succeeded):N0} {operation.Key.Verb}, " +
                 $"{diagnostics.Count(item => item.Skipped):N0} skipped, {diagnostics.Count(item => !item.Skipped):N0} failed.";
         }
-        var errors = results.Count(result => result.Error is not null);
+        var errors = allResults.Count(result => result.Error is not null);
         return errors == 0 ? summary : $"{summary} Node errors: {errors:N0}.";
     }
 

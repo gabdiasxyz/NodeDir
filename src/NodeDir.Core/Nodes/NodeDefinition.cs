@@ -7,10 +7,11 @@ public sealed record NodeParameter(string Id, string Label, PortType Type, strin
 
 public sealed record NodeDefinition(string Id, string LegacyKind, string Name, string Description,
     PortType? FileInputType, PortType? OutputType, IReadOnlyList<NodeParameter> Parameters,
-    Func<NodeContext, NodeResult> Evaluate, bool HasEffects = false)
+    Func<NodeContext, NodeResult> Evaluate, bool HasEffects = false, IReadOnlyList<GraphPort>? ExtraOutputs = null,
+    GraphPort? PrimaryOutput = null)
 {
     public const string FilesPort = "files";
     public bool HasFileInput => FileInputType == PortType.Files;
     public bool HasVariableOutput => OutputType is null;
-    public string OutputId => OutputType == PortType.Files ? FilesPort : "value";
+    public string OutputId => PrimaryOutput?.Id ?? (OutputType == PortType.Files ? FilesPort : "value");
 }

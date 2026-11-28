@@ -4,7 +4,8 @@ public static class NodeRegistry
 {
     public static IReadOnlyList<NodeDefinition> All { get; } =
     [GoToNode.Definition, ScanNode.Definition, SortNode.Definition, GroupRangeNode.Definition,
-        VariableNode.Definition, CopyNode.Definition, RenameNode.Definition, RunQueueNode.Definition];
+        VariableNode.Definition, CopyNode.Definition, RenameNode.Definition, RunQueueNode.Definition, RemoveNode.Definition,
+        InputNode.Definition, OutputNode.Definition];
 
     private static readonly Dictionary<string, NodeDefinition> ById = All.ToDictionary(node => node.Id);
     private static readonly Dictionary<string, NodeDefinition> ByLegacyKind = All.ToDictionary(node => node.LegacyKind, StringComparer.OrdinalIgnoreCase);

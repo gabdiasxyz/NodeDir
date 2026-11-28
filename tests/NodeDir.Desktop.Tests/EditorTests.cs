@@ -13,6 +13,24 @@ namespace NodeDir.Desktop.Tests;
 public sealed class EditorTests
 {
     [Fact]
+    public Task StartupCanvasHasNoNodesOrConnections() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            window.Show();
+            window.UpdateLayout();
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            Assert.Empty(graph.Nodes);
+            Assert.Empty(graph.Links);
+            Assert.Empty(editor.Items);
+            Assert.Null(editor.SelectedItem);
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
     public Task CopyPreviewsInGreenAndOnlyRunCreatesDownstreamFiles() => RunOnSta(() =>
     {
         var folder = Directory.CreateTempSubdirectory("nodedir-copy-");
@@ -209,6 +227,60 @@ public sealed class EditorTests
     public Task WindowBindsNodifyCommandsToTheWorkflowGraph() => RunOnSta(VerifyEditor);
 
     [Fact]
+    public Task MoveCardDoubleClickOpensEditableCanvasWithTypedPortsAndReturn() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var root = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var move = root.AddSaved(SubnetTemplate.Move(), default);
+            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            window.Show();
+            window.UpdateLayout();
+            var container = Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(move));
+            var destination = Assert.Single(VisualDescendants(container).OfType<TextBlock>(), label => label.Name == "ParameterLabel");
+            Assert.Equal("DESTINATION FOLDER", destination.Text);
+            Assert.False(OpenParameterMenu(destination).IsOpen);
+            Assert.Null(Assert.Single(VisualDescendants(container).OfType<Grid>(), row => row.Name == "ParameterRow").ContextMenu);
+            Assert.Contains(VisualDescendants(container).OfType<Connector>(), c => c.DataContext == move.Output && c.IsVisible);
+            Assert.Contains(VisualDescendants(container).OfType<Connector>(), c => c.DataContext == move.Fields[0].Port && c.IsVisible);
+            container.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0,
+                System.Windows.Input.MouseButton.Left) { RoutedEvent = Control.MouseDoubleClickEvent });
+            Assert.Same(move.Network, window.DataContext);
+            window.UpdateLayout();
+            var child = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var copy = child.Nodes.Single(n => n.Definition.Id == NodeKind.Copy);
+            var copyCard = Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(copy));
+            var connected = Assert.Single(VisualDescendants(copyCard).OfType<TextBlock>(), label => label.Name == "ParameterLabel");
+            Assert.False(OpenParameterMenu(connected).IsOpen);
+            var sort = child.Add(NodeKind.Sort, new Point(500, 200));
+            window.UpdateLayout();
+            var sortCard = Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(sort));
+            var labels = VisualDescendants(sortCard).OfType<TextBlock>()
+                .Where(label => label.IsVisible && (label.Text is "WINDOWS PROPERTY" or "DESCENDING")).ToArray();
+            Assert.Equal(2, labels.Length);
+            foreach (var label in labels)
+            {
+                var menu = OpenParameterMenu(label);
+                Assert.True(menu.IsOpen);
+                Assert.Equal("Promote Parameter", Assert.IsType<MenuItem>(menu.Items[0]).Header);
+                menu.IsOpen = false;
+            }
+            var back = Assert.IsType<Button>(window.FindName("SubnetBackButton"));
+            back.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.Same(root, window.DataContext);
+        }
+        finally { window.Close(); }
+
+        static ContextMenu OpenParameterMenu(TextBlock label)
+        {
+            label.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0,
+                System.Windows.Input.MouseButton.Right) { RoutedEvent = UIElement.MouseRightButtonUpEvent });
+            return Assert.IsType<ContextMenu>(label.ContextMenu);
+        }
+    });
+
+    [Fact]
     public Task CanvasControlsKeepManualPreviewSeparateFromAutomaticPreview() => RunOnSta(() =>
     {
         var folder = Directory.CreateTempSubdirectory("nodedir-controls-");
@@ -217,7 +289,8 @@ public sealed class EditorTests
         {
             File.WriteAllText(Path.Combine(folder.FullName, "photo.jpg"), "photo");
             var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
-            graph.Nodes[0].Value = folder.FullName;
+            var source = graph.Add(NodeKind.GoTo);
+            source.Value = folder.FullName;
             var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
             var toggle = Assert.IsType<ToggleButton>(window.FindName("AutomaticPreviewToggle"));
             var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
@@ -226,6 +299,8 @@ public sealed class EditorTests
             var canvas = Assert.IsType<Grid>(editor.Parent);
             canvas.Measure(new Size(800, 500));
             canvas.Arrange(new Rect(0, 0, 800, 500));
+            PumpUntil(window.Dispatcher, () => editor.Items.Contains(source));
+            editor.SelectedItem = source;
             Assert.InRange(run.TranslatePoint(new Point(run.ActualWidth, 0), canvas).X, 776, 799);
             Assert.InRange(run.TranslatePoint(new Point(), canvas).Y, 1, 24);
             Assert.True(toggle.TranslatePoint(new Point(toggle.ActualWidth, 0), canvas).X < run.TranslatePoint(new Point(), canvas).X);
@@ -270,8 +345,10 @@ public sealed class EditorTests
             var file = Path.Combine(folder.FullName, "photo.jpg");
             File.WriteAllText(file, "photo");
             var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
-            graph.Nodes[0].Value = folder.FullName;
+            var source = graph.Add(NodeKind.GoTo);
+            source.Value = folder.FullName;
             var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            editor.SelectedItem = source;
             var run = Assert.IsType<MenuItem>(window.FindName("RunButton"));
             var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
             run.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
@@ -303,6 +380,7 @@ public sealed class EditorTests
             var tabs = Assert.IsType<ListBox>(window.FindName("ProjectTabs"));
             var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
             var initial = Assert.IsType<WorkflowGraph>(window.DataContext);
+            AddConnectedFileChain(initial);
             PumpUntil(window.Dispatcher, () => editor.Items.Count == 4);
             editor.SelectedItem = initial.Nodes[1];
             Assert.Same(initial.Nodes[1], editor.SelectedItem);
@@ -577,6 +655,7 @@ public sealed class EditorTests
             var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
             var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
             var title = Assert.IsType<TextBlock>(window.FindName("PreviewTitle"));
+            AddConnectedFileChain(graph);
             PumpUntil(window.Dispatcher, () => editor.Items.Count == 4);
             var selected = editor.SelectedItems!;
             selected.Clear();
@@ -596,7 +675,7 @@ public sealed class EditorTests
         try
         {
             var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
-            var scan = graph.Nodes[1];
+            var scan = graph.Add(NodeKind.Scan);
             var variable = graph.Add(NodeKind.Variable);
             var template = Assert.IsType<DataTemplate>(window.FindResource("GraphNode"));
             var presenter = new ContentPresenter { Content = scan, ContentTemplate = template };
@@ -671,6 +750,7 @@ public sealed class EditorTests
         {
             var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
             var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            AddConnectedFileChain(graph);
             var links = graph.Links.Take(2).ToArray();
             var variable = graph.Add(NodeKind.Variable);
             var scan = graph.Add(NodeKind.Scan);
@@ -719,6 +799,7 @@ public sealed class EditorTests
         {
             var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
             var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            AddConnectedFileChain(graph);
             var links = graph.Links.ToArray();
             foreach (var link in links.Skip(2))
                 graph.Remove(link);
@@ -963,18 +1044,23 @@ public sealed class EditorTests
             var graph = new WorkflowGraph();
             var matches = Assert.IsType<ListBox>(window.FindName("NodeMatches"));
             var sources = new HashSet<ImageSource>();
-            foreach (var kind in new[] { NodeKind.GoTo, NodeKind.Scan, NodeKind.Sort, NodeKind.GroupRange, NodeKind.Variable, NodeKind.Copy, NodeKind.Rename })
+            var move = graph.AddSaved(SubnetTemplate.Move(), default);
+            foreach (var (kind, node, entry) in new[] { NodeKind.GoTo, NodeKind.Scan, NodeKind.Sort, NodeKind.GroupRange,
+                    NodeKind.Variable, NodeKind.Copy, NodeKind.Rename, "remove" }
+                .Select(kind => (kind, graph.Add(kind), NodeRegistry.Get(kind)))
+                .Concat(new[] { GraphPorts.Input, GraphPorts.Output }.Select(kind =>
+                    (kind, move.Network!.Nodes.First(node => node.Definition.Id == kind), NodeRegistry.Get(kind))))
+                .Append(("move", move, SubnetTemplate.MovePaletteEntry)))
             {
-                var node = graph.Add(kind);
                 var title = new ContentPresenter { Content = node, ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
-                var palette = new ContentPresenter { Content = node.Definition, ContentTemplate = matches.ItemTemplate };
+                var palette = new ContentPresenter { Content = entry, ContentTemplate = matches.ItemTemplate };
                 var asset = Assert.IsType<DrawingImage>(window.FindResource($"NodeIcon.{kind}"));
                 Assert.True(sources.Add(asset));
                 foreach (var surface in new[] { title, palette })
                 {
                     Arrange(surface);
                     var icon = Assert.Single(VisualDescendants(surface).OfType<Image>());
-                    var label = Assert.Single(VisualDescendants(surface).OfType<TextBlock>(), text => text.Text == node.Definition.Name);
+                    var label = Assert.Single(VisualDescendants(surface).OfType<TextBlock>(), text => text.Text == (surface == title ? node.Definition.Name : entry.Name));
                     var drawing = Assert.IsType<DrawingImage>(icon.Source);
                     Assert.Same(asset, drawing);
                     Assert.False(drawing.Drawing.Bounds.IsEmpty);
@@ -987,6 +1073,10 @@ public sealed class EditorTests
             var fallback = new ContentPresenter { Content = futureNode, ContentTemplate = matches.ItemTemplate };
             Arrange(fallback);
             Assert.Same(window.FindResource("NodeIcon.default"), Assert.Single(VisualDescendants(fallback).OfType<Image>()).Source);
+            var custom = graph.AddSaved(new SavedNode(GraphPorts.Subnet, 0, 0, new(), Name: "Move", Network: new([], [])), default);
+            var customTitle = new ContentPresenter { Content = custom, ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
+            Arrange(customTitle);
+            Assert.Same(window.FindResource("NodeIcon.default"), Assert.Single(VisualDescendants(customTitle).OfType<Image>()).Source);
         }
         finally { window.Close(); }
     });
@@ -1004,14 +1094,14 @@ public sealed class EditorTests
         try
         {
             var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
-            var sort = graph.Nodes[2];
+            var sort = graph.Add(NodeKind.Sort);
             var presenter = new ContentPresenter { Content = sort, ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
             presenter.Measure(new Size(320, 420));
             presenter.Arrange(new Rect(0, 0, 320, 420));
             Assert.Single(VisualDescendants(presenter).OfType<Connector>(), connector => ReferenceEquals(connector.DataContext, sort.DescendingPort));
             var check = Assert.Single(VisualDescendants(presenter).OfType<CheckBox>(), item => item.Visibility == Visibility.Visible);
             var property = Assert.Single(VisualDescendants(presenter).OfType<TextBlock>(), label => label.Text == "Windows Property" || label.Text == "WINDOWS PROPERTY");
-            var label = Assert.IsType<TextBlock>(check.Template.FindName("CheckLabel", check));
+            var label = Assert.Single(VisualDescendants(check).OfType<TextBlock>());
             Assert.Equal("DESCENDING", label.Text);
             Assert.Equal(property.FontFamily, label.FontFamily);
             Assert.Equal(property.FontSize, label.FontSize);
@@ -1044,7 +1134,7 @@ public sealed class EditorTests
         try
         {
             var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
-            var sort = graph.Nodes[2];
+            var sort = graph.Add(NodeKind.Sort);
             var template = Assert.IsType<DataTemplate>(window.FindResource("GraphNode"));
             var presenter = new ContentPresenter { Content = sort, ContentTemplate = template };
             host.Content = presenter;
@@ -1156,6 +1246,17 @@ public sealed class EditorTests
         await completed.Task.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
+    private static void AddConnectedFileChain(WorkflowGraph graph)
+    {
+        var source = graph.Add(NodeKind.GoTo, new Point(0, 0));
+        var scan = graph.Add(NodeKind.Scan, new Point(225, 22));
+        var sort = graph.Add(NodeKind.Sort, new Point(450, 0));
+        var range = graph.Add(NodeKind.GroupRange, new Point(675, 22));
+        Assert.True(graph.Connect(source.Output, scan.Input));
+        Assert.True(graph.Connect(scan.Output, sort.Input));
+        Assert.True(graph.Connect(sort.Output, range.Input));
+    }
+
     private static void VerifyEditor()
     {
         var window = new MainWindow();
@@ -1164,6 +1265,7 @@ public sealed class EditorTests
             window.Dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
             var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
             var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            AddConnectedFileChain(graph);
             var source = graph.Nodes[0];
             var range = graph.Nodes[3];
             Assert.Equal(4, editor.Items.Count);

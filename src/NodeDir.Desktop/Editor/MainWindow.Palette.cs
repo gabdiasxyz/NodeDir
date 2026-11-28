@@ -38,7 +38,8 @@ public partial class MainWindow
         if (NodeMatches is null || NodeSearch is null)
             return;
         var terms = NodeSearch.Text.Split(' ', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        NodeMatches.ItemsSource = NodeRegistry.All.Where(node => terms.All(term =>
+        NodeMatches.ItemsSource = NodeRegistry.All.Append(SubnetTemplate.MovePaletteEntry)
+            .Where(node => (_graph.Depth > 0 || node.Id is not (GraphPorts.Input or GraphPorts.Output)) && terms.All(term =>
             node.Name.Contains(term, StringComparison.OrdinalIgnoreCase) ||
             node.Description.Contains(term, StringComparison.OrdinalIgnoreCase))).ToArray();
         NodeMatches.SelectedIndex = NodeMatches.Items.Count == 0 ? -1 : 0;
@@ -82,7 +83,20 @@ public partial class MainWindow
         if (_active is null)
             return;
         NodePalette.IsOpen = false;
-        Editor.SelectedItem = _graph.Add(definition.Id, _paletteLocation);
+        NodeCard? selected;
+        if (definition.Id == SubnetTemplate.MovePaletteId)
+        {
+            if (_graph.Depth >= GraphData.MaxSubnetDepth)
+                return;
+            selected = _graph.AddSaved(SubnetTemplate.Move(), (Vector)_paletteLocation);
+        }
+        else if (definition.Id is GraphPorts.Input or GraphPorts.Output)
+            selected = CreateBoundary(definition.Id, _paletteLocation);
+        else
+            selected = _graph.Add(definition.Id, _paletteLocation);
+        if (selected is null)
+            return;
+        Editor.SelectedItem = selected;
         Editor.Focus();
         GraphEdited();
     }

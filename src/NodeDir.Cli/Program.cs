@@ -41,25 +41,41 @@ catch (Exception error)
 }
 
 var failed = false;
-foreach (var (index, result) in results)
-{
-    var name = $"{NodeRegistry.Get(graph.Nodes[index].Kind).Name} (node {index + 1})";
-    if (result.Error is { } error)
-    {
-        Console.Error.WriteLine($"{name}: {error}");
-        failed = true;
-    }
-    if (result.Warning is { } warning)
-        Console.Error.WriteLine($"{name}: {warning}");
-    if (result.Effect is not { } effect)
-        continue;
-    Console.WriteLine($"{name}: {effect.Succeeded} {effect.Verb}.");
-    foreach (var diagnostic in effect.Diagnostics)
-    {
-        Console.Error.WriteLine($"{name}: {(diagnostic.Skipped ? "Skipped" : "Failed")}: {diagnostic.Path}: {diagnostic.Reason}");
-        failed |= !diagnostic.Skipped;
-    }
-}
-
+Report(graph, results, "");
 Console.WriteLine(failed ? "Run finished with errors." : "Run finished.");
 return failed ? 1 : 0;
+
+void Report(GraphData network, IReadOnlyDictionary<int, NodeResult> outputs, string prefix)
+{
+    foreach (var (index, result) in outputs)
+    {
+        var node = network.Nodes[index];
+        var name = $"{prefix}{GraphPorts.Describe(node).Name} (node {index + 1})";
+        if (node.Network is { } child && result.Children is { } children)
+        {
+            Report(child, children, name + " / ");
+            foreach (var port in GraphPorts.Outputs(node).Where(p => p.Type == PortType.Files))
+                if (result.Ports.GetValueOrDefault(port.Id) is { Error: null } output)
+                {
+                    Console.WriteLine($"{name} / {port.Label}: {output.Files.Count} {(output.Files.Count == 1 ? "file" : "files")} output.");
+                    foreach (var file in output.Files)
+                        Console.WriteLine($"  {file}");
+                }
+        }
+        else if (result.Error is { } error)
+        {
+            Console.Error.WriteLine($"{name}: {error}");
+            failed = true;
+        }
+        if (result.Warning is { } warning && result.Children is null)
+            Console.Error.WriteLine($"{name}: {warning}");
+        if (result.Effect is not { } effect)
+            continue;
+        Console.WriteLine($"{name}: {effect.Succeeded} {effect.Verb}.");
+        foreach (var diagnostic in effect.Diagnostics)
+        {
+            Console.Error.WriteLine($"{name}: {(diagnostic.Skipped ? "Skipped" : "Failed")}: {diagnostic.Path}: {diagnostic.Reason}");
+            failed |= !diagnostic.Skipped;
+        }
+    }
+}

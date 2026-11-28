@@ -2,7 +2,8 @@ namespace NodeDir.Core;
 
 public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnlyDictionary<string, string> parameters,
     NodeResult? input, PathReservations? preview, CancellationToken cancellationToken, Predicate<string>? isCurrent = null,
-    PortType variableType = PortType.String, Func<string, IReadOnlyList<string>>? listFolder = null)
+    PortType variableType = PortType.String, Func<string, IReadOnlyList<string>>? listFolder = null,
+    Predicate<string>? isRelatedCurrent = null)
 {
     public string DefaultFolder { get; } = defaultFolder;
     public string PathBase { get; } = pathBase;
@@ -11,6 +12,7 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
     public PathReservations? Preview { get; } = preview;
     public CancellationToken CancellationToken { get; } = cancellationToken;
     public Predicate<string>? IsCurrent { get; } = isCurrent;
+    internal Predicate<string>? IsRelatedCurrent { get; } = isRelatedCurrent;
     public PortType VariableType { get; } = variableType;
     public string Value(string id) => parameters[id];
 
@@ -25,6 +27,10 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
         if (Input is not null && current.Count != Input.Files.Count)
             messages = messages.Prepend("Some selected files were already renamed by an earlier node.");
         var warning = string.Join("\n", messages);
-        return new(output, Warning: warning.Length == 0 ? null : warning) { PlannedFiles = Input?.PlannedFiles };
+        return new(output, Warning: warning.Length == 0 ? null : warning)
+        {
+            PlannedFiles = Input?.PlannedFiles, RelatedFiles = Input?.RelatedFiles,
+            PlannedRelatedFiles = Input?.PlannedRelatedFiles, RelatedEpoch = Input?.RelatedEpoch, CopyWitnesses = Input?.CopyWitnesses
+        };
     }
 }

@@ -1,0 +1,285 @@
+using System.IO;
+using System.Windows;
+
+namespace NodeDir.Desktop.Tests;
+
+public sealed class SubnetEditorTests
+{
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CollapseRejectsInterleavingCopiesThatWouldChangeTheCollisionWinner(bool queued)
+    {
+        var folder = Directory.CreateTempSubdirectory("ndir-collapse-order-");
+        try
+        {
+            var graph = new WorkflowGraph();
+            var sources = new List<NodeCard>();
+            for (var branch = 0; branch < 3; branch++)
+            {
+                var input = folder.CreateSubdirectory($"in-{branch}");
+                File.WriteAllText(Path.Combine(input.FullName, "same.txt"), $"branch {branch}");
+                var source = graph.Add(NodeKind.GoTo);
+                source.Value = input.Name;
+                sources.Add(source);
+            }
+            var copies = new NodeCard[3];
+            // With markers, the selected cards are adjacent in saved order but not in execution order.
+            foreach (var branch in queued ? new[] { 0, 2, 1 } : [0, 1, 2])
+            {
+                var copy = copies[branch] = graph.Add(NodeKind.Copy);
+                copy.Value = branch == 0 ? "other" : "shared";
+                Assert.True(graph.Connect(sources[branch].Output, copy.Input));
+            }
+            if (queued)
+                foreach (var (branch, order) in new[] { (0, "0"), (1, "1"), (2, "2") })
+                {
+                    var marker = graph.Add(NodeKind.RunQueue);
+                    marker.Value = order;
+                    Assert.True(graph.Connect(copies[branch].Output, marker.Input));
+                }
+
+            var output = Path.Combine(folder.FullName, "shared", "same.txt");
+            var before = graph.Capture(folder.FullName, pathBase: folder.FullName)();
+            Assert.Equal(output, Assert.Single(before[copies[1]].Files));
+            Assert.Empty(before[copies[2]].Files);
+            Assert.False(File.Exists(output));
+            var nodes = graph.Nodes.ToArray();
+            var links = graph.Links.ToArray();
+            var error = Assert.Throws<InvalidDataException>(() => graph.Collapse([copies[0], copies[2]]));
+            Assert.Contains("execution order", error.Message);
+            Assert.Equal(nodes, graph.Nodes.ToArray());
+            Assert.Equal(links, graph.Links.ToArray());
+
+            graph.CaptureRun(folder.FullName, default, folder.FullName)();
+            Assert.Equal("branch 1", File.ReadAllText(output));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void CollapseRejectsPullingAnEffectfulFolderProviderAheadOfACompetingCopy()
+    {
+        var folder = Directory.CreateTempSubdirectory("ndir-collapse-short-circuit-");
+        try
+        {
+            foreach (var content in new[] { "A", "B", "C" })
+                File.WriteAllText(Path.Combine(folder.CreateSubdirectory(content).FullName, "same.txt"), content);
+            var graph = new WorkflowGraph();
+            var sourceA = graph.Add(NodeKind.GoTo);
+            sourceA.Value = "A";
+            var copyA = graph.Add(NodeKind.Copy);
+            var sourceB = graph.Add(NodeKind.GoTo);
+            sourceB.Value = "B";
+            var copyB = graph.Add(NodeKind.Copy);
+            copyB.Value = "shared";
+            var provider = AddFolderProvider(graph, new("goto", 0, 0, new() { ["value"] = "C" }), "files");
+            Assert.True(graph.Connect(sourceA.Output, copyA.Input));
+            Assert.True(graph.Connect(provider.Output, copyA.InputPort("value")!));
+            Assert.True(graph.Connect(sourceB.Output, copyB.Input));
+
+            var shared = Path.Combine(folder.FullName, "shared", "same.txt");
+            graph.CaptureRun(folder.FullName, default, folder.FullName)();
+            Assert.Equal("C", File.ReadAllText(shared));
+            File.Delete(shared);
+            sourceA.Value = "missing";
+            var preview = graph.Capture(folder.FullName, pathBase: folder.FullName)();
+            Assert.Contains("Fix the upstream node: Go To.", preview[copyA].Error);
+            Assert.Equal(shared, Assert.Single(preview[copyB].Files));
+            Assert.False(File.Exists(shared));
+            var run = graph.CaptureRun(folder.FullName, default, folder.FullName)();
+            Assert.Contains("Fix the upstream node: Go To.", run[copyA].Error);
+            Assert.Equal("B", File.ReadAllText(shared));
+            File.Delete(shared);
+
+            var nodes = graph.Nodes.ToArray();
+            var links = graph.Links.ToArray();
+            var error = Record.Exception(() => graph.Collapse([copyA]));
+            if (error is null)
+            {
+                graph.CaptureRun(folder.FullName, default, folder.FullName)();
+                Assert.Equal("B", File.ReadAllText(shared));
+            }
+            Assert.Contains("execution order", Assert.IsType<InvalidDataException>(error).Message);
+            Assert.Equal(nodes, graph.Nodes.ToArray());
+            Assert.Equal(links, graph.Links.ToArray());
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void CollapseRejectsAdvancingAnEffectAfterAnOutsideConsumerShortCircuits()
+    {
+        var folder = Directory.CreateTempSubdirectory("ndir-collapse-outside-error-");
+        try
+        {
+            foreach (var content in new[] { "B", "C" })
+                File.WriteAllText(Path.Combine(folder.CreateSubdirectory(content).FullName, "same.txt"), content);
+            var graph = new WorkflowGraph();
+            var missing = graph.Add(NodeKind.GoTo);
+            missing.Value = "missing";
+            var consumer = graph.Add(NodeKind.Copy);
+            var sourceC = graph.Add(NodeKind.GoTo);
+            sourceC.Value = "C";
+            var sourceB = graph.Add(NodeKind.GoTo);
+            sourceB.Value = "B";
+            var copyB = graph.Add(NodeKind.Copy);
+            copyB.Value = "shared";
+            var provider = AddFolderProvider(graph,
+                new(GraphPorts.Input, 0, 0, new(), Port: new("source", "Source", PortType.Files)), GraphPorts.Boundary);
+            Assert.True(graph.Connect(missing.Output, consumer.Input));
+            Assert.True(graph.Connect(provider.Output, consumer.InputPort("value")!));
+            Assert.True(graph.Connect(sourceC.Output, provider.Input));
+            Assert.True(graph.Connect(sourceB.Output, copyB.Input));
+
+            var shared = Path.Combine(folder.FullName, "shared", "same.txt");
+            graph.CaptureRun(folder.FullName, default, folder.FullName)();
+            Assert.Equal("B", File.ReadAllText(shared));
+            File.Delete(shared);
+
+            var nodes = graph.Nodes.ToArray();
+            var links = graph.Links.ToArray();
+            var error = Record.Exception(() => graph.Collapse([sourceC, provider]));
+            if (error is null)
+            {
+                graph.CaptureRun(folder.FullName, default, folder.FullName)();
+                Assert.Equal("B", File.ReadAllText(shared));
+            }
+            Assert.Contains("execution order", Assert.IsType<InvalidDataException>(error).Message);
+            Assert.Equal(nodes, graph.Nodes.ToArray());
+            Assert.Equal(links, graph.Links.ToArray());
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    private static NodeCard AddFolderProvider(WorkflowGraph graph, SavedNode source, string sourcePort) =>
+        graph.AddSaved(new(GraphPorts.Subnet, 0, 0, new(), Name: "Folder provider", Network: new([
+            source,
+            new("copy", 0, 0, new() { ["value"] = "shared" }),
+            new("variable", 0, 0, new() { ["value"] = "other" }),
+            new(GraphPorts.Output, 0, 0, new(), Port: new("folder", "Folder", PortType.String))
+        ], [new(0, 1, sourcePort, "files"), new(2, 3, "value", GraphPorts.Boundary)])), default);
+
+    [Fact]
+    public void CollapsePreservesAnEffectfulLinearChain()
+    {
+        var folder = Directory.CreateTempSubdirectory("ndir-collapse-linear-");
+        try
+        {
+            File.WriteAllText(Path.Combine(folder.CreateSubdirectory("in").FullName, "file.txt"), "original");
+            var graph = new WorkflowGraph();
+            var source = graph.Add(NodeKind.GoTo);
+            source.Value = "in";
+            var first = graph.Add(NodeKind.Copy);
+            first.Value = "intermediate";
+            var second = graph.Add(NodeKind.Copy);
+            second.Value = "out";
+            var observer = graph.Add(NodeKind.GroupRange);
+            Assert.True(graph.Connect(source.Output, first.Input));
+            Assert.True(graph.Connect(first.Output, second.Input));
+            Assert.True(graph.Connect(second.Output, observer.Input));
+
+            graph.Collapse([first, second]);
+            var output = Path.Combine(folder.FullName, "out", "file.txt");
+            var run = graph.CaptureRun(folder.FullName, default, folder.FullName)();
+            Assert.Equal(output, Assert.Single(run[observer].Files));
+            Assert.Equal("original", File.ReadAllText(output));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void CollapsePreservesTypedInputsAndOutputFanoutAcrossNestedGraphs()
+    {
+        var graph = new WorkflowGraph();
+        var files = graph.Add(NodeKind.GoTo);
+        var integer = graph.Add(NodeKind.Variable);
+        integer.VariableType = PortType.Integer;
+        integer.Value = "2";
+        var range = graph.Add(NodeKind.GroupRange);
+        var scan = graph.Add(NodeKind.Scan);
+        var sort = graph.Add(NodeKind.Sort);
+        Assert.True(graph.Connect(files.Output, range.Input));
+        Assert.True(graph.Connect(integer.Output, range.EndPort));
+        Assert.True(graph.Connect(range.Output, scan.Input));
+        Assert.True(graph.Connect(range.Output, sort.Input));
+
+        var subnet = graph.Collapse([range]);
+        Assert.Equal(new[] { PortType.Files, PortType.Integer }, subnet.Inputs.Select(p => p.Type));
+        Assert.Equal("2", integer.Value);
+        Assert.Equal("2", Assert.Single(subnet.Fields).Value);
+        Assert.Single(subnet.Outputs);
+        Assert.Equal(2, graph.Links.Count(l => l.From == subnet.Output));
+        var nested = graph.Collapse([subnet]);
+        Assert.NotNull(nested.Network!.Nodes.Single(n => n.Definition.Id == GraphPorts.Subnet).Network);
+        graph.CaptureData().Validate();
+
+        var pasted = Assert.Single(graph.CaptureData([nested]).Insert(new WorkflowGraph(), default));
+        Assert.NotSame(nested.Network, pasted.Network);
+    }
+
+    [Fact]
+    public void ImportSubnetRejectsRelativeMixedUseInADifferentProjectFolder()
+    {
+        var folder = Directory.CreateTempSubdirectory("ndir-import-mixed-");
+        try
+        {
+            var export = folder.CreateSubdirectory("export");
+            var receiving = folder.CreateSubdirectory("receiving");
+            var path = Path.Combine(export.FullName, "template.ndir");
+            var subnet = new SavedNode("subnet", 0, 0, new(), Name: "Mixed", Network: new([
+                new("variable", 0, 0, new() { ["value"] = "shared" }),
+                new("copy", 0, 0, new() { ["value"] = "" }),
+                new("scan", 0, 0, new() { ["value"] = ".txt" })],
+                [new(0, 1, "value", "value"), new(0, 2, "value", "value")]));
+            Core.ProjectFile.Save(path, new([subnet], []), new(), export.FullName);
+            var graph = new WorkflowGraph { Depth = 1 };
+            var existing = graph.Add(NodeKind.GoTo);
+
+            var error = Assert.Throws<InvalidDataException>(() => MainWindow.ImportSubnet(path, graph, default, receiving.FullName));
+            Assert.Contains("separate variables", error.Message);
+            Assert.Same(existing, Assert.Single(graph.Nodes));
+
+            var sameBase = MainWindow.ImportSubnet(path, graph, default, export.FullName);
+            Assert.Equal("shared", sameBase.Network!.Nodes[0].Value);
+
+            var absolute = Path.Combine(export.FullName, "shared");
+            subnet.Network!.Nodes[0].Parameters["value"] = absolute;
+            Core.ProjectFile.Save(path, new([subnet], []), new(), export.FullName);
+            var encoded = MainWindow.ImportSubnet(path, graph, default, receiving.FullName).Network!.Nodes[0];
+            Assert.Equal(absolute, encoded.Value);
+            Assert.True(encoded.EncodedFolderPath);
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void PromotedFolderAndNewInternalNodesRoundTripIndependently()
+    {
+        var folder = Directory.CreateTempSubdirectory("ndir-subnet-editor-");
+        try
+        {
+            var graph = new WorkflowGraph();
+            var move = graph.AddSaved(SubnetTemplate.Move(), default);
+            var other = graph.AddSaved(SubnetTemplate.Move(), default);
+            var inside = move.Network!;
+            var rename = inside.Add(NodeKind.Rename);
+            rename.Replacement = "chosen";
+            graph.Promote(move, rename.ReplacementPort, "Custom Prefix");
+            move.Fields.Single(f => f.Definition.Id == "destination").Value = "out";
+            var draft = Path.Combine(folder.CreateSubdirectory("docs").FullName, "project.ndir");
+            ProjectFile.Save(draft, graph, new(Autosave: true), folder.FullName);
+            var (restored, options) = ProjectFile.Load(draft);
+            Assert.True(options.Autosave);
+            Assert.Equal(SubnetTemplate.MoveTemplateId, restored.Nodes[0].TemplateId);
+            Assert.Equal(Path.Combine(folder.FullName, "out"), restored.Nodes[0].Fields[0].Value);
+            var replacement = Assert.Single(restored.Nodes[0].Fields, f => f.Value == "chosen");
+            Assert.Equal("Custom Prefix", replacement.Definition.Label);
+            Assert.Equal("CUSTOM PREFIX", replacement.DisplayLabel);
+            Assert.Single(restored.Nodes[1].Fields);
+            Assert.Single(other.Fields);
+            Assert.Equal(5, SubnetTemplate.Move().Network!.Nodes.Length);
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+}

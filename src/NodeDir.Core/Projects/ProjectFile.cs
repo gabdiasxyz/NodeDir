@@ -8,78 +8,51 @@ public static class ProjectFile
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         WriteIndented = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         Converters = { new JsonStringEnumConverter() }
     };
 
     public static (GraphData Graph, ProjectOptions Options, string Folder) Load(string path)
     {
         path = Path.GetFullPath(path);
-        var text = File.ReadAllText(path);
+        var (graph, options) = Parse(File.ReadAllText(path));
+        var folder = Path.GetDirectoryName(path)!;
+        return (new ProjectPaths(graph).Load(folder), options, folder);
+    }
+
+    internal static (GraphData Graph, ProjectOptions Options) Parse(string text)
+    {
         var file = JsonSerializer.Deserialize<ProjectVersion>(text, Json)?.Version switch
         {
             1 or 2 => ReadLegacy(text),
-            3 => JsonSerializer.Deserialize<Document>(text, Json),
+            3 or 4 => JsonSerializer.Deserialize<Document>(text, Json),
             _ => null
         };
         if (file is not { Graph: not null, Options: not null })
             throw new InvalidDataException("Unsupported or invalid NodeDir project.");
         file.Graph.Validate();
-        var folder = Path.GetDirectoryName(path)!;
-        var data = TransformPaths(file.Graph, value => ResolveRelativePath(value, folder), includeEncodedVariables: true);
-        return (data, file.Options, folder);
+        return (file.Graph, file.Options);
     }
 
     public static GraphData Save(string path, GraphData graph, ProjectOptions options, string? pathBase = null)
     {
+        graph.Validate();
         var folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
         var sourceFolder = pathBase ?? Environment.CurrentDirectory;
-        var working = ResolveWorkingPaths(graph, sourceFolder);
-        var folderVariables = working.Links.Where(FeedsFolder).Select(link => link.From).ToHashSet();
-        var textVariables = working.Links.Where(link => !FeedsFolder(link)).Select(link => link.From).ToHashSet();
-        working = working with
-        {
-            Nodes = working.Nodes.Select((node, index) =>
-            {
-                if (!folderVariables.Contains(index) || !NodeRegistry.Get(node.Kind).HasVariableOutput ||
-                    !node.Parameters.TryGetValue("value", out var literal) || string.IsNullOrWhiteSpace(literal))
-                    return node;
-                var value = literal.Trim();
-                var resolved = Path.GetFullPath(value, sourceFolder);
-                // A shared string may also be consumed verbatim, for example as a Scan extension.
-                if (textVariables.Contains(index) && !Path.IsPathFullyQualified(value))
-                {
-                    if (!string.Equals(resolved, Path.GetFullPath(value, folder), StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidDataException("Use separate variables for folder paths and text before saving in a different folder.");
-                    return node;
-                }
-                return node with { Parameters = new(node.Parameters) { ["value"] = resolved }, EncodedFolderPath = true };
-            }).ToArray()
-        };
-        var data = TransformPaths(working, value => MakeRelativePath(value, folder), includeEncodedVariables: true);
-        WriteAtomically(path, JsonSerializer.Serialize(new Document(3, options, data), Json));
+        var paths = new ProjectPaths(graph);
+        var working = paths.Working(sourceFolder, folder);
+        var data = paths.Store(working, folder);
+        var version = data.Nodes.Any(n => n.Kind == GraphPorts.Subnet || n.Kind == "remove") ||
+            data.Links.Any(l => l.Source == "copied-sources") ? 4 : 3;
+        WriteAtomically(path, JsonSerializer.Serialize(new Document(version, options, data), Json));
         return working;
-
-        bool FeedsFolder(SavedLink link) =>
-            NodeRegistry.Get(working.Nodes[link.To].Kind).Parameters.Any(parameter => parameter.Id == link.Target && parameter.IsFolder);
     }
 
-    public static GraphData ResolveWorkingPaths(GraphData graph, string pathBase) =>
-        TransformPaths(graph, value => Path.GetFullPath(value.Trim(), pathBase), includeEncodedVariables: false);
-
-    private static GraphData TransformPaths(GraphData graph, Func<string, string> transform, bool includeEncodedVariables) => graph with
+    public static GraphData ResolveWorkingPaths(GraphData graph, string pathBase, int depth = 0, string? targetBase = null)
     {
-        Nodes = graph.Nodes.Select(node =>
-        {
-            var folders = NodeRegistry.Get(node.Kind).Parameters.Where(parameter => parameter.IsFolder).Select(parameter => parameter.Id);
-            if (includeEncodedVariables && node.EncodedFolderPath)
-                folders = folders.Append("value");
-            var values = new Dictionary<string, string>(node.Parameters);
-            foreach (var id in folders)
-                if (!string.IsNullOrWhiteSpace(values[id]))
-                    values[id] = transform(values[id]);
-            return node with { Parameters = values };
-        }).ToArray()
-    };
+        graph.ValidateAtDepth(depth);
+        return new ProjectPaths(graph).Working(pathBase, targetBase ?? pathBase);
+    }
 
     private static Document ReadLegacy(string text)
     {
@@ -109,16 +82,6 @@ public static class ProjectFile
         return new(legacy.Version, legacy.Options, new(nodes, links));
     }
 
-    private static string MakeRelativePath(string value, string folder)
-    {
-        var relative = Path.GetRelativePath(folder, Path.GetFullPath(value, folder));
-        if (Path.IsPathRooted(relative))
-            throw new InvalidDataException("Source folders and the project file must be on the same drive.");
-        return relative.Replace('\\', '/');
-    }
-
-    private static string ResolveRelativePath(string value, string folder) => Path.IsPathRooted(value)
-        ? throw new InvalidDataException("Project paths must be relative.") : Path.GetFullPath(value, folder);
 
     public static void WriteAtomically(string path, string contents)
     {

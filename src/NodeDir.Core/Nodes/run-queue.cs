@@ -14,6 +14,6 @@ internal static class RunQueueNode
         if (context.Input is not { } input)
             return new([], "Connect a file selection to Run Queue.");
         // Forward the selection, not the upstream node's effects or diagnostics.
-        return new(input.Files) { PlannedFiles = input.PlannedFiles };
+        return context.Selection(input.Files, input.Files);
     }
 }

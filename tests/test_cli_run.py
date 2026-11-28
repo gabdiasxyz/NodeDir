@@ -34,13 +34,33 @@ class ProjectRunTests(unittest.TestCase):
         self.output = self.folder / 'output'
         self.project = self.folder / 'file workflow.ndir'
 
-    def save(self, nodes, links):
-        self.project.write_text(json.dumps({'version': 3, 'options': {},
+    def save(self, nodes, links, version=3):
+        self.project.write_text(json.dumps({'version': version, 'options': {},
                                             'graph': {'nodes': nodes, 'links': links}}), encoding='utf-8')
         return self.project.read_bytes()
 
     def copy_graph(self):
         return [node('goto', './input'), node('copy', './output')], [link(0, 1)]
+
+    def test_move_uses_embedded_graph_and_reports_only_completed_destinations(self):
+        template = ROOT / 'src/NodeDir.Core/Templates/Move.ndir'
+        move = json.loads(template.read_text(encoding='utf-8'))['graph']['nodes'][0]
+        move['parameters']['destination'] = './output'
+        collision = self.source / 'collision.txt'
+        collision.write_text('keep source', encoding='utf-8')
+        self.output.mkdir()
+        existing = self.output / collision.name
+        existing.write_text('keep destination', encoding='utf-8')
+        before = self.save([node('goto', './input'), move], [link(0, 1, input_port='source')], version=4)
+        result = self.run_cli('run', self.project)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Move (node 2) / Moved files: 1 file output.', result.stdout)
+        self.assertIn('Skipped', result.stderr)
+        self.assertFalse(self.original.exists())
+        self.assertEqual((self.output / self.original.name).read_bytes(), b'original contents')
+        self.assertEqual(collision.read_text(encoding='utf-8'), 'keep source')
+        self.assertEqual(existing.read_text(encoding='utf-8'), 'keep destination')
+        self.assertEqual(self.project.read_bytes(), before)
 
     def run_cli(self, *args):
         self.assertTrue(CLI.is_file(), 'Run dotnet build first.')

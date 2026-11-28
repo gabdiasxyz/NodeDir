@@ -1,0 +1,75 @@
+namespace NodeDir.Core;
+
+internal static class RemoveNode
+{
+
+    public static NodeDefinition Definition { get; } = new("remove", "Remove", "Remove", "Permanently delete selected files on Run",
+        PortType.Files, PortType.Files, [], Evaluate, HasEffects: true,
+        PrimaryOutput: new("related", "Related copies", PortType.Files));
+
+    private static NodeResult Evaluate(NodeContext context)
+    {
+        if (context.Input is not { } input)
+            return new([], "Connect a file selection to Remove.");
+        var removed = new List<string>();
+        var related = new List<string>();
+        var notices = new List<NodeDiagnostic>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in input.Files)
+        {
+            context.CancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                var parent = Path.GetDirectoryName(file) ?? throw new IOException("Expected a file path.");
+                var name = Path.GetFileName(file);
+                if (!FileSafety.IsValidFilename(name) || name.Length == 0 || (OperatingSystem.IsWindows() && name.Contains('~')))
+                    throw new IOException("Expected an ordinary file name.");
+                var key = Path.Combine(FileEntryKeys.GetPreviewFolderKey(parent), name);
+                if (!seen.Add(key))
+                    continue;
+                if (context.IsCurrent?.Invoke(file) == false || context.Preview?.IsVacated(file) == true)
+                    throw new IOException("The selected file was already changed by an earlier node.");
+                var copy = input.RelatedFiles?.GetValueOrDefault(file);
+                var copyKey = copy is null ? null : Path.Combine(FileEntryKeys.GetPreviewFolderKey(Path.GetDirectoryName(copy)!), Path.GetFileName(copy));
+                if (copy is not null && (context.IsRelatedCurrent?.Invoke(copy) == false || context.Preview?.IsVacated(copy) == true ||
+                    (input.PlannedRelatedFiles?.Contains(copy) != true && FileSafety.ReadAttributes(copyKey!) is null)))
+                    throw new IOException("The related copy is no longer available. The source was not removed.");
+                var attributes = context.Preview is { } planning && input.PlannedFiles?.Contains(file) == true
+                    ? planning.GetPlannedAttributes(key) ?? throw new PreviewDeferredException("The planned file's attributes are unknown. Use Run to see whether it can be removed.")
+                    : FileSafety.ReadAttributes(key) ?? throw new FileNotFoundException("The selected file no longer exists.");
+                if ((attributes & (FileAttributes.Directory | FileAttributes.ReadOnly | FileAttributes.ReparsePoint)) != 0)
+                    throw new IOException("Remove requires a writable ordinary file, not a directory or link.");
+                if (context.Preview is { } preview)
+                    preview.Vacate(key);
+                else if (OperatingSystem.IsWindows())
+                    RemoveVerifiedFile(key, copyKey, input.CopyWitnesses?.GetValueOrDefault(file));
+                else
+                    File.Delete(key);
+                removed.Add(file);
+                if (copy is not null)
+                    related.Add(copy);
+            }
+            catch (Exception error) when (error is not PreviewDeferredException && FileSafety.IsFileError(error))
+            {
+                notices.Add(new(file, error.Message, Skipped: false));
+            }
+        }
+        return new(related)
+        {
+            InvalidatedPaths = removed, Effect = new("Remove", "removed", removed.Count, notices),
+            PlannedFiles = input.PlannedRelatedFiles
+        };
+    }
+
+    private static void RemoveVerifiedFile(string path, string? copy, FileIdentity.CopyWitness? witness)
+    {
+        using var source = FileIdentity.OpenStable(path, delete: true);
+        var current = FileIdentity.Read(source, allowReadOnly: false);
+        using var destination = copy is null ? null : FileIdentity.OpenStable(copy);
+        if (destination is not null && (witness is null || witness.Source != current || witness.Destination != FileIdentity.Read(destination)))
+            throw new IOException("The source or related copy changed after Copy. The source was not removed.");
+        FileIdentity.Delete(source);
+        // Close the source before releasing the hold on its verified copy.
+        source.Dispose();
+    }
+}

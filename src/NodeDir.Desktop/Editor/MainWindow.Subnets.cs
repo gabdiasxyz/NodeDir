@@ -1,0 +1,206 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Media;
+using Microsoft.Win32;
+
+namespace NodeDir.Desktop;
+
+public partial class MainWindow
+{
+    private sealed record SubnetFrame(WorkflowGraph Parent, NodeCard Subnet, Point Viewport, double Zoom);
+
+    private void OpenSubnetOnDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.Left || sender is not FrameworkElement { DataContext: NodeCard node })
+            return;
+        for (var current = e.OriginalSource as Visual; current is not null && current != sender; current = VisualTreeHelper.GetParent(current) as Visual)
+            if (current is TextBoxBase or ButtonBase or ComboBox or Nodify.Connector)
+                return;
+        if (EnterSubnet(node))
+            e.Handled = true;
+    }
+
+    private bool EnterSubnet(NodeCard? node)
+    {
+        if (_running || _active is not { } tab || node?.Network is null || !_graph.Nodes.Contains(node))
+            return false;
+        tab.Subnets.Add(new(_graph, node, Editor.ViewportLocation, Editor.ViewportZoom));
+        ShowCanvas(null, default, 1);
+        if (Editor.ActualWidth > 0)
+            Editor.FitToScreen();
+        return true;
+    }
+
+    private void BackFromSubnet(object sender, RoutedEventArgs e) => LeaveSubnet();
+
+    private bool LeaveSubnet()
+    {
+        if (_running || _active is not { Subnets.Count: > 0 } tab)
+            return false;
+        var frame = tab.Subnets[^1];
+        tab.Subnets.RemoveAt(tab.Subnets.Count - 1);
+        ShowCanvas(frame.Subnet, frame.Viewport, frame.Zoom);
+        return true;
+    }
+
+    private void ShowCanvas(NodeCard? selected, Point viewport, double zoom)
+    {
+        _switching = true;
+        try
+        {
+            NodePalette.IsOpen = false;
+            _selectionOrder.Clear();
+            _selectedNodes.Clear();
+            _selectedLinks.Clear();
+            DataContext = _graph;
+            Editor.SelectedItem = selected;
+            if (selected is not null)
+                _selectionOrder.Add(selected);
+            Editor.ViewportZoom = zoom;
+            Editor.ViewportLocation = viewport;
+        }
+        finally { _switching = false; }
+        UpdateSubnetNavigation();
+        ShowPreview();
+        Editor.Focus();
+    }
+
+    private void UpdateSubnetNavigation()
+    {
+        var frames = _active?.Subnets;
+        SubnetNavigation.Visibility = frames is { Count: > 0 } ? Visibility.Visible : Visibility.Collapsed;
+        SubnetBreadcrumb.Text = frames is null ? "" : string.Join(" / ", frames.Select(f => f.Subnet.Definition.Name));
+    }
+
+    private void CollapseSelection()
+    {
+        var nodes = SelectedNodes();
+        if (nodes.Length == 0)
+            return;
+        try
+        {
+            var subnet = _graph.Collapse(nodes);
+            Editor.SelectedItem = subnet;
+            GraphEdited();
+        }
+        catch (InvalidDataException error) { ReportError("Collapse into Subnet", error); }
+    }
+
+    private bool CanPromote(NodeField field) => !_running && _active?.Subnets.Count is > 0 &&
+        field.Definition.Connectable && field.Port.IsEditable;
+
+    private void ParameterMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (sender is not FrameworkElement { ContextMenu: { } menu, DataContext: NodeField field })
+            return;
+        e.Handled = !CanPromote(field);
+        menu.DataContext = field;
+    }
+
+    private void ParameterRightButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        // Keep Nodify's right-drag pan from taking capture from the parameter title.
+        if (sender is FrameworkElement { DataContext: NodeField field } && CanPromote(field))
+            e.Handled = true;
+    }
+
+    private void ParameterRightButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not FrameworkElement { ContextMenu: { } menu, DataContext: NodeField field } label || !CanPromote(field))
+            return;
+        menu.DataContext = field;
+        menu.PlacementTarget = label;
+        menu.IsOpen = true;
+        e.Handled = true;
+    }
+
+    private void PromoteParameter(object sender, RoutedEventArgs e) => PromoteFromMenu(sender, askForName: false);
+
+    private void PromoteParameterWithName(object sender, RoutedEventArgs e) => PromoteFromMenu(sender, askForName: true);
+
+    private void PromoteFromMenu(object sender, bool askForName)
+    {
+        if (_active is not { Subnets.Count: > 0 } tab || sender is not MenuItem { DataContext: NodeField field } || !CanPromote(field))
+            return;
+        string? name = null;
+        if (askForName)
+        {
+            var panel = new StackPanel();
+            panel.Children.Add(new TextBlock { Text = "Parameter name" });
+            var input = new TextBox { Text = field.DisplayLabel, Margin = new Thickness(0, 4, 0, 8) };
+            panel.Children.Add(input);
+            var dialog = SettingsDialog("Promote Parameter", panel, 300);
+            dialog.Loaded += (_, _) => { input.Focus(); input.SelectAll(); };
+            if (dialog.ShowDialog() != true || string.IsNullOrWhiteSpace(input.Text))
+                return;
+            name = input.Text.Trim();
+        }
+        var frame = tab.Subnets[^1];
+        try { frame.Parent.Promote(frame.Subnet, field.Port, name); GraphEdited(); }
+        catch (InvalidDataException error) { ReportError("Promote Parameter", error); }
+    }
+
+    private NodeCard? CreateBoundary(string kind, Point location)
+    {
+        var label = new TextBox { Text = kind == GraphPorts.Input ? "Input" : "Output", Margin = new Thickness(0, 4, 0, 8) };
+        var type = new ComboBox { ItemsSource = Enum.GetValues<PortType>(), SelectedItem = PortType.Files, Margin = new Thickness(0, 4, 0, 0) };
+        var panel = new StackPanel();
+        panel.Children.Add(new TextBlock { Text = "Port label" });
+        panel.Children.Add(label);
+        panel.Children.Add(new TextBlock { Text = "Port type" });
+        panel.Children.Add(type);
+        return SettingsDialog(kind == GraphPorts.Input ? "Add Input" : "Add Output", panel, 300).ShowDialog() == true &&
+            type.SelectedItem is PortType value && !string.IsNullOrWhiteSpace(label.Text)
+            ? _graph.AddBoundary(kind, label.Text.Trim(), value, location) : null;
+    }
+
+    private void SaveSubnet()
+    {
+        var subnet = LastSelectedNode is { Network: not null } selected ? selected : _active?.Subnets.LastOrDefault()?.Subnet;
+        if (subnet is null)
+            return;
+        var dialog = new SaveFileDialog { Filter = ProjectFilter, DefaultExt = ".ndir", AddExtension = true, OverwritePrompt = true,
+            FileName = subnet.Definition.Name };
+        if (dialog.ShowDialog(this) != true)
+            return;
+        try
+        {
+            if (!string.Equals(Path.GetExtension(dialog.FileName), ".ndir", StringComparison.OrdinalIgnoreCase) || FindProject(dialog.FileName) is not null)
+                throw new InvalidDataException("Choose a .ndir file that is not open in NodeDir.");
+            ExportSubnet(dialog.FileName, subnet, ProjectFolder(_active));
+        }
+        catch (Exception error) when (IsDocumentError(error)) { ReportError("Save Subnet", error); }
+    }
+
+    internal static void ExportSubnet(string path, NodeCard subnet, string pathBase) => Core.ProjectFile.Save(path,
+        new([subnet.CaptureNode() with { X = 0, Y = 0 }], []), new(), pathBase);
+
+    private void AddSubnet()
+    {
+        if (_active is not { } tab)
+            return;
+        var dialog = new OpenFileDialog { Filter = ProjectFilter };
+        if (dialog.ShowDialog(this) != true)
+            return;
+        try
+        {
+            Editor.SelectedItem = ImportSubnet(dialog.FileName, _graph, Editor.ViewportLocation + new Vector(48, 80), ProjectFolder(tab));
+            // Importing a file is not consent to evaluate the paths it contains.
+            tab.PreviewAuthorized = false;
+            GraphEdited();
+        }
+        catch (Exception error) when (IsDocumentError(error)) { ReportError("Add Subnet", error); }
+    }
+
+    internal static NodeCard ImportSubnet(string path, WorkflowGraph graph, Point location, string targetBase)
+    {
+        var (data, _, sourceFolder) = Core.ProjectFile.Load(path);
+        if (data.Nodes is not [ { Kind: GraphPorts.Subnet } saved ] || data.Links.Length != 0)
+            throw new InvalidDataException("Choose a standalone file created with Save Subnet.");
+        var working = Core.ProjectFile.ResolveWorkingPaths(data, sourceFolder, depth: graph.Depth, targetBase: targetBase);
+        return graph.AddSaved(working.Nodes[0] with { X = location.X, Y = location.Y }, default);
+    }
+}

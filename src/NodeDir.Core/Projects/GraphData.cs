@@ -2,29 +2,34 @@ namespace NodeDir.Core;
 
 public sealed record ProjectOptions(bool Autosave = false, bool AutomaticPreview = true, bool FitOnOpen = true);
 public sealed record SavedNode(string Kind, double X, double Y, Dictionary<string, string> Parameters,
-    PortType VariableType = PortType.String, bool EncodedFolderPath = false);
+    PortType VariableType = PortType.String, bool EncodedFolderPath = false, string? Name = null,
+    GraphData? Network = null, BoundaryPort? Port = null, string? TemplateId = null);
 public sealed record SavedLink(int From, int To, string Source, string Target);
 public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
 {
-    public void Validate()
+    public const int MaxSubnetDepth = 8;
+
+    public void Validate() => Validate(0);
+    public void ValidateAtDepth(int depth)
     {
-        ValidateNodes();
-        var definitions = Nodes.Select(node => NodeRegistry.Get(node.Kind)).ToArray();
+        ArgumentOutOfRangeException.ThrowIfNegative(depth);
+        Validate(depth);
+    }
+
+    internal void Validate(int depth)
+    {
+        ValidateNodes(depth);
+        var inputs = Nodes.Select(node => GraphPorts.Inputs(node).ToDictionary(port => port.Id)).ToArray();
+        var outputs = Nodes.Select(node => GraphPorts.Outputs(node).ToDictionary(port => port.Id)).ToArray();
         var targets = new HashSet<(int, string)>();
         var dependents = Nodes.Select(_ => new List<int>()).ToArray();
         var dependencies = new int[Nodes.Length];
         foreach (var link in Links)
         {
             if (link is not { Source: not null, Target: not null } || (uint)link.From >= Nodes.Length ||
-                (uint)link.To >= Nodes.Length || definitions[link.From].OutputId != link.Source ||
+                (uint)link.To >= Nodes.Length || !outputs[link.From].TryGetValue(link.Source, out var source) ||
+                !inputs[link.To].TryGetValue(link.Target, out var target) || source.Type != target.Type ||
                 !targets.Add((link.To, link.Target)))
-                throw new InvalidDataException("The project contains an invalid connection.");
-
-            var fromType = definitions[link.From].OutputType ?? Nodes[link.From].VariableType;
-            var target = definitions[link.To];
-            var toType = link.Target == NodeDefinition.FilesPort ? target.FileInputType
-                : target.Parameters.FirstOrDefault(p => p.Id == link.Target && p.Connectable)?.Type;
-            if (fromType != toType)
                 throw new InvalidDataException("The project contains an invalid connection.");
             dependents[link.From].Add(link.To);
             dependencies[link.To]++;
@@ -44,20 +49,46 @@ public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
             throw new InvalidDataException("The project contains a connection cycle.");
     }
 
-    private void ValidateNodes()
+    private void ValidateNodes(int depth)
     {
-        if (Nodes is null || Links is null || Nodes.Any(n => n is not { Kind: not null, Parameters: not null } || !NodeRegistry.Contains(n.Kind) ||
-            n.VariableType is not (PortType.String or PortType.Integer or PortType.Boolean) || !double.IsFinite(n.X) || !double.IsFinite(n.Y) ||
-            !ValidParameters(n)))
-            throw new InvalidDataException("The project contains invalid nodes.");
-
-        static bool ValidParameters(SavedNode node)
+        if (depth > MaxSubnetDepth)
+            throw new InvalidDataException($"Subnets can be nested at most {MaxSubnetDepth} levels deep.");
+        if (Nodes is null || Links is null)
+            throw new InvalidDataException("The project contains an invalid graph.");
+        var boundaries = new HashSet<(string, string)>();
+        foreach (var node in Nodes)
         {
-            var definition = NodeRegistry.Get(node.Kind);
-            return (!node.EncodedFolderPath || definition.HasVariableOutput) &&
-                node.Parameters.Count == definition.Parameters.Count && definition.Parameters.All(parameter =>
-                    node.Parameters.TryGetValue(parameter.Id, out var value) && value is not null &&
-                    (parameter.Type != PortType.Boolean || value is "true" or "false"));
+            if (node is not { Kind: not null, Parameters: not null } || !double.IsFinite(node.X) || !double.IsFinite(node.Y) ||
+                node.VariableType is not (PortType.String or PortType.Integer or PortType.Boolean))
+                throw InvalidNode();
+            switch (node.Kind)
+            {
+                case GraphPorts.Subnet:
+                    if (node.Network is null || node.Port is not null || string.IsNullOrWhiteSpace(node.Name))
+                        throw InvalidNode();
+                    node.Network.Validate(depth + 1);
+                    break;
+                case GraphPorts.Input or GraphPorts.Output:
+                    if (depth == 0 || node.Network is not null || node.Name is not null || node.Port is not { } port ||
+                        string.IsNullOrWhiteSpace(port.Id) || string.IsNullOrWhiteSpace(port.Label) || !Enum.IsDefined(port.Type) ||
+                        !boundaries.Add((node.Kind, port.Id)) || (port.Parameter is { } p &&
+                        (node.Kind != GraphPorts.Input || port.Type == PortType.Files || p.Id != port.Id || p.Type != port.Type ||
+                         string.IsNullOrWhiteSpace(p.Label) || p.DefaultValue is null || !p.Connectable ||
+                         (p.IsFolder && p.Type != PortType.String) || (p.Type == PortType.Boolean && p.DefaultValue is not ("true" or "false")))))
+                        throw InvalidNode();
+                    break;
+                default:
+                    if (!NodeRegistry.Contains(node.Kind) || node.Network is not null || node.Port is not null || node.Name is not null)
+                        throw InvalidNode();
+                    break;
+            }
+            var definition = GraphPorts.Describe(node);
+            if ((node.EncodedFolderPath && !definition.HasVariableOutput) || node.Parameters.Count != definition.Parameters.Count ||
+                definition.Parameters.Any(p => !node.Parameters.TryGetValue(p.Id, out var value) || value is null ||
+                    (p.Type == PortType.Boolean && value is not ("true" or "false"))))
+                throw InvalidNode();
         }
     }
+
+    private static InvalidDataException InvalidNode() => new("The project contains invalid nodes or subnet ports.");
 }

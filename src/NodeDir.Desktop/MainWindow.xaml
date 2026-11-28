@@ -42,6 +42,18 @@
                     </Setter.Value>
                 </Setter>
             </Style>
+            <Style x:Key="ParameterTitle" TargetType="TextBlock" BasedOn="{StaticResource Eyebrow}">
+                <Setter Property="VerticalAlignment" Value="Center" />
+                <Setter Property="HorizontalAlignment" Value="Left" />
+                <Setter Property="Background" Value="Transparent" />
+                <EventSetter Event="ContextMenuOpening" Handler="ParameterMenuOpening" />
+                <EventSetter Event="PreviewMouseRightButtonDown" Handler="ParameterRightButtonDown" />
+                <EventSetter Event="MouseRightButtonUp" Handler="ParameterRightButtonUp" HandledEventsToo="True" />
+            </Style>
+            <ContextMenu x:Key="ParameterTitleMenu" x:Shared="False">
+                <MenuItem Header="Promote Parameter" Click="PromoteParameter" />
+                <MenuItem Header="Promote Parameter As…" Click="PromoteParameterWithName" />
+            </ContextMenu>
             <DataTemplate x:Key="GraphNode">
                 <Border Width="192" CornerRadius="6" Background="#2C2C2C" BorderThickness="1.5">
                     <Border.Style>
@@ -55,30 +67,54 @@
                         </Style>
                     </Border.Style>
                     <StackPanel>
-                        <Border Background="#303030" CornerRadius="5,5,0,0" Padding="10,7">
+                        <Border Background="#303030" CornerRadius="5,5,0,0" Padding="10,7" ToolTip="{Binding Definition.Description}">
                             <StackPanel Orientation="Horizontal">
-                                <Image DataContext="{Binding Definition}" Style="{StaticResource CenteredNodeIcon}" Margin="0,0,7,0" />
-                                <TextBlock Text="{Binding Definition.Name}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <Image Tag="{Binding IconId}" Style="{StaticResource CenteredNodeIcon}" Margin="0,0,7,0" />
+                                <TextBlock Text="{Binding Definition.Name}" MaxWidth="145" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" VerticalAlignment="Center" />
                             </StackPanel>
                         </Border>
-                        <Grid x:Name="FilePorts" Height="25" Margin="0,3,0,0">
-                            <TextBlock Text="Files in" Style="{StaticResource MutedText}" VerticalAlignment="Center" HorizontalAlignment="Left"
+                        <Grid x:Name="FilePorts" Height="25" Margin="0,3,0,0" Visibility="{Binding HasPortRow, Converter={StaticResource ShowWhenTrue}}">
+                            <TextBlock Text="{Binding Input.Label}" MaxWidth="82" TextTrimming="CharacterEllipsis" Style="{StaticResource MutedText}" VerticalAlignment="Center" HorizontalAlignment="Left"
                                        Margin="10,0,0,0" Visibility="{Binding HasFileInput, Converter={StaticResource ShowWhenTrue}}" />
-                            <TextBlock VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,10,0">
+                            <TextBlock MaxWidth="82" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,10,0"
+                                       Visibility="{Binding HasOutput, Converter={StaticResource ShowWhenTrue}}">
                                 <TextBlock.Style>
                                     <Style TargetType="TextBlock" BasedOn="{StaticResource MutedText}">
-                                        <Setter Property="Text" Value="Files" />
+                                        <Setter Property="Text" Value="{Binding Output.Label}" />
                                         <Style.Triggers><DataTrigger Binding="{Binding IsVariable}" Value="True"><Setter Property="Text" Value="{Binding VariableType}" /></DataTrigger></Style.Triggers>
                                     </Style>
                                 </TextBlock.Style>
                             </TextBlock>
                             <!-- Center the 18-DIP connector on the 1.5-DIP card border. -->
                             <nodify:Connector DataContext="{Binding Input}" Anchor="{Binding Anchor, Mode=OneWayToSource}" Style="{StaticResource FileConnector}"
-                                              HorizontalAlignment="Left" Margin="-9.75,0,0,0" ToolTip="Files in · Alt-click to disconnect"
+                                              HorizontalAlignment="Left" Margin="-9.75,0,0,0" ToolTip="{Binding Label}"
                                               Visibility="{Binding DataContext.HasFileInput, ElementName=FilePorts, Converter={StaticResource ShowWhenTrue}}" />
                             <nodify:Connector DataContext="{Binding Output}" Anchor="{Binding Anchor, Mode=OneWayToSource}" Style="{StaticResource FileConnector}"
-                                              HorizontalAlignment="Right" Margin="0,0,-9.75,0" ToolTip="Output · drag to a compatible input" />
+                                              HorizontalAlignment="Right" Margin="0,0,-9.75,0" ToolTip="{Binding Label}"
+                                              Visibility="{Binding DataContext.HasOutput, ElementName=FilePorts, Converter={StaticResource ShowWhenTrue}}" />
                         </Grid>
+                        <ItemsControl ItemsSource="{Binding ExtraInputs}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Height="22">
+                                        <TextBlock Text="{Binding Label}" Margin="10,0" VerticalAlignment="Center" Style="{StaticResource MutedText}" TextTrimming="CharacterEllipsis" />
+                                        <nodify:Connector Anchor="{Binding Anchor, Mode=OneWayToSource}" Style="{StaticResource FileConnector}"
+                                                          HorizontalAlignment="Left" Margin="-9.75,0,0,0" ToolTip="{Binding Label}" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <ItemsControl ItemsSource="{Binding ExtraOutputs}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Height="22">
+                                        <TextBlock Text="{Binding Label}" Margin="10,0" HorizontalAlignment="Right" VerticalAlignment="Center" Style="{StaticResource MutedText}" TextTrimming="CharacterEllipsis" />
+                                        <nodify:Connector Anchor="{Binding Anchor, Mode=OneWayToSource}" Style="{StaticResource FileConnector}"
+                                                          HorizontalAlignment="Right" Margin="0,0,-9.75,0" ToolTip="{Binding Label}" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
                         <StackPanel Margin="10,0,10,10">
                             <ComboBox Margin="0,2,0,6" ItemsSource="{x:Static local:NodeCard.VariableTypes}"
                                       SelectedItem="{Binding VariableType, Mode=TwoWay, NotifyOnSourceUpdated=True}"
@@ -92,16 +128,24 @@
                                                                   Style="{StaticResource FileConnector}" HorizontalAlignment="Left" Margin="-19.75,0,0,0"
                                                                   ToolTip="Parameter input · Alt-click to disconnect" />
                                                 <Grid>
-                                                    <TextBlock x:Name="ParameterLabel" Text="{Binding Definition.Label}" Style="{StaticResource Eyebrow}" VerticalAlignment="Center" />
-                                                    <CheckBox x:Name="BooleanParameter" Visibility="Collapsed" Content="{Binding Definition.Label}"
+                                                    <TextBlock x:Name="ParameterLabel" Text="{Binding DisplayLabel}" Style="{StaticResource ParameterTitle}"
+                                                               ContextMenu="{StaticResource ParameterTitleMenu}" />
+                                                    <CheckBox x:Name="BooleanParameter" Visibility="Collapsed" Content="{Binding}"
                                                               IsEnabled="{Binding Port.IsEditable}" IsChecked="{Binding Checked, NotifyOnSourceUpdated=True}"
-                                                              Style="{StaticResource NodeBooleanField}" VerticalAlignment="Center" />
+                                                              Style="{StaticResource NodeBooleanField}" VerticalAlignment="Center">
+                                                        <CheckBox.ContentTemplate>
+                                                            <DataTemplate>
+                                                                <TextBlock Text="{Binding DisplayLabel}" Style="{StaticResource ParameterTitle}"
+                                                                           ContextMenu="{StaticResource ParameterTitleMenu}" />
+                                                            </DataTemplate>
+                                                        </CheckBox.ContentTemplate>
+                                                    </CheckBox>
                                                 </Grid>
                                             </Grid>
                                             <StackPanel x:Name="TextParameter">
                                                 <local:NodeParameterTextBox Style="{StaticResource NodeField}" Text="{Binding Value, UpdateSourceTrigger=PropertyChanged, NotifyOnSourceUpdated=True}"
                                                          SuggestionSource="{Binding SuggestionSource}"
-                                                         IsEnabled="{Binding Port.IsEditable}" ToolTip="{Binding Value}" AutomationProperties.Name="{Binding Definition.Label}" />
+                                                         IsEnabled="{Binding Port.IsEditable}" ToolTip="{Binding Value}" AutomationProperties.Name="{Binding DisplayLabel}" />
                                                 <Button Content="Browse…" Margin="0,6,0,0" Padding="8,4" Click="BrowseFolder" IsEnabled="{Binding Port.IsEditable}"
                                                         Visibility="{Binding Definition.IsFolder, Converter={StaticResource ShowWhenTrue}}" ToolTip="Choose a folder." />
                                             </StackPanel>
@@ -138,6 +182,8 @@
                 <MenuItem Header="_Open Project…" Tag="Open" Click="MenuAction" />
                 <MenuItem Header="_Save Project" Tag="Save" Click="MenuAction" />
                 <MenuItem Header="Save Project _As…" Tag="SaveAs" Click="MenuAction" />
+                <MenuItem Header="Save Subnet…" Tag="SaveSubnet" Click="MenuAction" />
+                <MenuItem Header="Add Subnet…" Tag="AddSubnet" Click="MenuAction" />
                 <MenuItem Header="_Close Project" Tag="Close" Click="MenuAction" />
                 <Separator />
                 <MenuItem Header="_Quit" Tag="Quit" Click="MenuAction" />
@@ -147,6 +193,7 @@
                 <MenuItem Header="_Copy" Tag="Copy" Click="MenuAction" />
                 <MenuItem Header="_Paste" Tag="Paste" Click="MenuAction" />
                 <MenuItem Header="_Delete" Tag="Delete" Click="MenuAction" />
+                <MenuItem Header="Collapse into Subnet" Tag="Collapse" Click="MenuAction" />
                 <Separator />
                 <MenuItem Header="_Fit Graph" Tag="Fit" Click="MenuAction" />
                 <MenuItem Header="P_references…" Tag="Preferences" Click="MenuAction" />
@@ -226,6 +273,7 @@
                                      PendingConnectionTemplate="{StaticResource PendingGraphLink}" SelectionRectangleStyle="{StaticResource GraphSelection}">
                     <nodify:NodifyEditor.ItemContainerStyle>
                         <Style TargetType="nodify:ItemContainer">
+                            <EventSetter Event="MouseDoubleClick" Handler="OpenSubnetOnDoubleClick" HandledEventsToo="True" />
                             <Setter Property="Location" Value="{Binding Location, Mode=TwoWay, NotifyOnSourceUpdated=True}" />
                             <Setter Property="SelectedBrush" Value="#BEBEBE" />
                             <Setter Property="SelectedBorderThickness" Value="0" />
@@ -234,6 +282,11 @@
                         </Style>
                     </nodify:NodifyEditor.ItemContainerStyle>
                 </nodify:NodifyEditor>
+                <StackPanel x:Name="SubnetNavigation" Visibility="Collapsed" Orientation="Horizontal" Margin="12"
+                            HorizontalAlignment="Left" VerticalAlignment="Top" Background="{StaticResource Surface}">
+                    <Button x:Name="SubnetBackButton" Content="← Parent" Click="BackFromSubnet" Height="34" />
+                    <TextBlock x:Name="SubnetBreadcrumb" VerticalAlignment="Center" Margin="10,0" MaxWidth="330" TextTrimming="CharacterEllipsis" />
+                </StackPanel>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="12">
                     <ToggleButton x:Name="AutomaticPreviewToggle" Style="{StaticResource AutoPreviewButton}"
                                   Width="34" Height="34" Margin="0,0,8,0" Click="ToggleAutomaticPreview"
@@ -313,7 +366,7 @@
                                                 </ControlTemplate>
                                             </Button.Template>
                                             <StackPanel Orientation="Horizontal">
-                                                <Image Style="{StaticResource CenteredNodeIcon}" Margin="0,0,9,0" />
+                                                <Image Tag="{Binding Id}" Style="{StaticResource CenteredNodeIcon}" Margin="0,0,9,0" />
                                                 <TextBlock Text="{Binding Name}" VerticalAlignment="Center" />
                                             </StackPanel>
                                         </Button>

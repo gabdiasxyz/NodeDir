@@ -3,7 +3,11 @@ namespace NodeDir.Core;
 public static class FileCopy
 {
     public sealed record Notice(string Destination, string Reason, bool Skipped);
-    public sealed record Batch(IReadOnlyList<string> Files, IReadOnlyList<Notice> Notices);
+    public sealed record Batch(IReadOnlyList<string> Files, IReadOnlyList<Notice> Notices)
+    {
+        public IReadOnlyDictionary<string, string> CopiedSources { get; init; } = new Dictionary<string, string>();
+        internal IReadOnlyDictionary<string, FileIdentity.CopyWitness>? Witnesses { get; init; }
+    }
 
     public static Batch Plan(IReadOnlyList<string> files, string folder, PathReservations reservations, CancellationToken token,
         Predicate<string>? isCurrent = null)
@@ -16,11 +20,14 @@ public static class FileCopy
         Process(files, folder, reservations: null, token, isCurrent, Environment.CurrentDirectory);
 
     internal static Batch Process(IReadOnlyList<string> files, string folder, PathReservations? reservations, CancellationToken token,
-        Predicate<string>? isCurrent, string pathBase)
+        Predicate<string>? isCurrent, string pathBase, bool captureProvenance = false, IReadOnlySet<string>? plannedSources = null)
     {
         token.ThrowIfCancellationRequested();
         var (destinationFolder, folderKey) = FileEntryKeys.GetCopyFolder(folder, pathBase, reservations is not null);
         var outputs = new List<string>();
+        var copiedSources = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var witnesses = captureProvenance && reservations is null && OperatingSystem.IsWindows()
+            ? new Dictionary<string, FileIdentity.CopyWitness>(StringComparer.OrdinalIgnoreCase) : null;
         var notices = new List<Notice>();
         string? folderError = null;
         if (reservations is not null && files.Count > 0)
@@ -45,20 +52,46 @@ public static class FileCopy
                     notices.Add(new(destination, "The selected file was already renamed by an earlier node.", Skipped: false));
                     continue;
                 }
-                if (reservations is not null ? !reservations.TryReserveUnoccupied(destination, destinationFolder, verifiedFolderKey: folderKey)
-                    : FileSafety.ReadAttributes(destination) is not null || !TryCopyWithoutOverwrite(source, destination, destinationFolder, token))
+                FileIdentity.CopyWitness? witness = null;
+                FileAttributes? attributes = null;
+                if (reservations is not null && captureProvenance)
+                {
+                    var key = VerifiedSource(source);
+                    if (plannedSources?.Contains(source) == true)
+                        attributes = reservations.GetPlannedAttributes(key);
+                    else
+                    {
+                        attributes = FileSafety.ReadAttributes(key);
+                        if (attributes is null || (attributes.Value & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                            throw new IOException("The source is not an ordinary file.");
+                    }
+                }
+                if (reservations is not null ? !reservations.TryReserveUnoccupied(destination, destinationFolder, folderKey, attributes)
+                    : FileSafety.ReadAttributes(destination) is not null ||
+                      !TryCopyWithoutOverwrite(source, destination, destinationFolder, token, witnesses is not null, out witness))
                 {
                     notices.Add(new(destination, "Destination already exists or is already planned.", Skipped: true));
                     continue;
                 }
                 outputs.Add(destination);
+                copiedSources[source] = destination;
+                if (witness is not null)
+                    witnesses![source] = witness;
             }
             catch (Exception error) when (error is not PreviewDeferredException && FileSafety.IsFileError(error))
             {
                 notices.Add(new(destination, error.Message, Skipped: false));
             }
         }
-        return new(outputs, notices);
+        return new(outputs, notices) { CopiedSources = copiedSources, Witnesses = witnesses };
+    }
+
+    private static string VerifiedSource(string path)
+    {
+        var name = Path.GetFileName(path);
+        if (name.Length == 0 || !FileSafety.IsValidFilename(name) || (OperatingSystem.IsWindows() && name.Contains('~')))
+            throw new IOException("Expected an ordinary file name.");
+        return Path.Combine(FileEntryKeys.GetPreviewFolderKey(Path.GetDirectoryName(path)!), name);
     }
 
     private static void ValidatePlannedFolder(string folderKey, PathReservations reservations)
@@ -73,8 +106,14 @@ public static class FileCopy
         }
     }
 
-    private static bool TryCopyWithoutOverwrite(string source, string destination, string folder, CancellationToken token)
+    private static bool TryCopyWithoutOverwrite(string source, string destination, string folder, CancellationToken token,
+        bool captureWitness, out FileIdentity.CopyWitness? witness)
     {
+        witness = null;
+        if (captureWitness)
+            source = VerifiedSource(source);
+        using var stable = captureWitness ? FileIdentity.OpenStable(source) : null;
+        var sourceWitness = stable is not null ? FileIdentity.Read(stable) : default;
         Directory.CreateDirectory(folder);
         var staging = Directory.CreateDirectory(Path.Combine(folder, $".nodedir-{Guid.NewGuid():N}.tmp"));
         var temporary = Path.Combine(staging.FullName, Path.GetFileName(destination));
@@ -82,6 +121,11 @@ public static class FileCopy
         {
             // Native copy preserves platform file metadata, including Windows alternate data streams.
             File.Copy(source, temporary, overwrite: false);
+            if (stable is not null)
+            {
+                using var copied = FileIdentity.OpenStable(temporary);
+                witness = new(sourceWitness, FileIdentity.Read(copied));
+            }
             token.ThrowIfCancellationRequested();
             return FileSafety.TryMoveWithoutOverwrite(temporary, destination);
         }
@@ -109,8 +153,10 @@ public static class FileCopy
 
 internal static class CopyNode
 {
+    private const string CopiedSources = "copied-sources";
     public static NodeDefinition Definition { get; } = new("copy", "Copy", "Copy", "Copy selected files on Run",
-        PortType.Files, PortType.Files, [new("value", "DESTINATION FOLDER", PortType.String, "", IsFolder: true)], Evaluate, HasEffects: true);
+        PortType.Files, PortType.Files, [new("value", "DESTINATION FOLDER", PortType.String, "", IsFolder: true)], Evaluate, HasEffects: true,
+        ExtraOutputs: [new(CopiedSources, "Copied sources", PortType.Files)]);
 
     private static NodeResult Evaluate(NodeContext context)
     {
@@ -119,11 +165,20 @@ internal static class CopyNode
         var value = FileEntryKeys.TrimFolderOperand(context.Value("value"));
         if (value.Length == 0)
             return new([], "Enter a destination folder.");
-        var batch = FileCopy.Process(input.Files, value, context.Preview, context.CancellationToken, context.IsCurrent, context.PathBase);
+        var batch = FileCopy.Process(input.Files, value, context.Preview, context.CancellationToken, context.IsCurrent, context.PathBase,
+            captureProvenance: true, plannedSources: input.PlannedFiles);
+        var planned = context.Preview is null ? null : batch.Files.ToHashSet(StringComparer.OrdinalIgnoreCase);
         return new(batch.Files)
         {
             Effect = new("Copy", "copied", batch.Files.Count, batch.Notices.Select(n => new NodeDiagnostic(n.Destination, n.Reason, n.Skipped)).ToArray()),
-            PlannedFiles = context.Preview is null ? null : batch.Files.ToHashSet(StringComparer.OrdinalIgnoreCase)
+            PlannedFiles = planned,
+            Ports = new Dictionary<string, NodeResult>
+            {
+                [CopiedSources] = new(batch.CopiedSources.Keys.ToArray())
+                {
+                    RelatedFiles = batch.CopiedSources, CopyWitnesses = batch.Witnesses, PlannedRelatedFiles = planned, PlannedFiles = input.PlannedFiles
+                }
+            }
         };
     }
 }

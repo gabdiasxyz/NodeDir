@@ -4,7 +4,7 @@ using System.Windows;
 
 namespace NodeDir.Desktop;
 
-public sealed class WorkflowGraph
+public sealed partial class WorkflowGraph
 {
     private readonly ObservableCollection<NodeCard> _nodes = [];
     private readonly ObservableCollection<NodeLink> _links = [];
@@ -19,15 +19,16 @@ public sealed class WorkflowGraph
 
     public NodeCard Add(string kind, Point location = default)
     {
-        var node = new NodeCard(NodeRegistry.Get(kind)) { Location = location };
-        Attach(node);
-        return node;
+        var definition = NodeRegistry.Get(kind);
+        return AddSaved(new(kind, location.X, location.Y, definition.Parameters.ToDictionary(p => p.Id, p => p.DefaultValue)), default);
     }
 
     public bool CanConnect(NodePort first, NodePort second)
     {
+        if (first is null || second is null)
+            return false;
         var (from, to) = first.IsOutput ? (first, second) : (second, first);
-        if (from != from.Node.Output || to.IsOutput || from.Type != to.Type || to.Node.InputPort(to.Id) != to ||
+        if (!from.IsOutput || from != from.Node.OutputPort(from.Id) || to.IsOutput || from.Type != to.Type || to.Node.InputPort(to.Id) != to ||
             !_nodes.Contains(from.Node) || !_nodes.Contains(to.Node))
             return false;
 
@@ -86,10 +87,10 @@ public sealed class WorkflowGraph
         return nodes;
     }
 
-    private void Attach(NodeCard node)
+    private void Attach(NodeCard node, int? index = null)
     {
         node.PropertyChanged += NodeChanged;
-        _nodes.Add(node);
+        _nodes.Insert(index ?? _nodes.Count, node);
     }
 
     private void NodeChanged(object? sender, PropertyChangedEventArgs e)
