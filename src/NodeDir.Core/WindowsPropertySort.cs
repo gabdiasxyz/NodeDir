@@ -13,16 +13,23 @@ public static partial class WindowsPropertySort
     private const int MaximumReaders = 4;
     private static readonly Guid PropertyStoreId = typeof(IPropertyStore).GUID;
 
+    internal static IComparable?[] ReadValues(IReadOnlyList<string> paths, string property)
+    {
+        var uninitialize = InitializeCom();
+        try { return ReadSortKeys(paths, ResolveKey(property)); }
+        finally { UninitializeCom(uninitialize); }
+    }
+
+    private static PropertyKey ResolveKey(string property) => PSGetPropertyKeyFromName(property, out var key) >= 0
+        ? key : throw new ArgumentException($"Unknown Windows property: {property}", nameof(property));
+
     public static (IReadOnlyList<string> Paths, IReadOnlyList<string> MissingPaths) Sort(
         IReadOnlyList<string> paths, string property, bool descending)
     {
         var uninitialize = InitializeCom();
         try
         {
-            if (PSGetPropertyKeyFromName(property, out var key) < 0)
-                throw new ArgumentException($"Unknown Windows property: {property}", nameof(property));
-
-            var keys = ReadSortKeys(paths, key);
+            var keys = ReadSortKeys(paths, ResolveKey(property));
             var supported = new List<(string Path, IComparable Key)>();
             var missing = new List<string>();
             for (var index = 0; index < paths.Count; index++)
@@ -84,7 +91,7 @@ public static partial class WindowsPropertySort
             CoUninitialize();
     }
 
-    private static int CompareKeys(IComparable left, IComparable right)
+    internal static int CompareKeys(IComparable left, IComparable right)
     {
         if (left is string leftText && right is string rightText)
             return StringComparer.CurrentCultureIgnoreCase.Compare(leftText, rightText);

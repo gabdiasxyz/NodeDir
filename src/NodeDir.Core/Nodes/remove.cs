@@ -3,7 +3,7 @@ namespace NodeDir.Core;
 internal static class RemoveNode
 {
 
-    public static NodeDefinition Definition { get; } = new("remove", "Remove", "Remove", "Permanently delete selected files on Run",
+    public static NodeDefinition Definition { get; } = new("remove", "Remove", "Permanently delete selected files on Run",
         PortType.Files, PortType.Files, [], Evaluate, HasEffects: true,
         PrimaryOutput: new("related", "Related copies", PortType.Files));
 
@@ -57,7 +57,10 @@ internal static class RemoveNode
         return new(related)
         {
             InvalidatedPaths = removed, Effect = new("Remove", "removed", removed.Count, notices),
-            PlannedFiles = input.PlannedRelatedFiles
+            PlannedRemovals = context.Preview is not null ? removed : [],
+            PlannedFiles = input.PlannedRelatedFiles,
+            Attributes = FileAttributesMap.Remap(input, removed.Where(file => input.RelatedFiles?.ContainsKey(file) == true)
+                .Select(file => KeyValuePair.Create(file, input.RelatedFiles![file])))
         };
     }
 

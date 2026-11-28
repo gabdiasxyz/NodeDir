@@ -44,6 +44,60 @@ public sealed class FileRenameTests : IDisposable
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ReusedRenameSourceCannotFeedRemoveAfterMerge(bool preview)
+    {
+        var reused = Add("2.txt");
+        var second = Add("x.txt");
+        var first = Target("1.txt");
+        var graph = new GraphData([
+            new("goto", 0, 0, new() { ["value"] = "." }),
+            new("select-range", 0, 0, new() { ["value"] = "0", ["end"] = "0" }),
+            new("merge", 0, 0, new()),
+            new("rename", 0, 0, new() { ["value"] = "^.+$", ["replacement"] = "{#}" }),
+            new("select-range", 0, 0, new() { ["value"] = "2", ["end"] = "2" }),
+            new("remove", 0, 0, new()),
+        ], [new(0, 1, "files", "files"), new(0, 2, "files", "files"), new(1, 2, "files", "files-b"),
+            new(2, 3, "files", "files"), new(3, 4, "files", "files"), new(4, 5, "files", "files")]);
+        var results = preview
+            ? WorkflowRunner.Preview(graph, _sandbox.FullName, _sandbox.FullName)
+            : WorkflowRunner.Run(graph, _sandbox.FullName, _sandbox.FullName);
+
+        Assert.Equal([reused, second, reused], results[2].Files);
+        Assert.Equal(preview ? new[] { ("2.txt", "2.txt"), ("x.txt", "x.txt") }
+            : new[] { ("1.txt", "2.txt"), ("2.txt", "x.txt") }, Snapshot());
+        Assert.Equal([first, reused], results[3].Files);
+        Assert.Equal(2, results[3].Effect!.Succeeded);
+        var stale = Assert.Single(results[3].Effect!.Diagnostics);
+        Assert.Equal(reused, stale.Path);
+        Assert.True(stale.Skipped);
+        Assert.Empty(results[4].Files);
+        Assert.False(results[5].PreviewDeferred);
+        Assert.Equal(0, results[5].Effect!.Succeeded);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RenameSkipsAnAliasOfAReusedSourceWithoutCompactingNumbers(bool preview)
+    {
+        var reused = Add("2.txt");
+        var second = Add("x.txt");
+        var alias = Target(Path.Combine(".", "2.txt"));
+        var next = Add("y.txt");
+        var files = new[] { reused, second, alias, next };
+        var batch = preview
+            ? FileRename.Plan(files, "^.+$", "{#}", new PathReservations(), default)
+            : FileRename.Execute(files, "^.+$", "{#}", default);
+
+        Assert.Equal([Target("1.txt"), reused, Target("4.txt")], batch.Files);
+        Assert.Equal(alias, Assert.Single(batch.Notices).Path);
+        Assert.Equal(preview ? new[] { ("2.txt", "2.txt"), ("x.txt", "x.txt"), ("y.txt", "y.txt") }
+            : new[] { ("1.txt", "2.txt"), ("2.txt", "x.txt"), ("4.txt", "y.txt") }, Snapshot());
+    }
+
+    [Theory]
     [InlineData("../elsewhere")]
     [InlineData("folder/file")]
     [InlineData("")]
@@ -64,6 +118,10 @@ public sealed class FileRenameTests : IDisposable
         Assert.Equal(Target("PHOTO.png"), Assert.Single(run.Files));
         Assert.Equal("PHOTO.png", Path.GetFileName(Assert.Single(Directory.EnumerateFiles(_sandbox.FullName))));
     }
+
+    private (string Name, string Contents)[] Snapshot() => _sandbox.EnumerateFiles()
+        .OrderBy(file => file.Name, StringComparer.Ordinal)
+        .Select(file => (file.Name, File.ReadAllText(file.FullName))).ToArray();
 
     private string Target(string name) => Path.Combine(_sandbox.FullName, name);
 

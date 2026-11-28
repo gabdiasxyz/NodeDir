@@ -4,7 +4,7 @@ namespace NodeDir.Core;
 
 internal static class VariableNode
 {
-    public static NodeDefinition Definition { get; } = new("variable", "Variable", "Variable", "Provide a typed parameter",
+    public static NodeDefinition Definition { get; } = new("variable", "Variable", "Provide a typed parameter",
         null, null, [new("value", "VALUE", PortType.String, "", Connectable: false)], Evaluate);
 
     private static NodeResult Evaluate(NodeContext context) => context.VariableType switch

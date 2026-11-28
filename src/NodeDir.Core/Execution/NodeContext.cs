@@ -8,6 +8,7 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
     public string DefaultFolder { get; } = defaultFolder;
     public string PathBase { get; } = pathBase;
     public NodeResult? Input { get; } = input;
+    internal IReadOnlyDictionary<string, NodeResult>? ExtraInputs { get; init; }
     // A preview has a planning state. Only an explicit Run supplies no planning state.
     public PathReservations? Preview { get; } = preview;
     public CancellationToken CancellationToken { get; } = cancellationToken;
@@ -30,7 +31,8 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
         return new(output, Warning: warning.Length == 0 ? null : warning)
         {
             PlannedFiles = Input?.PlannedFiles, RelatedFiles = Input?.RelatedFiles,
-            PlannedRelatedFiles = Input?.PlannedRelatedFiles, RelatedEpoch = Input?.RelatedEpoch, CopyWitnesses = Input?.CopyWitnesses
+            PlannedRelatedFiles = Input?.PlannedRelatedFiles, RelatedEpoch = Input?.RelatedEpoch,
+            RelatedEpochs = Input?.RelatedEpochs, CopyWitnesses = Input?.CopyWitnesses, Attributes = Input?.Attributes
         };
     }
 }

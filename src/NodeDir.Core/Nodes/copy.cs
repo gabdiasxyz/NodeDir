@@ -154,7 +154,7 @@ public static class FileCopy
 internal static class CopyNode
 {
     private const string CopiedSources = "copied-sources";
-    public static NodeDefinition Definition { get; } = new("copy", "Copy", "Copy", "Copy selected files on Run",
+    public static NodeDefinition Definition { get; } = new("copy", "Copy", "Copy selected files on Run",
         PortType.Files, PortType.Files, [new("value", "DESTINATION FOLDER", PortType.String, "", IsFolder: true)], Evaluate, HasEffects: true,
         ExtraOutputs: [new(CopiedSources, "Copied sources", PortType.Files)]);
 
@@ -172,11 +172,13 @@ internal static class CopyNode
         {
             Effect = new("Copy", "copied", batch.Files.Count, batch.Notices.Select(n => new NodeDiagnostic(n.Destination, n.Reason, n.Skipped)).ToArray()),
             PlannedFiles = planned,
+            Attributes = FileAttributesMap.Remap(input, batch.CopiedSources),
             Ports = new Dictionary<string, NodeResult>
             {
                 [CopiedSources] = new(batch.CopiedSources.Keys.ToArray())
                 {
-                    RelatedFiles = batch.CopiedSources, CopyWitnesses = batch.Witnesses, PlannedRelatedFiles = planned, PlannedFiles = input.PlannedFiles
+                    RelatedFiles = batch.CopiedSources, CopyWitnesses = batch.Witnesses, PlannedRelatedFiles = planned,
+                    PlannedFiles = input.PlannedFiles, Attributes = input.Attributes
                 }
             }
         };

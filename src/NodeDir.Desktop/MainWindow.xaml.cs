@@ -244,7 +244,14 @@ public partial class MainWindow : Window
         if (!ReferenceEquals(_displayedResult, result))
         {
             _displayedResult = result;
-            PreviewFiles.ItemsSource = result is { Files.Count: > 0 } ? PreviewTree.Format(result.Files, result.PlannedFiles) : null;
+            PreviewFiles.ItemsSource = result is { Error: null } && node?.Definition.Id == "split" &&
+                result.Ports.GetValueOrDefault("unmatched") is { } other
+                ? new PreviewRow[] { new("", $"Matched ({result.Files.Count:N0})") }
+                    .Concat(PreviewTree.Format(result.Files, result.PlannedFiles))
+                    .Append(new("", $"Unmatched ({other.Files.Count:N0})"))
+                    .Concat(PreviewTree.Format(other.Files, other.PlannedFiles)).ToArray()
+                : result is not null && (result.Files.Count > 0 || result.PlannedRemovals.Count > 0)
+                    ? PreviewTree.Format(result.Files, result.PlannedFiles, result.PlannedRemovals) : null;
         }
         if (_previewError is not null)
         {
@@ -268,10 +275,18 @@ public partial class MainWindow : Window
             return;
         }
         var plannedCount = result.PlannedFiles is { } planned ? result.Files.Count(planned.Contains) : 0;
-        PreviewStatus.Text = result.Error is not null ? "Output unavailable" : result.Scalar is not null
+        PreviewStatus.Text = result.Error is not null ? "Output unavailable" : node.Definition.Id == "split" &&
+            result.Ports.GetValueOrDefault("unmatched") is { } unmatched
+            ? $"{result.Files.Count:N0} matched · {unmatched.Files.Count:N0} unmatched" : result.Scalar is not null
             ? $"{(node.Output?.Type ?? node.Input?.Type ?? node.VariableType)}: {(result.Scalar.Length == 0 ? "\"\"" : result.Scalar)}" : result.Files.Count == 0
             ? "No matching files" : plannedCount > 0 ? $"{result.Files.Count:N0} {(result.Files.Count == 1 ? "file" : "files")} ({plannedCount:N0} planned)"
             : $"{result.Files.Count:N0} {(result.Files.Count == 1 ? "file" : "files")}";
+        if (result is { Error: null, PlannedRemovals.Count: > 0 })
+        {
+            var count = result.PlannedRemovals.Count;
+            var removal = $"{count:N0} {(count == 1 ? "file" : "files")} to remove";
+            PreviewStatus.Text = result.Files.Count == 0 ? removal : $"{PreviewStatus.Text} · {removal}";
+        }
         AppendMessage(result.Error ?? result.Warning);
         if (result.Effect is { Diagnostics.Count: > 0 } effect)
             AppendMessage(FormatDiagnostics(effect));

@@ -31,6 +31,92 @@ public sealed class EditorTests
     });
 
     [Fact]
+    public Task SplitPreviewShowsBothOutputsWithoutApplyingDownstreamCopies() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-split-");
+        var window = new MainWindow();
+        try
+        {
+            var source = folder.CreateSubdirectory("input").FullName;
+            File.WriteAllText(Path.Combine(source, "image.PNG"), "image");
+            File.WriteAllText(Path.Combine(source, "note.txt"), "note");
+            var graph = new WorkflowGraph();
+            var goTo = graph.Add(NodeKind.GoTo);
+            goTo.Value = "input";
+            var split = graph.Add("split");
+            split.Value = "Extension == .png";
+            var merge = graph.Add("merge");
+            var copy = graph.Add(NodeKind.Copy);
+            copy.Value = "out";
+            Assert.True(graph.Connect(goTo.Output, split.Input));
+            Assert.True(graph.Connect(split.Output, merge.Input));
+            Assert.True(graph.Connect(Assert.Single(split.ExtraOutputs), Assert.Single(merge.ExtraInputs)));
+            Assert.True(graph.Connect(merge.Output, copy.Input));
+            var project = Path.Combine(folder.FullName, "Split.ndir");
+            ProjectFile.Save(project, graph, new(), folder.FullName);
+            window.OpenProject(project);
+            var active = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            editor.SelectedItem = active.Nodes[1];
+            var preview = Assert.IsType<MenuItem>(window.FindName("RunButton"));
+            preview.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            var rows = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+            PumpUntil(window.Dispatcher, () => rows.Items.Cast<PreviewRow>().Any(row => row.Name == "image.PNG"));
+            Assert.Equal(new[] { "Matched (1)", "input/", "image.PNG", "Unmatched (1)", "input/", "note.txt" },
+                rows.Items.Cast<PreviewRow>().Select(row => row.Name));
+            Assert.False(Directory.Exists(Path.Combine(folder.FullName, "out")));
+        }
+        finally { window.Close(); folder.Delete(recursive: true); }
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task PreviewColorsRemovalRedAndMoveDestinationGreen(bool move) => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-removal-preview-");
+        var window = new MainWindow();
+        try
+        {
+            var original = Path.Combine(folder.CreateSubdirectory("source").FullName, "photo.jpg");
+            File.WriteAllText(original, "original");
+            var graph = new WorkflowGraph();
+            var goTo = graph.Add(NodeKind.GoTo);
+            goTo.Value = "source";
+            var effect = move ? graph.AddSaved(SubnetTemplate.Move(), default) : graph.Add("remove");
+            if (move)
+                effect.Fields.Single().Value = "out";
+            Assert.True(graph.Connect(goTo.Output, effect.Input));
+
+            var project = Path.Combine(folder.FullName, "Removal.ndir");
+            ProjectFile.Save(project, graph, new(), folder.FullName);
+            window.OpenProject(project);
+            var active = Assert.IsType<WorkflowGraph>(window.DataContext);
+            Assert.IsType<NodifyEditor>(window.FindName("Editor")).SelectedItem = active.Nodes[1];
+            var preview = Assert.IsType<MenuItem>(window.FindName("RunButton"));
+            preview.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            var status = Assert.IsType<TextBlock>(window.FindName("PreviewStatus"));
+            PumpUntil(window.Dispatcher, () => status.Text.Contains("file", StringComparison.OrdinalIgnoreCase) &&
+                !status.Text.Contains("Run Preview"));
+
+            var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+            var rows = list.Items.Cast<PreviewRow>().Where(row => row.Name == "photo.jpg")
+                .Select(row => RenderRow(list, row)).ToArray();
+            Assert.Equal(move ? 2 : 1, rows.Length);
+            var removal = Assert.Single(rows, row => IsRed(ColorOf(row.Name)));
+            Assert.False(IsRed(ColorOf(removal.Prefix)));
+            if (move)
+                Assert.Single(rows, row => ColorOf(row.Name) is var color && color.G > color.R && color.G > color.B);
+            Assert.Equal("original", File.ReadAllText(original));
+            Assert.False(Directory.Exists(Path.Combine(folder.FullName, "out")));
+        }
+        finally { window.Close(); folder.Delete(recursive: true); }
+
+        static Color ColorOf(TextBlock text) => Assert.IsType<SolidColorBrush>(text.Foreground).Color;
+        static bool IsRed(Color color) => color.R > color.G && color.R > color.B;
+    });
+
+    [Fact]
     public Task CopyPreviewsInGreenAndOnlyRunCreatesDownstreamFiles() => RunOnSta(() =>
     {
         var folder = Directory.CreateTempSubdirectory("nodedir-copy-");
@@ -859,7 +945,7 @@ public sealed class EditorTests
             var variable = graph.Add(NodeKind.Variable);
             var source = graph.Add(NodeKind.GoTo);
             var scan = graph.Add(NodeKind.Scan);
-            var range = graph.Add(NodeKind.GroupRange);
+            var range = graph.Add(NodeKind.SelectRange);
             var sort = graph.Add(NodeKind.Sort);
             var linkTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphLink"));
             var pendingTemplate = Assert.IsType<DataTemplate>(window.FindResource("PendingGraphLink"));
@@ -1045,8 +1131,8 @@ public sealed class EditorTests
             var matches = Assert.IsType<ListBox>(window.FindName("NodeMatches"));
             var sources = new HashSet<ImageSource>();
             var move = graph.AddSaved(SubnetTemplate.Move(), default);
-            foreach (var (kind, node, entry) in new[] { NodeKind.GoTo, NodeKind.Scan, NodeKind.Sort, NodeKind.GroupRange,
-                    NodeKind.Variable, NodeKind.Copy, NodeKind.Rename, "remove" }
+            foreach (var (kind, node, entry) in new[] { NodeKind.GoTo, NodeKind.Scan, NodeKind.Sort, NodeKind.SelectRange,
+                    NodeKind.Variable, NodeKind.Copy, NodeKind.Rename, "remove", "split", "merge", "read-property" }
                 .Select(kind => (kind, graph.Add(kind), NodeRegistry.Get(kind)))
                 .Concat(new[] { GraphPorts.Input, GraphPorts.Output }.Select(kind =>
                     (kind, move.Network!.Nodes.First(node => node.Definition.Id == kind), NodeRegistry.Get(kind))))
@@ -1251,7 +1337,7 @@ public sealed class EditorTests
         var source = graph.Add(NodeKind.GoTo, new Point(0, 0));
         var scan = graph.Add(NodeKind.Scan, new Point(225, 22));
         var sort = graph.Add(NodeKind.Sort, new Point(450, 0));
-        var range = graph.Add(NodeKind.GroupRange, new Point(675, 22));
+        var range = graph.Add(NodeKind.SelectRange, new Point(675, 22));
         Assert.True(graph.Connect(source.Output, scan.Input));
         Assert.True(graph.Connect(scan.Output, sort.Input));
         Assert.True(graph.Connect(sort.Output, range.Input));

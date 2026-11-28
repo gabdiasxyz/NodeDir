@@ -174,7 +174,7 @@ public sealed class SubnetEditorTests
             first.Value = "intermediate";
             var second = graph.Add(NodeKind.Copy);
             second.Value = "out";
-            var observer = graph.Add(NodeKind.GroupRange);
+            var observer = graph.Add(NodeKind.SelectRange);
             Assert.True(graph.Connect(source.Output, first.Input));
             Assert.True(graph.Connect(first.Output, second.Input));
             Assert.True(graph.Connect(second.Output, observer.Input));
@@ -196,7 +196,7 @@ public sealed class SubnetEditorTests
         var integer = graph.Add(NodeKind.Variable);
         integer.VariableType = PortType.Integer;
         integer.Value = "2";
-        var range = graph.Add(NodeKind.GroupRange);
+        var range = graph.Add(NodeKind.SelectRange);
         var scan = graph.Add(NodeKind.Scan);
         var sort = graph.Add(NodeKind.Sort);
         Assert.True(graph.Connect(files.Output, range.Input));

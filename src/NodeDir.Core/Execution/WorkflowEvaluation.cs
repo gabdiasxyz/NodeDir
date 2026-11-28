@@ -199,6 +199,7 @@ internal sealed class WorkflowEvaluation(string defaultFolder, string pathBase, 
                 var primary = data.Outputs.FirstOrDefault() is { } first ? inner.Exports[first.Id].Result : new NodeResult([]);
                 // Keep child effects out of the parent result; reporting walks the actual operators once.
                 var result = primary with { Effect = null, InvalidatedPaths = [], Children = inner.Results,
+                    PlannedRemovals = _preview is null ? [] : inner.Results.Values.SelectMany(output => output.PlannedRemovals).ToArray(),
                     Ports = inner.Exports.ToDictionary(pair => pair.Key, pair => pair.Value.Result) };
                 Complete(data, result, _epoch, inner.Exports);
                 return;
@@ -206,7 +207,7 @@ internal sealed class WorkflowEvaluation(string defaultFolder, string pathBase, 
 
             var file = frame.Inputs.GetValueOrDefault(NodeDefinition.FilesPort);
             var isQueue = node.Kind == RunQueueNode.Id;
-            if (!isQueue && _deferredMutation && file is { Result.Files.Count: > 0 })
+            if (!isQueue && _deferredMutation && frame.Inputs.Values.Any(signal => signal.Result.Files.Count > 0))
             {
                 Complete(data, Defer(data, AfterDeferred), _epoch);
                 return;
@@ -226,7 +227,12 @@ internal sealed class WorkflowEvaluation(string defaultFolder, string pathBase, 
             {
                 var result = data.Definition.Evaluate(new(defaultFolder, pathBase, parameters, file?.Result, _preview, token,
                     file is null ? null : path => IsCurrent(path, file.Epoch), node.VariableType, execute ? null : ReadPreviewFolder,
-                    file is null ? null : path => IsCurrent(path, file.Result.RelatedEpoch ?? file.Epoch)));
+                    file is null ? null : path => IsCurrent(path, file.Result.RelatedEpochs?.GetValueOrDefault(path)
+                        ?? file.Result.RelatedEpoch ?? file.Epoch))
+                {
+                    ExtraInputs = data.Definition.ExtraInputs?.Where(port => port.Type == PortType.Files && frame.Inputs.ContainsKey(port.Id))
+                        .ToDictionary(port => port.Id, port => CurrentSelection(frame.Inputs[port.Id]))
+                });
                 if (result.InvalidatedPaths.Count > 0)
                 {
                     _epoch++;
@@ -238,7 +244,8 @@ internal sealed class WorkflowEvaluation(string defaultFolder, string pathBase, 
                         _changedFolders.Add(_keys.GetFolderKey(Path.GetDirectoryName(path)!));
                 if (result.Ports.Count > 0)
                     result = result with { Ports = result.Ports.ToDictionary(pair => pair.Key,
-                        pair => pair.Value.RelatedFiles is not null ? pair.Value with { RelatedEpoch = _epoch } : pair.Value) };
+                        pair => pair.Value is { RelatedFiles: not null, RelatedEpoch: null, RelatedEpochs: null }
+                            ? pair.Value with { RelatedEpoch = _epoch } : pair.Value) };
                 Complete(data, result, isQueue ? file?.Epoch ?? _epoch : _epoch);
             }
             catch (PreviewDeferredException error) when (!execute)
@@ -252,9 +259,20 @@ internal sealed class WorkflowEvaluation(string defaultFolder, string pathBase, 
         }
     }
 
+    private NodeResult CurrentSelection(Signal signal)
+    {
+        var result = signal.Result;
+        var files = result.Files.Where(path => IsCurrent(path, signal.Epoch)).ToArray();
+        return result with { Files = files, Warning = files.Length < result.Files.Count
+            ? "Some selected files were already renamed by an earlier node." : null };
+    }
+
     private bool IsCurrent(string file, int epoch) => _lastChange.GetValueOrDefault(_keys.GetKey(file)) <= epoch;
 
-    private static NodeResult BoundaryResult(NodeResult result) => result with { Effect = null, InvalidatedPaths = [], Children = null, Ports = new Dictionary<string, NodeResult>() };
+    private static NodeResult BoundaryResult(NodeResult result) => result with
+    {
+        Effect = null, InvalidatedPaths = [], PlannedRemovals = [], Children = null, Ports = new Dictionary<string, NodeResult>()
+    };
 
     private IReadOnlyList<string> ReadPreviewFolder(string folder)
     {

@@ -10,7 +10,10 @@ public static class FileRename
 
     public sealed record Notice(string Path, string Reason, bool Skipped);
     public sealed record Batch(IReadOnlyList<string> Files, IReadOnlySet<string> ChangedPaths, IReadOnlyList<Notice> Notices,
-        IReadOnlyList<string> MovedSources);
+        IReadOnlyList<string> MovedSources)
+    {
+        internal List<KeyValuePair<string, string>> OutputsBySource { get; init; } = [];
+    }
 
     public static Batch Plan(IReadOnlyList<string> files, string pattern, string replacement,
         PathReservations reservations, CancellationToken token, Predicate<string>? isCurrent = null)
@@ -43,7 +46,11 @@ public static class FileRename
         var output = new List<string>();
         var changed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var moved = new List<string>();
+        var outputsBySource = new List<KeyValuePair<string, string>>();
         var notices = new List<Notice>();
+        var entryKeys = new FileEntryKeys();
+        // Batch inputs are a snapshot; neither a vacated name nor a newly claimed one is current.
+        var changedEntries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (var i = 0; i < files.Count; i++)
         {
             token.ThrowIfCancellationRequested();
@@ -51,6 +58,12 @@ public static class FileRename
             var filename = names[i] + Path.GetExtension(source);
             try
             {
+                var sourceKey = entryKeys.GetKey(source);
+                if (changedEntries.Contains(sourceKey))
+                {
+                    notices.Add(new(source, "The selected file was already changed in this rename batch.", Skipped: true));
+                    continue;
+                }
                 if (isCurrent?.Invoke(source) == false || reservations?.IsVacated(source) == true)
                     throw new IOException("The selected file was already renamed by an earlier node.");
                 if (reservations is null && (FileSafety.ReadAttributes(source) is not { } attributes || attributes.HasFlag(FileAttributes.Directory)))
@@ -58,12 +71,14 @@ public static class FileRename
                 if (filename == Path.GetFileName(source))
                 {
                     output.Add(source);
+                    outputsBySource.Add(new(source, source));
                     continue;
                 }
                 if (names[i].Length == 0 || !FileSafety.IsValidFilename(filename))
                     throw new ArgumentException("The replacement must produce a valid file name without a directory.");
                 var folder = Path.GetDirectoryName(source)!;
                 var destination = Path.Combine(folder, filename);
+                var destinationKey = entryKeys.GetKey(destination);
                 var caseOnly = OperatingSystem.IsWindows() && string.Equals(source, destination, StringComparison.OrdinalIgnoreCase);
                 var success = reservations is null
                     ? (caseOnly || FileSafety.ReadAttributes(destination) is null) && FileSafety.TryMoveWithoutOverwrite(source, destination)
@@ -74,15 +89,18 @@ public static class FileRename
                     continue;
                 }
                 output.Add(destination);
+                outputsBySource.Add(new(source, destination));
                 changed.Add(destination);
                 moved.Add(source);
+                changedEntries.Add(sourceKey);
+                changedEntries.Add(destinationKey);
             }
             catch (Exception error) when (error is not PreviewDeferredException && FileSafety.IsFileError(error))
             {
                 notices.Add(new(source, error.Message, Skipped: false));
             }
         }
-        return new(output, changed, notices, moved);
+        return new(output, changed, notices, moved) { OutputsBySource = outputsBySource };
     }
 
     private static string ExpandReplacement(Match match, string[] parts, int number)
@@ -108,7 +126,7 @@ public static class FileRename
 
 internal static class RenameNode
 {
-    public static NodeDefinition Definition { get; } = new("rename", "Rename", "Rename", "Rename file names with a regular expression",
+    public static NodeDefinition Definition { get; } = new("rename", "Rename", "Rename file names with a regular expression",
         PortType.Files, PortType.Files, [new("value", "REGEX PATTERN", PortType.String, "^.+$"),
             new("replacement", "REPLACEMENT", PortType.String, "$0")], Evaluate, HasEffects: true);
 
@@ -129,6 +147,7 @@ internal static class RenameNode
             {
                 Effect = new("Rename", "renamed", batch.ChangedPaths.Count, batch.Notices.Select(n => new NodeDiagnostic(n.Path, n.Reason, n.Skipped)).ToArray()),
                 PlannedFiles = planned is { Count: > 0 } ? planned : null,
+                Attributes = FileAttributesMap.Remap(input, batch.OutputsBySource),
                 InvalidatedPaths = batch.MovedSources.Concat(batch.ChangedPaths).ToArray()
             };
         }

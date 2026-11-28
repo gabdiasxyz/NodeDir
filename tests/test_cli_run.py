@@ -42,6 +42,67 @@ class ProjectRunTests(unittest.TestCase):
     def copy_graph(self):
         return [node('goto', './input'), node('copy', './output')], [link(0, 1)]
 
+    def test_split_routes_both_lists_and_merge_uses_port_order(self):
+        (self.source / 'b.PNG').write_bytes(b'png b')
+        (self.source / 'a.png').write_bytes(b'png a')
+        (self.source / 'c.pdf').write_bytes(b'pdf c')
+        self.save([node('goto', './input'), node('sort', 'System.FileName', descending='false'),
+                   node('split', 'Name matches "^a[.]png$"'), {'kind': 'merge', 'parameters': {}},
+                   node('copy', './output'), node('rename', '^.+$', replacement='item_{#}')],
+                  [link(0, 1), link(1, 2), link(2, 3, 'matched', 'files-b'),
+                   link(2, 3, 'unmatched'), link(3, 4), link(4, 5)])
+        result = self.run_cli('run', self.project)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual({file.name: file.read_bytes() for file in self.output.iterdir()},
+                         {'item_1.PNG': b'png b', 'item_2.pdf': b'pdf c',
+                          'item_3.txt': b'original contents', 'item_4.png': b'png a'})
+
+    def test_invalid_split_pattern_blocks_effects_on_both_outputs(self):
+        before = self.save([node('goto', './input'), node('split', 'Name matches ['),
+                            node('copy', './output'), node('copy', './other')],
+                           [link(0, 1), link(1, 2, 'matched'), link(1, 3, 'unmatched')])
+        result = self.run_cli('run', self.project)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Invalid regular expression', result.stderr)
+        self.assert_no_effects(before)
+        self.assertFalse((self.folder / 'other').exists())
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows properties require Windows.')
+    def test_read_property_adds_a_named_numeric_attribute_for_split(self):
+        (self.source / 'small.txt').write_bytes(b'hi')
+        self.save([node('goto', './input'), node('read-property', 'System.Size', attribute='Bytes'),
+                   node('sort', 'System.FileName', descending='true'), node('split', 'Bytes >= 10'),
+                   node('copy', './output'), node('copy', './small')],
+                  [link(0, 1), link(1, 2), link(2, 3), link(3, 4, 'matched'), link(3, 5, 'unmatched')])
+        result = self.run_cli('run', self.project)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([file.name for file in self.output.iterdir()], ['original.txt'])
+        self.assertEqual([file.name for file in (self.folder / 'small').iterdir()], ['small.txt'])
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows properties require Windows.')
+    def test_named_attributes_follow_copies_and_renames_through_merge(self):
+        (self.source / 'small.txt').write_bytes(b'hi')
+        self.save([node('goto', './input'), node('read-property', 'System.Size', attribute='Bytes'),
+                   node('split', 'Bytes >= 10'), node('copy', './staging'),
+                   node('rename', '^.+$', replacement='renamed'), {'kind': 'merge', 'parameters': {}},
+                   node('split', 'Bytes >= 10'), node('copy', './output')],
+                  [link(0, 1), link(1, 2), link(2, 3, 'matched'), link(3, 4),
+                   link(2, 5, 'unmatched', 'files-b'), link(4, 5), link(5, 6), link(6, 7, 'matched')])
+        result = self.run_cli('run', self.project)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([file.name for file in self.output.iterdir()], ['renamed.txt'])
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows properties require Windows.')
+    def test_sort_accepts_a_named_attribute(self):
+        (self.source / 'z-small.txt').write_bytes(b'hi')
+        self.save([node('goto', './input'), node('read-property', 'System.Size', attribute='Bytes'),
+                   node('copy', './staging'), node('sort', 'Bytes', descending='false'),
+                   node('select-range', '0', end='0'), node('copy', './output')],
+                  [link(index, index + 1) for index in range(5)])
+        result = self.run_cli('run', self.project)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([file.name for file in self.output.iterdir()], ['z-small.txt'])
+
     def test_move_uses_embedded_graph_and_reports_only_completed_destinations(self):
         template = ROOT / 'src/NodeDir.Core/Templates/Move.ndir'
         move = json.loads(template.read_text(encoding='utf-8'))['graph']['nodes'][0]
@@ -175,7 +236,7 @@ class ProjectRunTests(unittest.TestCase):
         before = self.save(*self.copy_graph())
         for args in [(), ('run',), ('run', 'other.json'), ('run', self.project, '--preview'),
                      ('preview', self.project), ('goto', self.source), ('scan', '.txt'),
-                     ('sort', 'System.Size', 'asc'), ('group-range', '0', '1')]:
+                     ('sort', 'System.Size', 'asc'), ('select-range', '0', '1')]:
             with self.subTest(args=args):
                 result = self.run_cli(*args)
                 self.assertEqual(result.returncode, 2, result.stderr)
@@ -245,7 +306,7 @@ class ProjectRunTests(unittest.TestCase):
         self.assertEqual(self.original.read_bytes(), b'original contents')
         self.assertEqual(self.project.read_bytes(), before)
 
-    def test_runs_versions_one_and_two(self):
+    def test_rejects_versions_one_and_two_without_running(self):
         for version in [1, 2]:
             with self.subTest(version=version):
                 self.project.write_text(json.dumps({'version': version, 'options': {}, 'graph': {
@@ -255,8 +316,9 @@ class ProjectRunTests(unittest.TestCase):
                 }}), encoding='utf-8')
                 before = self.project.read_bytes()
                 result = self.run_cli('run', self.project.relative_to(self.root))
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual((self.folder / f'out-{version}' / 'original.txt').read_bytes(), self.original.read_bytes())
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Unsupported or invalid NodeDir project.', result.stderr)
+                self.assertFalse((self.folder / f'out-{version}').exists())
                 self.assertEqual(self.project.read_bytes(), before)
 
     @unittest.skipUnless(os.name == 'nt', 'Windows file property handlers required')
@@ -265,7 +327,7 @@ class ProjectRunTests(unittest.TestCase):
         (self.source / 'b-big.jpg').write_bytes(b'22222')
         (self.source / 'c-medium.jpg').write_bytes(b'333')
         nodes = [node('goto', 'input'), node('scan', '.jpg'), node('sort', 'System.Size', descending='true'),
-                 node('group-range', '0', end='1'), node('copy', 'output')]
+                 node('select-range', '0', end='1'), node('copy', 'output')]
         self.save(nodes, [link(i, i + 1) for i in range(len(nodes) - 1)])
         result = self.run_cli('run', self.project)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -277,7 +339,7 @@ class ProjectRunTests(unittest.TestCase):
         (self.source / 'empty.png').touch()
         (self.source / 'wide.png').write_bytes(make_png(12))
         nodes = [node('goto', 'input'), node('sort', 'System.Image.HorizontalSize', descending='false'),
-                 node('group-range', '0', end='0'), node('copy', 'output')]
+                 node('select-range', '0', end='0'), node('copy', 'output')]
         self.save(nodes, [link(i, i + 1) for i in range(len(nodes) - 1)])
         result = self.run_cli('run', self.project)
         self.assertEqual(result.returncode, 0, result.stderr)

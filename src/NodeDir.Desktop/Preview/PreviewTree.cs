@@ -2,7 +2,7 @@ using System.IO;
 
 namespace NodeDir.Desktop;
 
-internal sealed record PreviewRow(string Prefix, string Name, bool IsPlanned = false)
+internal sealed record PreviewRow(string Prefix, string Name, bool IsPlanned = false, bool IsRemoved = false)
 {
     public string Text => Prefix + Name;
 }
@@ -10,8 +10,12 @@ internal sealed record PreviewRow(string Prefix, string Name, bool IsPlanned = f
 internal static class PreviewTree
 {
     // Paths may include planned outputs that do not exist yet.
-    public static IReadOnlyList<PreviewRow> Format(IReadOnlyList<string> paths, IReadOnlySet<string>? planned = null)
+    public static IReadOnlyList<PreviewRow> Format(IReadOnlyList<string> paths, IReadOnlySet<string>? planned = null,
+        IReadOnlyList<string>? removals = null)
     {
+        var outputCount = paths.Count;
+        if (removals is { Count: > 0 })
+            paths = [.. paths, .. removals];
         var roots = new Folder("");
         for (var index = 0; index < paths.Count; index++)
         {
@@ -36,13 +40,16 @@ internal static class PreviewTree
 
         // A single branch per folder can group files that were interleaved in the node output.
         var position = 0;
-        var reordered = rows.Any(row => row.Position != 0 && row.Position != ++position);
+        var reordered = rows.Any(row => row.Position > 0 && row.Position <= outputCount && row.Position != ++position);
         var lines = new List<PreviewRow>(rows.Count + (reordered ? 1 : 0));
         if (reordered)
             lines.Add(new("", "Output order is numbered:"));
         foreach (var row in rows)
-            lines.Add(new(reordered && row.Position != 0 ? $"{row.Prefix}[{row.Position}] " : row.Prefix, row.Name,
-                row.Position != 0 && planned?.Contains(paths[row.Position - 1]) == true));
+        {
+            var isOutput = row.Position > 0 && row.Position <= outputCount;
+            lines.Add(new(reordered && isOutput ? $"{row.Prefix}[{row.Position}] " : row.Prefix, row.Name,
+                isOutput && planned?.Contains(paths[row.Position - 1]) == true, IsRemoved: row.Position > outputCount));
+        }
         return lines;
     }
 

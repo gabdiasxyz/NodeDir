@@ -16,7 +16,7 @@ public class FileWorkflowTests
             Assert.Equal(new[] { file }, workflow.Files);
 
             workflow.Scan(".png");
-            workflow.GroupRange(0, 10);
+            workflow.SelectRange(0, 10);
             Assert.Empty(workflow.Files);
         }
         finally

@@ -41,7 +41,7 @@ public sealed class VariableTests
             File.WriteAllText(Path.Combine(folder.FullName, "b.png"), "b");
             var graph = new WorkflowGraph();
             var scan = graph.Add(NodeKind.Scan);
-            var range = graph.Add(NodeKind.GroupRange);
+            var range = graph.Add(NodeKind.SelectRange);
             var extension = graph.Add(NodeKind.Variable);
             extension.Value = ".png";
             var index = graph.Add(NodeKind.Variable);

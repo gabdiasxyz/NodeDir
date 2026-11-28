@@ -2,7 +2,7 @@ namespace NodeDir.Core;
 
 internal static class GoToNode
 {
-    public static NodeDefinition Definition { get; } = new("goto", "GoTo", "Go To", "Read a folder",
+    public static NodeDefinition Definition { get; } = new("goto", "Go To", "Read a folder",
         null, PortType.Files, [new("value", "FOLDER PATH", PortType.String, "", IsFolder: true)], Evaluate);
 
     private static NodeResult Evaluate(NodeContext context)

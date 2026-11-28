@@ -5,10 +5,10 @@ public enum PortType { Files, String, Integer, Boolean }
 public sealed record NodeParameter(string Id, string Label, PortType Type, string DefaultValue,
     bool IsFolder = false, bool Connectable = true, string? SuggestionSourceId = null);
 
-public sealed record NodeDefinition(string Id, string LegacyKind, string Name, string Description,
+public sealed record NodeDefinition(string Id, string Name, string Description,
     PortType? FileInputType, PortType? OutputType, IReadOnlyList<NodeParameter> Parameters,
     Func<NodeContext, NodeResult> Evaluate, bool HasEffects = false, IReadOnlyList<GraphPort>? ExtraOutputs = null,
-    GraphPort? PrimaryOutput = null)
+    GraphPort? PrimaryOutput = null, IReadOnlyList<GraphPort>? ExtraInputs = null, string FileInputLabel = "Files in")
 {
     public const string FilesPort = "files";
     public bool HasFileInput => FileInputType == PortType.Files;

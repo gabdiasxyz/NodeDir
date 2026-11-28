@@ -15,7 +15,7 @@ public sealed class FileWorkflow(string defaultFolder)
 
     public void Scan(string extension) => _files = FileNodes.FilterExtension(Files, extension);
 
-    public void GroupRange(int start, int end) => _files = ListNodes.GroupRange(Files, start, end);
+    public void SelectRange(int start, int end) => _files = ListNodes.SelectRange(Files, start, end);
 
     public (IReadOnlyList<string> MissingPaths, IReadOnlyList<string> EmptyPaths) Sort(string property, bool descending)
     {

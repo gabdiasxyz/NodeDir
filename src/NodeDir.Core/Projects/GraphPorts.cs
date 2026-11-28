@@ -10,7 +10,7 @@ public static class GraphPorts
     public static NodeDefinition Describe(SavedNode node)
     {
         if (node.Kind == Subnet)
-            return new(Subnet, Subnet, node.Name ?? "Subnet", "Double-click to edit the internal graph", null, PortType.Files,
+            return new(Subnet, node.Name ?? "Subnet", "Double-click to edit the internal graph", null, PortType.Files,
                 Inputs(node).Select(port => port.Parameter).OfType<NodeParameter>().ToArray(),
                 _ => throw new InvalidOperationException("Subnets require a workflow context."), HasEffects: true);
         var definition = NodeRegistry.Get(node.Kind);
@@ -26,7 +26,8 @@ public static class GraphPorts
         if (node.Kind == Output)
             return [InternalPort(node)];
         var definition = NodeRegistry.Get(node.Kind);
-        return (definition.HasFileInput ? new GraphPort[] { new(NodeDefinition.FilesPort, "Files in", PortType.Files) } : [])
+        return (definition.HasFileInput ? new GraphPort[] { new(NodeDefinition.FilesPort, definition.FileInputLabel, PortType.Files) } : [])
+            .Concat(definition.ExtraInputs ?? [])
             .Concat(definition.Parameters.Where(p => p.Connectable).Select(p => new GraphPort(p.Id, p.Label, p.Type, p))).ToArray();
     }
 

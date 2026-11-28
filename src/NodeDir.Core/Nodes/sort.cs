@@ -2,16 +2,26 @@ namespace NodeDir.Core;
 
 internal static class SortNode
 {
-    public static NodeDefinition Definition { get; } = new("sort", "Sort", "Sort", "Order by file property",
+    public static NodeDefinition Definition { get; } = new("sort", "Sort", "Order by a Windows property or an upstream named attribute",
         PortType.Files, PortType.Files, [new("value", "WINDOWS PROPERTY", PortType.String, "System.FileName", SuggestionSourceId: "windows-property"),
             new("descending", "DESCENDING", PortType.Boolean, "false")], Evaluate);
 
     private static NodeResult Evaluate(NodeContext context)
     {
         var files = context.ReadFiles();
+        var property = context.Value("value").Trim();
+        var descending = context.Value("descending") == "true";
+        if (OperatingSystem.IsWindows() && context.Input?.Attributes?.GetValueOrDefault(property) is { } values)
+        {
+            var present = files.Where(values.ContainsKey);
+            var comparer = Comparer<IComparable>.Create(WindowsPropertySort.CompareKeys);
+            var sorted = descending ? present.OrderByDescending(file => values[file], comparer) : present.OrderBy(file => values[file], comparer);
+            var absent = files.Where(file => !values.ContainsKey(file)).ToArray();
+            return context.Selection(files, sorted.Concat(absent).ToArray(), Warning(absent, "Some files do not have this attribute"));
+        }
         if (context.Input?.PlannedFiles is { } planned && files.Any(planned.Contains))
             throw new PreviewDeferredException("Sort needs the planned files to exist. Use Run to see the sorted output.");
-        var (output, missing, empty) = Sort(files, context.Value("value").Trim(), context.Value("descending") == "true");
+        var (output, missing, empty) = Sort(files, property, descending);
         return context.Selection(files, output, Warning(missing, "Some files do not provide this property"), Warning(empty, "Some files are empty"));
     }
 

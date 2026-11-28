@@ -5,7 +5,7 @@ internal static class RunQueueNode
     public const string Id = "run-queue";
     public const string OrderParameter = "value";
 
-    public static NodeDefinition Definition { get; } = new(Id, "RunQueue", "Run Queue",
+    public static NodeDefinition Definition { get; } = new(Id, "Run Queue",
         "Run this file branch in ascending queue order",
         PortType.Files, PortType.Files, [new(OrderParameter, "QUEUE ORDER", PortType.Integer, "0", Connectable: false)], Evaluate);
 

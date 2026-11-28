@@ -88,7 +88,7 @@ public sealed class GraphTests : IDisposable
         rename.Replacement = "z";
         Assert.True(graph.Connect(source.Output, rename.Input));
         var freshSource = explicitSource ? graph.Add(NodeKind.GoTo) : null;
-        var range = graph.Add(NodeKind.GroupRange);
+        var range = graph.Add(NodeKind.SelectRange);
         range.End = "0";
         if (freshSource is not null)
             Assert.True(graph.Connect(freshSource.Output, range.Input));
@@ -165,7 +165,7 @@ public sealed class GraphTests : IDisposable
         var scan = graph.Add(NodeKind.Scan);
         scan.Value = ".png";
         var sort = graph.Add(NodeKind.Sort);
-        var range = graph.Add(NodeKind.GroupRange);
+        var range = graph.Add(NodeKind.SelectRange);
         range.End = "9";
         var copy = graph.Add(NodeKind.Copy);
         copy.Value = "Screenshots/a";
@@ -210,7 +210,7 @@ public sealed class GraphTests : IDisposable
         var sort = graph.Add(NodeKind.Sort);
         sort.Value = "System.Size";
         sort.Descending = true;
-        var range = graph.Add(NodeKind.GroupRange);
+        var range = graph.Add(NodeKind.SelectRange);
         range.End = "0";
         Assert.True(graph.Connect(source.Output, copy.Input));
         Assert.True(graph.Connect(copy.Output, sort.Input));
@@ -232,7 +232,7 @@ public sealed class GraphTests : IDisposable
             File.WriteAllText(Path.Combine(_folder, name), name);
 
         var graph = new WorkflowGraph();
-        var range = graph.Add(NodeKind.GroupRange);
+        var range = graph.Add(NodeKind.SelectRange);
         var sort = graph.Add(NodeKind.Sort);
         var scan = graph.Add(NodeKind.Scan);
         var source = graph.Add(NodeKind.GoTo);
@@ -273,9 +273,9 @@ public sealed class GraphTests : IDisposable
         var graph = new WorkflowGraph();
         var scan = graph.Add(NodeKind.Scan);
         scan.Value = ".png";
-        var empty = graph.Add(NodeKind.GroupRange);
+        var empty = graph.Add(NodeKind.SelectRange);
         graph.Connect(scan.Output, empty.Input);
-        var broken = graph.Add(NodeKind.GroupRange);
+        var broken = graph.Add(NodeKind.SelectRange);
         broken.Value = "-1";
         var blocked = graph.Add(NodeKind.Sort);
         graph.Connect(broken.Output, blocked.Input);
@@ -295,7 +295,7 @@ public sealed class GraphTests : IDisposable
         var first = graph.Add(NodeKind.Scan);
         var second = graph.Add(NodeKind.Scan);
         second.Value = ".png";
-        var range = graph.Add(NodeKind.GroupRange);
+        var range = graph.Add(NodeKind.SelectRange);
         graph.Connect(first.Output, range.Input);
         var captured = graph.Capture(_folder);
         graph.Connect(second.Output, range.Input);

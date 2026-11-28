@@ -1,8 +1,8 @@
 namespace NodeDir.Core;
 
-internal static class GroupRangeNode
+internal static class SelectRangeNode
 {
-    public static NodeDefinition Definition { get; } = new("group-range", "GroupRange", "Group Range", "Select by position",
+    public static NodeDefinition Definition { get; } = new("select-range", "Select Range", "Select by position",
         PortType.Files, PortType.Files, [new("value", "START INDEX", PortType.Integer, "0"), new("end", "END INDEX", PortType.Integer, "2")], Evaluate);
 
     private static NodeResult Evaluate(NodeContext context)
@@ -10,11 +10,11 @@ internal static class GroupRangeNode
         if (!int.TryParse(context.Value("value"), out var start) || !int.TryParse(context.Value("end"), out var end) || start < 0 || end < start)
             return new([], "Use zero-based indices with end greater than or equal to start.");
         var files = context.ReadFiles();
-        return context.Selection(files, GroupRange(files, start, end));
+        return context.Selection(files, SelectRange(files, start, end));
     }
 
     /// <summary>Selects existing items between zero-based inclusive indices without reordering the input.</summary>
-    public static IReadOnlyList<T> GroupRange<T>(IReadOnlyList<T> items, int start, int end)
+    public static IReadOnlyList<T> SelectRange<T>(IReadOnlyList<T> items, int start, int end)
     {
         ArgumentNullException.ThrowIfNull(items);
         ArgumentOutOfRangeException.ThrowIfNegative(start);

@@ -419,6 +419,9 @@
                                                     <DataTrigger Binding="{Binding IsPlanned}" Value="True">
                                                         <Setter Property="Foreground" Value="#78D69B" />
                                                     </DataTrigger>
+                                                    <DataTrigger Binding="{Binding IsRemoved}" Value="True">
+                                                        <Setter Property="Foreground" Value="#E47C7C" />
+                                                    </DataTrigger>
                                                 </Style.Triggers>
                                             </Style>
                                         </TextBlock.Style>
