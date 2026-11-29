@@ -43,21 +43,22 @@ internal sealed class WorkflowEvaluation(string defaultFolder, string pathBase, 
             : new[] { remaining[index < position ? index : index - 1] });
         if (!StaticOrder(before).SequenceEqual(expanded))
             throw new InvalidDataException("Collapsing these nodes would change the workflow execution order. Select a different group.");
-        if (MayReorderEffectsAfterInputError(before, selected))
+        if (MayReorderFileOperationsAfterInputError(before, selected))
             throw new InvalidDataException("Collapsing these nodes could change the workflow execution order after an upstream error. Select a different group.");
     }
 
-    private static bool MayReorderEffectsAfterInputError(Plan plan, int[] selected)
+    private static bool MayReorderFileOperationsAfterInputError(Plan plan, int[] selected)
     {
         var inside = selected.ToHashSet();
-        var groupsEffects = selected.Length > 1 && selected.Length < plan.Nodes.Length &&
-            selected.Any(node => HasEffects(plan.Nodes[node]));
+        var hasWrites = plan.Nodes.Any(HasEffects);
+        var groupsFileOperations = selected.Length > 1 && selected.Length < plan.Nodes.Length &&
+            selected.Any(node => IsOrderSensitive(plan.Nodes[node]));
         var pending = new Stack<(int Node, bool ConsumerInside)>();
         for (var node = 0; node < plan.Nodes.Length; node++)
         {
             var data = plan.Nodes[node];
             var consumerInside = inside.Contains(node);
-            if (!data.ShortCircuitsInputs || (!consumerInside && !groupsEffects))
+            if (!data.ShortCircuitsInputs || (!consumerInside && !groupsFileOperations))
                 continue;
             // A failed first (or later) connected input can skip every following dependency.
             foreach (var port in data.Inputs.Where(port => plan.Links.ContainsKey((node, port.Id))).Skip(1))
@@ -75,8 +76,8 @@ internal sealed class WorkflowEvaluation(string defaultFolder, string pathBase, 
             var (node, consumerInside) = item;
             var data = plan.Nodes[node];
             if (inside.Contains(node)
-                ? groupsEffects && (!consumerInside || HasEffects(data))
-                : consumerInside && HasEffects(data))
+                ? groupsFileOperations && (!consumerInside || IsOrderSensitive(data))
+                : consumerInside && IsOrderSensitive(data))
                 return true;
             foreach (var port in data.Inputs)
                 if (plan.Links.TryGetValue((node, port.Id), out var source))
@@ -87,6 +88,11 @@ internal sealed class WorkflowEvaluation(string defaultFolder, string pathBase, 
         static bool HasEffects(Settings data) => data.Child is { } child
             ? child.Nodes.Any(HasEffects)
             : data.Definition.HasEffects;
+
+        // Caching a read on the other side of an intervening write can change later effects.
+        bool IsOrderSensitive(Settings data) => data.Child is { } child
+            ? child.Nodes.Any(IsOrderSensitive)
+            : data.Definition.HasEffects || (hasWrites && data.Node.Kind is "goto" or "scan" or "sort" or "select-range" or "read-property");
     }
 
     // Follow the same roots and port-ordered DFS as Run, without evaluating any nodes.
@@ -200,6 +206,7 @@ internal sealed class WorkflowEvaluation(string defaultFolder, string pathBase, 
                 // Keep child effects out of the parent result; reporting walks the actual operators once.
                 var result = primary with { Effect = null, InvalidatedPaths = [], Children = inner.Results,
                     PlannedRemovals = _preview is null ? [] : inner.Results.Values.SelectMany(output => output.PlannedRemovals).ToArray(),
+                    PlannedRemovalAttributes = _preview is null ? [] : inner.Results.Values.SelectMany(output => output.PlannedRemovalAttributes).ToArray(),
                     Ports = inner.Exports.ToDictionary(pair => pair.Key, pair => pair.Value.Result) };
                 Complete(data, result, _epoch, inner.Exports);
                 return;
@@ -212,10 +219,21 @@ internal sealed class WorkflowEvaluation(string defaultFolder, string pathBase, 
                 Complete(data, Defer(data, AfterDeferred), _epoch);
                 return;
             }
-            var parameters = new Dictionary<string, string>(node.Parameters);
+            var parameters = data.Definition.Parameters.ToDictionary(p => p.Id, p => node.Parameters.GetValueOrDefault(p.Id, p.DefaultValue));
+            var seriesInputs = new Dictionary<string, ValueSeries>();
             foreach (var parameter in data.Definition.Parameters)
                 if (frame.Inputs.TryGetValue(parameter.Id, out var input))
                 {
+                    if (input.Result.Series is { } series)
+                    {
+                        if (!parameter.AcceptsSeries)
+                        {
+                            Complete(data, new([], $"{parameter.Label} requires a scalar value, not a per-file series."), _epoch);
+                            return;
+                        }
+                        seriesInputs.Add(parameter.Id, series);
+                        continue;
+                    }
                     if (input.Result.Scalar is not { } scalar)
                     {
                         Complete(data, new([], $"No value for {parameter.Label}."), _epoch);
@@ -230,6 +248,11 @@ internal sealed class WorkflowEvaluation(string defaultFolder, string pathBase, 
                     file is null ? null : path => IsCurrent(path, file.Result.RelatedEpochs?.GetValueOrDefault(path)
                         ?? file.Result.RelatedEpoch ?? file.Epoch))
                 {
+                    ValueTypes = data.Definition.Parameters.ToDictionary(p => p.Id, p => p.Type),
+                    SeriesInputs = seriesInputs,
+                    FileSelectionEpoch = file?.Epoch ?? _epoch,
+                    IsCurrentAtEpoch = IsCurrent,
+                    OutputTypes = data.Outputs.ToDictionary(p => p.Id, p => p.Type),
                     ExtraInputs = data.Definition.ExtraInputs?.Where(port => port.Type == PortType.Files && frame.Inputs.ContainsKey(port.Id))
                         .ToDictionary(port => port.Id, port => CurrentSelection(frame.Inputs[port.Id]))
                 });
@@ -252,6 +275,10 @@ internal sealed class WorkflowEvaluation(string defaultFolder, string pathBase, 
             {
                 Complete(data, Defer(data, error.Message), _epoch);
             }
+            catch (Exception error) when (error is FormatException or ArithmeticException)
+            {
+                Complete(data, new([], error.Message), _epoch);
+            }
             catch (Exception error) when (IsFileError(error))
             {
                 Complete(data, new([], error.GetBaseException().Message), _epoch);
@@ -271,7 +298,7 @@ internal sealed class WorkflowEvaluation(string defaultFolder, string pathBase, 
 
     private static NodeResult BoundaryResult(NodeResult result) => result with
     {
-        Effect = null, InvalidatedPaths = [], PlannedRemovals = [], Children = null, Ports = new Dictionary<string, NodeResult>()
+        Effect = null, InvalidatedPaths = [], PlannedRemovals = [], PlannedRemovalAttributes = [], Children = null, Ports = new Dictionary<string, NodeResult>()
     };
 
     private IReadOnlyList<string> ReadPreviewFolder(string folder)

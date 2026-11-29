@@ -32,4 +32,12 @@ public sealed class PreviewTreeTests
 
     [Fact]
     public void EmptyOutputHasNoTree() => Assert.Empty(PreviewTree.Format([]));
+
+    [Fact]
+    public void FileWithoutAttributesHasNoSuffix()
+    {
+        var result = new NodeDir.Core.NodeResult([@"C:\Source\photo.png"]);
+        var row = Assert.Single(PreviewTree.Format(result), row => row.Name == "photo.png");
+        Assert.Empty(row.Suffix);
+    }
 }

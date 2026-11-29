@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -31,6 +32,164 @@ public sealed class EditorTests
     });
 
     [Fact]
+    public Task ReadPropertyPreviewShowsBlueFileSuffixAndPlainAttributeRows() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-attribute-preview-");
+        var window = new MainWindow();
+        try
+        {
+            var file = Path.Combine(folder.CreateSubdirectory("input").FullName, "photo.png");
+            File.WriteAllBytes(file, [1, 2, 3]);
+            var graph = new WorkflowGraph();
+            var source = graph.Add(NodeKind.GoTo);
+            source.Value = "input";
+            var reader = graph.Add("read-property");
+            Assert.True(graph.Connect(source.Output, reader.Input));
+            var project = Path.Combine(folder.FullName, "Attributes.ndir");
+            ProjectFile.Save(project, graph, new(), folder.FullName);
+            window.OpenProject(project);
+            var active = Assert.IsType<WorkflowGraph>(window.DataContext);
+            Assert.IsType<NodifyEditor>(window.FindName("Editor")).SelectedItem = active.Nodes[1];
+            Assert.IsType<MenuItem>(window.FindName("RunButton")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+            PumpUntil(window.Dispatcher, () => list.Items.Count > 0);
+            var fileRow = Assert.Single(list.Items.Cast<PreviewRow>(), row => row.Name == "photo.png");
+            var presenter = new ContentPresenter { Content = fileRow, ContentTemplate = list.ItemTemplate };
+            presenter.ApplyTemplate();
+            var suffix = Assert.Single(VisualDescendants(presenter).OfType<TextBlock>(), text => text.Text == " ( Size = 3 )");
+            var blue = Assert.IsType<SolidColorBrush>(suffix.Foreground).Color;
+            Assert.True(blue.B > blue.G && blue.B > blue.R);
+            var valueRow = Assert.Single(list.Items.Cast<PreviewRow>(), row => row.Name == "Size = 3 (From: photo.png)");
+            Assert.False(valueRow.IsPlanned || valueRow.IsRemoved);
+            Assert.Equal("", valueRow.Prefix);
+            Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(file));
+        }
+        finally { window.Close(); folder.Delete(recursive: true); }
+    });
+
+    [Fact]
+    public Task ConvertTypeControlsUpdatePortsAndDropIncompatibleWires() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var graph = new WorkflowGraph();
+            var convert = graph.Add("convert");
+            var variable = graph.Add(NodeKind.Variable);
+            Assert.True(graph.Connect(variable.Output, convert.ValuePort));
+            var presenter = new ContentPresenter { Content = convert, ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
+            Arrange(presenter);
+            var input = Assert.Single(VisualDescendants(presenter).OfType<ComboBox>(), box => System.Windows.Automation.AutomationProperties.GetName(box) == "INPUT TYPE");
+            var output = Assert.Single(VisualDescendants(presenter).OfType<ComboBox>(), box => System.Windows.Automation.AutomationProperties.GetName(box) == "OUTPUT TYPE");
+            input.SelectedItem = "Boolean";
+            output.SelectedItem = "Number";
+            Arrange(presenter);
+            Assert.Equal(PortType.Boolean, convert.ValuePort.Type);
+            Assert.Equal(PortType.Number, convert.Output.Type);
+            Assert.Empty(graph.Links);
+            Assert.True(convert.ValuePort.IsEditable);
+            Assert.Single(VisualDescendants(presenter).OfType<Connector>(), port => port.Visibility == Visibility.Visible && port.DataContext == convert.ValuePort);
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public Task ReadPropertyAutoUpdatesWiresOnlyWhenTheEditLosesFocus() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var graph = new WorkflowGraph();
+            var read = graph.Add("read-property");
+            var add = graph.Add("add");
+            var port = read.OutputPort("attribute")!;
+            Assert.True(graph.Connect(port, add.ValuePort));
+            var presenter = new ContentPresenter { Content = read, ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
+            Arrange(presenter);
+            var property = Assert.Single(VisualDescendants(presenter).OfType<NodeParameterTextBox>(), box =>
+                System.Windows.Automation.AutomationProperties.GetName(box) == "WINDOWS PROPERTY");
+
+            property.SetCurrentValue(TextBox.TextProperty, "System.");
+            Assert.Equal("System.Size", read.Value);
+            Assert.Equal(PortType.Number, port.Type);
+            Assert.Single(graph.Links);
+
+            property.SetCurrentValue(TextBox.TextProperty, "System.Image.HorizontalSize");
+            property.RaiseEvent(new RoutedEventArgs(FocusManager.LostFocusEvent));
+            Assert.Equal("System.Image.HorizontalSize", read.Value);
+            Assert.Equal(PortType.Number, port.Type);
+            Assert.Same(port, Assert.Single(graph.Links).From);
+
+            property.SetCurrentValue(TextBox.TextProperty, "System.FileName");
+            Assert.Single(graph.Links);
+            property.RaiseEvent(new RoutedEventArgs(FocusManager.LostFocusEvent));
+            Assert.Equal("System.FileName", read.Value);
+            Assert.Equal(PortType.String, port.Type);
+            Assert.Empty(graph.Links);
+
+            var type = Assert.Single(VisualDescendants(presenter).OfType<ComboBox>(), box =>
+                System.Windows.Automation.AutomationProperties.GetName(box) == "ATTRIBUTE TYPE");
+            type.SelectedItem = "String";
+            property.SetCurrentValue(TextBox.TextProperty, "System.Size");
+            Assert.Equal("System.Size", read.Value);
+            Assert.Equal(PortType.String, port.Type);
+            type.SelectedItem = "Auto";
+            Assert.Equal(PortType.Number, port.Type);
+        }
+        finally { window.Close(); }
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task SubnetPreviewShowsFilesWhenAttributeIsTheFirstExport(bool attributeFails) => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-subnet-outputs-");
+        var window = new MainWindow();
+        try
+        {
+            var path = Path.Combine(folder.CreateSubdirectory("input").FullName, "sample.txt");
+            File.WriteAllText(path, "sample");
+            var graph = new WorkflowGraph();
+            var source = graph.Add(NodeKind.GoTo);
+            source.Value = "input";
+            var set = graph.Add("set-attribute");
+            set.Fields.Single(f => f.Definition.Id == "attribute").Value = "Month";
+            set.Fields.Single(f => f.Definition.Id == "type").Value = "Number";
+            set.Value = "12";
+            var read = graph.Add("read-attribute");
+            read.Fields.Single(f => f.Definition.Id == "attribute").Value = "Month";
+            read.Fields.Single(f => f.Definition.Id == "type").Value = attributeFails ? "String" : "Number";
+            var consumer = graph.Add(attributeFails ? "concat" : "add");
+            var scan = graph.Add(NodeKind.Scan);
+            Assert.True(graph.Connect(source.Output, set.Input));
+            Assert.True(graph.Connect(set.Output, read.Input));
+            Assert.True(graph.Connect(read.OutputPort("attribute")!, consumer.ValuePort));
+            Assert.True(graph.Connect(read.Output, scan.Input));
+            var subnet = graph.Collapse([read]);
+            Assert.Equal(new[] { attributeFails ? PortType.String : PortType.Number, PortType.Files }, subnet.Outputs.Select(p => p.Type));
+
+            var project = Path.Combine(folder.FullName, "Outputs.ndir");
+            ProjectFile.Save(project, graph, new(), folder.FullName);
+            window.OpenProject(project);
+            var active = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            PumpUntil(window.Dispatcher, () => editor.Items.Contains(active.Nodes[2]));
+            editor.SelectedItem = active.Nodes[2];
+            Assert.IsType<MenuItem>(window.FindName("RunButton")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            var status = Assert.IsType<TextBlock>(window.FindName("PreviewStatus"));
+            PumpUntil(window.Dispatcher, () => status.Text != "Recalculating…" && !status.Text.Contains("Run Preview"));
+            Assert.Equal(attributeFails ? "Some outputs unavailable" : "", status.Text);
+            var rows = Assert.IsType<ListBox>(window.FindName("PreviewFiles")).Items.Cast<PreviewRow>().ToArray();
+            Assert.Contains(rows, row => row.Name == "Files (1)");
+            Assert.Equal(" ( Month = 12 )", Assert.Single(rows, row => row.Name == "sample.txt").Suffix);
+            Assert.Contains(rows, row => attributeFails ? row.Name.Contains("is not String") : row.Name == "Month = 12 (From: sample.txt)");
+            Assert.Equal("sample", File.ReadAllText(path));
+        }
+        finally { window.Close(); folder.Delete(recursive: true); }
+    });
+
+    [Fact]
     public Task SplitPreviewShowsBothOutputsWithoutApplyingDownstreamCopies() => RunOnSta(() =>
     {
         var folder = Directory.CreateTempSubdirectory("nodedir-split-");
@@ -48,7 +207,11 @@ public sealed class EditorTests
             var merge = graph.Add("merge");
             var copy = graph.Add(NodeKind.Copy);
             copy.Value = "out";
-            Assert.True(graph.Connect(goTo.Output, split.Input));
+            var read = graph.Add("read-property");
+            read.Value = "System.FileExtension";
+            read.Fields.Single(field => field.Definition.Id == "attribute").Value = "Extension";
+            Assert.True(graph.Connect(goTo.Output, read.Input));
+            Assert.True(graph.Connect(read.Output, split.Input));
             Assert.True(graph.Connect(split.Output, merge.Input));
             Assert.True(graph.Connect(Assert.Single(split.ExtraOutputs), Assert.Single(merge.ExtraInputs)));
             Assert.True(graph.Connect(merge.Output, copy.Input));
@@ -83,16 +246,21 @@ public sealed class EditorTests
             var graph = new WorkflowGraph();
             var goTo = graph.Add(NodeKind.GoTo);
             goTo.Value = "source";
+            var attribute = graph.Add("set-attribute");
+            attribute.Fields.Single(field => field.Definition.Id == "attribute").Value = "Month";
+            attribute.Fields.Single(field => field.Definition.Id == "type").Value = "Number";
+            attribute.Value = "12";
             var effect = move ? graph.AddSaved(SubnetTemplate.Move(), default) : graph.Add("remove");
             if (move)
                 effect.Fields.Single().Value = "out";
-            Assert.True(graph.Connect(goTo.Output, effect.Input));
+            Assert.True(graph.Connect(goTo.Output, attribute.Input));
+            Assert.True(graph.Connect(attribute.Output, effect.Input));
 
             var project = Path.Combine(folder.FullName, "Removal.ndir");
             ProjectFile.Save(project, graph, new(), folder.FullName);
             window.OpenProject(project);
             var active = Assert.IsType<WorkflowGraph>(window.DataContext);
-            Assert.IsType<NodifyEditor>(window.FindName("Editor")).SelectedItem = active.Nodes[1];
+            Assert.IsType<NodifyEditor>(window.FindName("Editor")).SelectedItem = active.Nodes[2];
             var preview = Assert.IsType<MenuItem>(window.FindName("RunButton"));
             preview.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             var status = Assert.IsType<TextBlock>(window.FindName("PreviewStatus"));
@@ -100,8 +268,9 @@ public sealed class EditorTests
                 !status.Text.Contains("Run Preview"));
 
             var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
-            var rows = list.Items.Cast<PreviewRow>().Where(row => row.Name == "photo.jpg")
-                .Select(row => RenderRow(list, row)).ToArray();
+            var fileRows = list.Items.Cast<PreviewRow>().Where(row => row.Name == "photo.jpg").ToArray();
+            Assert.All(fileRows, row => Assert.Equal(" ( Month = 12 )", row.Suffix));
+            var rows = fileRows.Select(row => RenderRow(list, row)).ToArray();
             Assert.Equal(move ? 2 : 1, rows.Length);
             var removal = Assert.Single(rows, row => IsRed(ColorOf(row.Name)));
             Assert.False(IsRed(ColorOf(removal.Prefix)));
@@ -673,7 +842,7 @@ public sealed class EditorTests
             Assert.Equal("0", field.Text);
             Assert.True(field.IsEnabled);
             var parameter = Assert.Single(marker.Fields);
-            Assert.Equal(PortType.Integer, parameter.Definition.Type);
+            Assert.Equal(PortType.Number, parameter.Definition.Type);
             Assert.Null(marker.InputPort(parameter.Definition.Id));
             Assert.Equal(2, VisualDescendants(presenter).OfType<Connector>().Count(c => c.Visibility == Visibility.Visible));
             field.Text = "-17";
@@ -961,7 +1130,7 @@ public sealed class EditorTests
             {
                 (PortType.Files, scan.Input, Color.FromRgb(94, 167, 242)),
                 (PortType.String, scan.ValuePort, Color.FromRgb(235, 198, 83)),
-                (PortType.Integer, range.ValuePort, Color.FromRgb(239, 110, 110)),
+                (PortType.Number, range.ValuePort, Color.FromRgb(239, 110, 110)),
                 (PortType.Boolean, sort.DescendingPort, Color.FromRgb(177, 134, 245))
             })
             {
@@ -1131,8 +1300,8 @@ public sealed class EditorTests
             var matches = Assert.IsType<ListBox>(window.FindName("NodeMatches"));
             var sources = new HashSet<ImageSource>();
             var move = graph.AddSaved(SubnetTemplate.Move(), default);
-            foreach (var (kind, node, entry) in new[] { NodeKind.GoTo, NodeKind.Scan, NodeKind.Sort, NodeKind.SelectRange,
-                    NodeKind.Variable, NodeKind.Copy, NodeKind.Rename, "remove", "split", "merge", "read-property" }
+            foreach (var (kind, node, entry) in NodeRegistry.All.Select(node => node.Id)
+                .Where(kind => kind is not (GraphPorts.Input or GraphPorts.Output))
                 .Select(kind => (kind, graph.Add(kind), NodeRegistry.Get(kind)))
                 .Concat(new[] { GraphPorts.Input, GraphPorts.Output }.Select(kind =>
                     (kind, move.Network!.Nodes.First(node => node.Definition.Id == kind), NodeRegistry.Get(kind))))

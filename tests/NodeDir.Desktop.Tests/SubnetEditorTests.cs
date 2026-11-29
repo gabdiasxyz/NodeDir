@@ -58,6 +58,50 @@ public sealed class SubnetEditorTests
     }
 
     [Fact]
+    public void TypedAttributeSeriesAndConvertSelectionsRoundTripThroughASubnet()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var inputFolder = folder.CreateSubdirectory("input");
+            var file = Path.Combine(inputFolder.FullName, "photo.png");
+            File.WriteAllText(file, "photo");
+            var graph = new WorkflowGraph();
+            var source = graph.Add(NodeKind.GoTo);
+            source.Value = "input";
+            var read = graph.Add("read-property");
+            read.Value = "System.FileExtension";
+            read.Fields.Single(field => field.Definition.Id == "attribute").Value = "Extension";
+            var convert = graph.Add("convert");
+            convert.Fields.Single(field => field.Definition.Id == "input-type").Value = "Number";
+            convert.Fields.Single(field => field.Definition.Id == "output-type").Value = "String";
+            convert.Value = "12.5";
+            var concat = graph.Add("concat");
+            Assert.True(graph.Connect(source.Output, read.Input));
+            Assert.True(graph.Connect(convert.Output, concat.ValuePort));
+            Assert.True(graph.Connect(read.OutputPort("attribute")!, concat.InputPort("right")!));
+            var set = graph.Add("set-attribute");
+            set.Fields.Single(field => field.Definition.Id == "attribute").Value = "Label";
+            Assert.True(graph.Connect(read.Output, set.Input));
+            Assert.True(graph.Connect(concat.Output, set.ValuePort));
+            graph.Collapse([read, convert, concat]);
+
+            var project = Path.Combine(folder.CreateSubdirectory("project").FullName, "attributes.ndir");
+            ProjectFile.Save(project, graph, new(), folder.FullName);
+            var reopened = ProjectFile.Load(project).Graph;
+            var restoredConvert = reopened.Nodes[1].Network!.Nodes.Single(node => node.Definition.Id == "convert");
+            Assert.Equal(PortType.Number, restoredConvert.ValuePort.Type);
+            Assert.Equal(PortType.String, restoredConvert.Output.Type);
+            var result = reopened.Capture(folder.FullName, pathBase: Path.GetDirectoryName(project))()[reopened.Nodes[2]];
+            Assert.Null(result.Error);
+            Assert.Equal(file, Assert.Single(result.Files));
+            Assert.Contains(result.AttributesFor(file), pair => pair.Key == "Label" && pair.Value == "12.5.png");
+            Assert.Equal("photo", File.ReadAllText(file));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
     public void CollapseRejectsPullingAnEffectfulFolderProviderAheadOfACompetingCopy()
     {
         var folder = Directory.CreateTempSubdirectory("ndir-collapse-short-circuit-");
@@ -193,20 +237,20 @@ public sealed class SubnetEditorTests
     {
         var graph = new WorkflowGraph();
         var files = graph.Add(NodeKind.GoTo);
-        var integer = graph.Add(NodeKind.Variable);
-        integer.VariableType = PortType.Integer;
-        integer.Value = "2";
+        var number = graph.Add(NodeKind.Variable);
+        number.VariableType = PortType.Number;
+        number.Value = "2";
         var range = graph.Add(NodeKind.SelectRange);
         var scan = graph.Add(NodeKind.Scan);
         var sort = graph.Add(NodeKind.Sort);
         Assert.True(graph.Connect(files.Output, range.Input));
-        Assert.True(graph.Connect(integer.Output, range.EndPort));
+        Assert.True(graph.Connect(number.Output, range.EndPort));
         Assert.True(graph.Connect(range.Output, scan.Input));
         Assert.True(graph.Connect(range.Output, sort.Input));
 
         var subnet = graph.Collapse([range]);
-        Assert.Equal(new[] { PortType.Files, PortType.Integer }, subnet.Inputs.Select(p => p.Type));
-        Assert.Equal("2", integer.Value);
+        Assert.Equal(new[] { PortType.Files, PortType.Number }, subnet.Inputs.Select(p => p.Type));
+        Assert.Equal("2", number.Value);
         Assert.Equal("2", Assert.Single(subnet.Fields).Value);
         Assert.Single(subnet.Outputs);
         Assert.Equal(2, graph.Links.Count(l => l.From == subnet.Output));

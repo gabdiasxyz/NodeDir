@@ -7,8 +7,8 @@ internal static class SplitNode
 {
     public const string Matched = "matched", Unmatched = "unmatched";
 
-    public static NodeDefinition Definition { get; } = new("split", "Split", "Partition files by a condition, e.g. Extension == .png",
-        PortType.Files, PortType.Files, [new("value", "CONDITION", PortType.String, "Extension == .png")], Evaluate,
+    public static NodeDefinition Definition { get; } = new("split", "Split", "Partition files by a named attribute, e.g. Size >= 1000",
+        PortType.Files, PortType.Files, [new("value", "CONDITION", PortType.String, "")], Evaluate,
         PrimaryOutput: new(Matched, "Matched", PortType.Files), ExtraOutputs: [new(Unmatched, "Unmatched", PortType.Files)]);
 
     private static NodeResult Evaluate(NodeContext context)
@@ -21,10 +21,9 @@ internal static class SplitNode
         if (value.Length >= 2 && value[0] == '"' && value[^1] == '"')
             value = value[1..^1];
 
-        var builtin = property.ToUpperInvariant();
         var values = context.Input.Attributes?.GetValueOrDefault(property);
-        if (builtin is not ("NAME" or "EXTENSION" or "PATH") && values is null)
-            return new([], $"Unknown file attribute: {property}. Use Name, Extension, Path, or an attribute from Read Property.");
+        if (values is null)
+            return new([], $"Unknown file attribute: {property}. Define it upstream with Read Property or Set Attribute.");
 
         Regex? regex = null;
         if (op == "matches")
@@ -42,13 +41,7 @@ internal static class SplitNode
             foreach (var file in files)
             {
                 context.CancellationToken.ThrowIfCancellationRequested();
-                IComparable? actual = builtin switch
-                {
-                    "NAME" => Path.GetFileName(file),
-                    "EXTENSION" => Path.GetExtension(file),
-                    "PATH" => Path.GetRelativePath(context.PathBase, file).Replace('\\', '/'),
-                    _ => values!.GetValueOrDefault(file)
-                };
+                var actual = values.GetValueOrDefault(file);
                 if (actual is null)
                 {
                     missing = true;

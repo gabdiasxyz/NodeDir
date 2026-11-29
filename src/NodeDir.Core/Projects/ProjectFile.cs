@@ -9,7 +9,7 @@ public static class ProjectFile
     {
         WriteIndented = true,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        Converters = { new JsonStringEnumConverter() }
+        Converters = { new JsonStringEnumConverter(allowIntegerValues: false) }
     };
 
     public static (GraphData Graph, ProjectOptions Options, string Folder) Load(string path)
@@ -36,11 +36,30 @@ public static class ProjectFile
         var sourceFolder = pathBase ?? Environment.CurrentDirectory;
         var paths = new ProjectPaths(graph);
         var working = paths.Working(sourceFolder, folder);
-        var data = paths.Store(working, folder);
+        var data = PinConnectedPropertyTypes(paths.Store(working, folder));
         var version = data.Nodes.Any(n => n.Kind == GraphPorts.Subnet || n.Kind == "remove") ||
             data.Links.Any(l => l.Source == "copied-sources") ? 4 : 3;
         WriteAtomically(path, JsonSerializer.Serialize(new Document(version, options, data), Json));
         return working;
+    }
+
+    private static GraphData PinConnectedPropertyTypes(GraphData graph)
+    {
+        var connected = graph.Links.Where(link => link.Source == FileAttributeValues.OutputId)
+            .Select(link => link.From).ToHashSet();
+        return graph with
+        {
+            Nodes = graph.Nodes.Select((node, index) =>
+            {
+                if (node.Network is { } child)
+                    return node with { Network = PinConnectedPropertyTypes(child) };
+                if (node.Kind != ReadPropertyNode.Definition.Id || !connected.Contains(index) ||
+                    node.Parameters.GetValueOrDefault(FileAttributeValues.TypeId, "Auto") != "Auto")
+                    return node;
+                var type = GraphPorts.Outputs(node).Single(port => port.Id == FileAttributeValues.OutputId).Type;
+                return node with { Parameters = new(node.Parameters) { [FileAttributeValues.TypeId] = type.ToString() } };
+            }).ToArray()
+        };
     }
 
     public static GraphData ResolveWorkingPaths(GraphData graph, string pathBase, int depth = 0, string? targetBase = null)

@@ -15,6 +15,8 @@ public sealed class NodeCard : INotifyPropertyChanged
 {
     private PortType _variableType = PortType.String;
     private Dictionary<string, NodeField> _fields = new();
+    private readonly bool _hasConfigurablePorts;
+    private bool _initialized;
 
     internal NodeCard(SavedNode node, WorkflowGraph? network)
     {
@@ -23,9 +25,12 @@ public sealed class NodeCard : INotifyPropertyChanged
         TemplateId = network is null ? null : node.TemplateId;
         Boundary = node.Port;
         _variableType = node.VariableType;
+        _hasConfigurablePorts = Definition.Parameters.Any(p => p.TypeSelector is not null) ||
+            Definition.PrimaryOutput?.ResolveType is not null || Definition.ExtraOutputs?.Any(p => p.ResolveType is not null) == true;
         ConfigurePorts(node);
         SetParameters(node.Parameters);
         EncodedFolderPath = node.EncodedFolderPath;
+        _initialized = true;
     }
 
     public NodeDefinition Definition { get; }
@@ -44,23 +49,25 @@ public sealed class NodeCard : INotifyPropertyChanged
     private IReadOnlyList<NodePort> PlainInputs { get; set; } = [];
     public IEnumerable<NodePort> ExtraInputs => PlainInputs.Skip(1);
     public IEnumerable<NodePort> ExtraOutputs => Outputs.Skip(1);
-    public static IReadOnlyList<PortType> VariableTypes { get; } = [PortType.String, PortType.Integer, PortType.Boolean];
+    public static IReadOnlyList<PortType> VariableTypes { get; } = [PortType.String, PortType.Number, PortType.Boolean];
     public PortType VariableType
     {
         get => _variableType;
         set
         {
-            if (!VariableTypes.Contains(value) || _variableType == value)
+            if (!IsVariable || !VariableTypes.Contains(value) || _variableType == value)
                 return;
             _variableType = value;
             EncodedFolderPath = false;
+            Output?.SetType(value);
+            PortTypesChanged?.Invoke(this, EventArgs.Empty);
             PropertyChanged?.Invoke(this, new(nameof(VariableType)));
-            Output.NotifyTypeChanged();
         }
     }
     public Point Location { get; set; }
     public NodePort Input => PlainInputs.FirstOrDefault()!;
     public NodePort Output => Outputs.FirstOrDefault()!;
+    internal event EventHandler? PortTypesChanged;
     public event PropertyChangedEventHandler? PropertyChanged;
 
     public NodePort? InputPort(string id) => Inputs.FirstOrDefault(p => p.Id == id);
@@ -98,6 +105,24 @@ public sealed class NodeCard : INotifyPropertyChanged
             _fields[id].Value = value;
     }
 
+    internal bool UsesAutomaticPropertyType => Definition.Id == "read-property" && _fields["type"].Value == "Auto";
+
+    internal void FieldEdited(NodeField field)
+    {
+        if (!_initialized || !_hasConfigurablePorts)
+            return;
+        var snapshot = CaptureNode();
+        var changed = false;
+        foreach (var parameter in GraphPorts.Describe(snapshot).Parameters)
+            changed |= _fields[parameter.Id].SetType(parameter.Type);
+        foreach (var output in GraphPorts.Outputs(snapshot))
+            changed |= OutputPort(output.Id)!.SetType(output.Type);
+        if (changed)
+            PortTypesChanged?.Invoke(this, EventArgs.Empty);
+        if (Definition.Id == "read-property" && field.Definition.Id == "type")
+            _fields["value"].NotifyCommitModeChanged();
+    }
+
     // Convenience accessors for callers of the existing model; the editor and serializer use Fields.
     public string Value { get => _fields["value"].Value; set => _fields["value"].Value = value; }
     public string End { get => _fields["end"].Value; set => _fields["end"].Value = value; }
@@ -112,26 +137,48 @@ public sealed class NodeCard : INotifyPropertyChanged
 public sealed class NodeField(NodeCard node, NodeParameter definition) : INotifyPropertyChanged
 {
     private string _value = definition.DefaultValue;
-    public NodeParameter Definition { get; } = definition;
+    public NodeParameter Definition { get; private set; } = definition;
+    public bool HasChoices => Definition.Choices is not null;
     public string DisplayLabel => Definition.Label.ToUpperInvariant();
     public Func<string, Task<IReadOnlyList<string>>>? SuggestionSource { get; } = ParameterSuggestionSources.Resolve(definition.SuggestionSourceId);
     public NodePort Port { get; } = new(node, definition.Id, definition.Type, Label: definition.Label);
     public bool IsBoolean => Definition.Type == PortType.Boolean;
+    public bool CommitOnLostFocus => Definition.Id == "value" && node.UsesAutomaticPropertyType;
     public string Value
     {
         get => _value;
         set
         {
-            if (_value == value)
+            if (_value == value || (Definition.Choices is { } choices && !choices.Contains(value)))
                 return;
             _value = value;
             if (node.IsVariable)
                 node.EncodedFolderPath = false;
+            node.FieldEdited(this);
             PropertyChanged?.Invoke(this, new(nameof(Value)));
             PropertyChanged?.Invoke(this, new(nameof(Checked)));
         }
     }
     public bool Checked { get => Value == "true"; set => Value = value ? "true" : "false"; }
+
+    internal void NotifyCommitModeChanged() => PropertyChanged?.Invoke(this, new(nameof(CommitOnLostFocus)));
+
+    internal bool SetType(PortType type)
+    {
+        if (Definition.Type == type)
+            return false;
+        Definition = Definition with { Type = type };
+        if (type == PortType.Boolean)
+        {
+            _value = bool.TryParse(_value, out var flag) && flag ? "true" : "false";
+            PropertyChanged?.Invoke(this, new(nameof(Value)));
+            PropertyChanged?.Invoke(this, new(nameof(Checked)));
+        }
+        Port.SetType(type);
+        PropertyChanged?.Invoke(this, new(nameof(Definition)));
+        PropertyChanged?.Invoke(this, new(nameof(IsBoolean)));
+        return true;
+    }
     public event PropertyChangedEventHandler? PropertyChanged;
 }
 
@@ -142,10 +189,17 @@ public sealed class NodePort(NodeCard node, string id, PortType type, bool IsOut
     public string Id { get; } = id;
     public bool IsOutput { get; } = IsOutput;
     public string Label { get; } = Label;
-    public PortType Type => IsOutput && Node.IsVariable ? Node.VariableType : type;
+    public PortType Type => type;
     public bool IsEditable { get; private set; } = true;
 
-    internal void NotifyTypeChanged() => PropertyChanged?.Invoke(this, new(nameof(Type)));
+    internal bool SetType(PortType value)
+    {
+        if (type == value)
+            return false;
+        type = value;
+        PropertyChanged?.Invoke(this, new(nameof(Type)));
+        return true;
+    }
 
     internal void SetConnected(bool connected)
     {

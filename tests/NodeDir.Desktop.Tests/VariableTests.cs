@@ -45,7 +45,7 @@ public sealed class VariableTests
             var extension = graph.Add(NodeKind.Variable);
             extension.Value = ".png";
             var index = graph.Add(NodeKind.Variable);
-            index.VariableType = PortType.Integer;
+            index.VariableType = PortType.Number;
             index.Value = "0";
             Assert.True(graph.Connect(scan.Output, range.Input));
             Assert.False(graph.Connect(index.Output, scan.ValuePort));

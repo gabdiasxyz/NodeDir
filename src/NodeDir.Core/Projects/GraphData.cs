@@ -59,7 +59,7 @@ public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
         foreach (var node in Nodes)
         {
             if (node is not { Kind: not null, Parameters: not null } || !double.IsFinite(node.X) || !double.IsFinite(node.Y) ||
-                node.VariableType is not (PortType.String or PortType.Integer or PortType.Boolean))
+                node.VariableType is not (PortType.String or PortType.Number or PortType.Boolean))
                 throw InvalidNode();
             switch (node.Kind)
             {
@@ -83,9 +83,13 @@ public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
                     break;
             }
             var definition = GraphPorts.Describe(node);
-            if ((node.EncodedFolderPath && !definition.HasVariableOutput) || node.Parameters.Count != definition.Parameters.Count ||
-                definition.Parameters.Any(p => !node.Parameters.TryGetValue(p.Id, out var value) || value is null ||
-                    (p.Type == PortType.Boolean && value is not ("true" or "false"))))
+            // Optional registry settings may use their defaults; promoted subnet fields require a stored value.
+            if ((node.EncodedFolderPath && !definition.HasVariableOutput) ||
+                node.Parameters.Keys.Any(id => !definition.Parameters.Any(p => p.Id == id)) ||
+                definition.Parameters.Any(p => node.Parameters.TryGetValue(p.Id, out var value)
+                    ? value is null || (p.Choices is { } choices && !choices.Contains(value)) ||
+                        (p.Type == PortType.Boolean && value is not ("true" or "false"))
+                    : node.Kind == GraphPorts.Subnet || !p.Optional))
                 throw InvalidNode();
         }
     }

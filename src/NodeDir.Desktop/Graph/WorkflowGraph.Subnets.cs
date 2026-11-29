@@ -46,7 +46,7 @@ public sealed partial class WorkflowGraph
             target.Node.Fields.FirstOrDefault(f => f.Port == target) is not { Definition.Connectable: true } field ||
             !target.IsEditable)
             throw new InvalidDataException("Choose an unconnected, wireable parameter to promote.");
-        var parameter = field.Definition with { Id = NewPortId(), Label = name ?? field.Definition.Label, DefaultValue = field.Value };
+        var parameter = field.Definition with { Id = NewPortId(), Label = name ?? field.Definition.Label, DefaultValue = field.Value, TypeSelector = null };
         var input = child.AddBoundary(GraphPorts.Input, parameter.Label, parameter.Type,
             target.Node.Location - new Vector(240, 0), parameter);
         child.Connect(input.Output, target);
@@ -91,7 +91,7 @@ public sealed partial class WorkflowGraph
                 if (target.Parameter is { } setting)
                 {
                     values[id] = original.Nodes[link.To].Parameters[link.Target];
-                    parameter = setting with { Id = id, DefaultValue = values[id] };
+                    parameter = setting with { Id = id, DefaultValue = values[id], TypeSelector = null };
                 }
                 innerLinks.Add(new(inside.Count, to, GraphPorts.Boundary, link.Target));
                 inside.Add(new(GraphPorts.Input, origin.X - 240, origin.Y + (inputCount - 1) * 100, new(),

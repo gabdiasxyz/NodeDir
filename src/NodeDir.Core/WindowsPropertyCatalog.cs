@@ -6,8 +6,23 @@ public sealed record WindowsFileProperty(string CanonicalName, string DisplayNam
 
 public static partial class WindowsPropertySort
 {
+    private sealed record CatalogEntry(WindowsFileProperty Property, PortType ValueType);
+    private static readonly Lazy<Dictionary<string, PortType>> DeclaredTypes = new(() => WithCom(() =>
+        ReadCatalog().ToDictionary(entry => entry.Property.CanonicalName, entry => entry.ValueType, StringComparer.OrdinalIgnoreCase)));
+
+    internal static PortType GetValuePortType(string name)
+    {
+        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(name))
+            return PortType.String;
+        try
+        {
+            return DeclaredTypes.Value.GetValueOrDefault(name.Trim(), PortType.String);
+        }
+        catch (ExternalException) { return PortType.String; }
+    }
+
     public static IReadOnlyList<WindowsFileProperty> GetPropertyCatalog() => WithCom(() =>
-        ReadCatalog().OrderBy(property => property.CanonicalName, StringComparer.OrdinalIgnoreCase).ToArray());
+        ReadCatalog().Select(entry => entry.Property).OrderBy(property => property.CanonicalName, StringComparer.OrdinalIgnoreCase).ToArray());
 
     private static T WithCom<T>(Func<T> execute)
     {
@@ -16,7 +31,7 @@ public static partial class WindowsPropertySort
         finally { UninitializeCom(uninitialize); }
     }
 
-    private static List<WindowsFileProperty> ReadCatalog()
+    private static List<CatalogEntry> ReadCatalog()
     {
         const uint all = 0; // PDEF_ALL
         var listId = typeof(IPropertyDescriptionList).GUID;
@@ -25,7 +40,7 @@ public static partial class WindowsPropertySort
         try
         {
             Marshal.ThrowExceptionForHR(list.GetCount(out var count));
-            var result = new List<WindowsFileProperty>((int)count);
+            var result = new List<CatalogEntry>((int)count);
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (uint i = 0; i < count; i++)
             {
@@ -38,8 +53,8 @@ public static partial class WindowsPropertySort
                         continue;
                     var displayName = description.GetDisplayName(out var label) >= 0 && !string.IsNullOrWhiteSpace(label)
                         ? label : name[(name.LastIndexOf('.') + 1)..];
-                    var sortType = description.GetPropertyType(out var nativeType) >= 0 ? DescribeType((VarEnum)nativeType) : null;
-                    result.Add(new(name, displayName, sortType));
+                    var nativeType = description.GetPropertyType(out var rawType) >= 0 ? (VarEnum)rawType : VarEnum.VT_EMPTY;
+                    result.Add(new(new(name, displayName, DescribeType(nativeType)), ValuePortType(nativeType)));
                 }
                 finally { Marshal.ReleaseComObject(description); }
             }
@@ -48,10 +63,15 @@ public static partial class WindowsPropertySort
         finally { Marshal.ReleaseComObject(list); }
     }
 
-    private static string? DescribeType(VarEnum type) => type switch
-    {
+    private static bool IsNumeric(VarEnum type) => type is
         VarEnum.VT_I1 or VarEnum.VT_UI1 or VarEnum.VT_I2 or VarEnum.VT_UI2 or VarEnum.VT_I4 or VarEnum.VT_UI4 or
-        VarEnum.VT_INT or VarEnum.VT_UINT or VarEnum.VT_I8 or VarEnum.VT_UI8 or VarEnum.VT_CY or VarEnum.VT_R4 or VarEnum.VT_R8 => "Number",
+        VarEnum.VT_INT or VarEnum.VT_UINT or VarEnum.VT_I8 or VarEnum.VT_UI8 or VarEnum.VT_CY or VarEnum.VT_R4 or VarEnum.VT_R8;
+
+    private static PortType ValuePortType(VarEnum type) => IsNumeric(type) ? PortType.Number
+        : type == VarEnum.VT_BOOL ? PortType.Boolean : PortType.String;
+
+    private static string? DescribeType(VarEnum type) => IsNumeric(type) ? "Number" : type switch
+    {
         VarEnum.VT_FILETIME or VarEnum.VT_DATE => "Date/time",
         VarEnum.VT_BOOL => "Boolean",
         VarEnum.VT_LPWSTR or VarEnum.VT_LPSTR or VarEnum.VT_BSTR => "Text",

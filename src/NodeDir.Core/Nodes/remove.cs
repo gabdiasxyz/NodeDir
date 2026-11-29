@@ -58,6 +58,8 @@ internal static class RemoveNode
         {
             InvalidatedPaths = removed, Effect = new("Remove", "removed", removed.Count, notices),
             PlannedRemovals = context.Preview is not null ? removed : [],
+            PlannedRemovalAttributes = context.Preview is null ? [] : removed
+                .Select(file => (IReadOnlyList<KeyValuePair<string, string>>)input.AttributesFor(file).ToArray()).ToArray(),
             PlannedFiles = input.PlannedRelatedFiles,
             Attributes = FileAttributesMap.Remap(input, removed.Where(file => input.RelatedFiles?.ContainsKey(file) == true)
                 .Select(file => KeyValuePair.Create(file, input.RelatedFiles![file])))

@@ -7,7 +7,7 @@ internal static class RunQueueNode
 
     public static NodeDefinition Definition { get; } = new(Id, "Run Queue",
         "Run this file branch in ascending queue order",
-        PortType.Files, PortType.Files, [new(OrderParameter, "QUEUE ORDER", PortType.Integer, "0", Connectable: false)], Evaluate);
+        PortType.Files, PortType.Files, [new(OrderParameter, "QUEUE ORDER", PortType.Number, "0", Connectable: false)], Evaluate);
 
     private static NodeResult Evaluate(NodeContext context)
     {

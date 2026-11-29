@@ -18,6 +18,7 @@ internal sealed class ProjectPaths
 
     private readonly Paths _root;
     private readonly Queue<Slot> _pending = new();
+    private readonly List<Slot> _computedTexts = [];
 
     public ProjectPaths(GraphData data)
     {
@@ -37,22 +38,28 @@ internal sealed class ProjectPaths
         return (value, false);
     });
 
-    public GraphData Working(string source, string target) => Transform(_root, (node, _, use, value) =>
+    public GraphData Working(string source, string target)
     {
-        if (!use.HasFlag(Use.Folder) && !node.EncodedFolderPath)
-            return (value, false);
-        var resolved = Path.GetFullPath(FileEntryKeys.TrimFolderOperand(value), source);
-        if (use.HasFlag(Use.Text))
+        // Computed strings are not path literals. Never evaluate a graph just to rebase it.
+        if (!string.Equals(source, target, StringComparison.OrdinalIgnoreCase) && _computedTexts.Any(slot => slot.Use.HasFlag(Use.Folder)))
+            throw new InvalidDataException("Replace computed folder paths with folder fields or dedicated Variables before moving the graph to a different folder.");
+        return Transform(_root, (node, _, use, value) =>
         {
-            var literal = FileEntryKeys.TrimFolderOperand(value);
-            if (!Path.IsPathFullyQualified(literal) &&
-                !string.Equals(resolved, Path.GetFullPath(literal, target), StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("Use separate variables for folder paths and text before moving the graph to a different folder.");
-            // Preserve the verbatim string, including separators and whitespace.
-            return (value, node.Kind == "variable" && string.Equals(value, resolved, StringComparison.Ordinal));
-        }
-        return (resolved, node.Kind == "variable");
-    });
+            if (!use.HasFlag(Use.Folder) && !node.EncodedFolderPath)
+                return (value, false);
+            var resolved = Path.GetFullPath(FileEntryKeys.TrimFolderOperand(value), source);
+            if (use.HasFlag(Use.Text))
+            {
+                var literal = FileEntryKeys.TrimFolderOperand(value);
+                if (!Path.IsPathFullyQualified(literal) &&
+                    !string.Equals(resolved, Path.GetFullPath(literal, target), StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Use separate variables for folder paths and text before moving the graph to a different folder.");
+                // Preserve the verbatim string, including separators and whitespace.
+                return (value, node.Kind == "variable" && string.Equals(value, resolved, StringComparison.Ordinal));
+            }
+            return (resolved, node.Kind == "variable");
+        });
+    }
 
     public GraphData Store(GraphData working, string folder) => Transform(_root, (node, _, use, value) =>
     {
@@ -73,9 +80,11 @@ internal sealed class ProjectPaths
     {
         var inputs = GraphPorts.Inputs(node).Where(p => p.Type == PortType.String).ToDictionary(p => p.Id, _ => new Slot());
         var outputs = GraphPorts.Outputs(node).Where(p => p.Type == PortType.String).ToDictionary(p => p.Id, _ => new Slot());
+        if (node.Kind is not ("variable" or GraphPorts.Subnet or GraphPorts.Input or GraphPorts.Output))
+            _computedTexts.AddRange(outputs.Values);
         var literals = new Dictionary<string, Slot>();
         var definition = GraphPorts.Describe(node);
-        foreach (var parameter in definition.Parameters.Where(p => p.Type == PortType.String))
+        foreach (var parameter in definition.Parameters.Where(p => p.Type == PortType.String && p.Choices is null))
         {
             var slot = definition.HasVariableOutput && parameter.Id == "value" ? outputs.GetValueOrDefault("value") ?? new()
                 : inputs.GetValueOrDefault(parameter.Id) ?? new();

@@ -8,6 +8,14 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
     public string DefaultFolder { get; } = defaultFolder;
     public string PathBase { get; } = pathBase;
     public NodeResult? Input { get; } = input;
+    internal IReadOnlyDictionary<string, PortType> ValueTypes { get; init; } = new Dictionary<string, PortType>();
+    internal IReadOnlyDictionary<string, ValueSeries> SeriesInputs { get; init; } = new Dictionary<string, ValueSeries>();
+    internal int FileSelectionEpoch { get; init; }
+    internal Func<string, int, bool>? IsCurrentAtEpoch { get; init; }
+    internal IReadOnlyDictionary<string, PortType> OutputTypes { get; init; } = new Dictionary<string, PortType>();
+    internal IComparable ReadValue(string id) => TypedValue.Parse(Value(id), ValueTypes[id]);
+    internal ValueSeries? ReadSeries(string id) => SeriesInputs.GetValueOrDefault(id);
+    internal PortType SelectedType(string id) => NodeTypes.Selected(parameters, id);
     internal IReadOnlyDictionary<string, NodeResult>? ExtraInputs { get; init; }
     // A preview has a planning state. Only an explicit Run supplies no planning state.
     public PathReservations? Preview { get; } = preview;

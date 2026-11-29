@@ -19,7 +19,7 @@ public partial class MainWindow
     private readonly DispatcherTimer _autosave = new() { Interval = TimeSpan.FromSeconds(2) };
     private ProjectTab? _active;
     private int _nextUntitled = 2;
-    private GraphData? _clipboard;
+    private (GraphData Data, string SourceFolder)? _clipboard;
 
     private void ConfigureWorkspace()
     {
@@ -222,16 +222,18 @@ public partial class MainWindow
         var nodes = SelectedNodes();
         if (nodes.Length == 0)
             return;
-        try { _clipboard = Core.ProjectFile.ResolveWorkingPaths(_graph.CaptureData(nodes), ProjectFolder(_active), _graph.Depth); }
+        var sourceFolder = ProjectFolder(_active);
+        try { _clipboard = (Core.ProjectFile.ResolveWorkingPaths(_graph.CaptureData(nodes), sourceFolder, _graph.Depth), sourceFolder); }
         catch (Exception error) when (IsDocumentError(error)) { ReportError("Copy Nodes", error); return; }
         if (cut)
             DeleteNodes(nodes);
     }
 
-    private void PasteNodes()
+    internal void PasteNodes(Action<Exception>? reportError = null)
     {
-        if (_active is null || _clipboard is not { Nodes.Length: > 0 } data)
+        if (_active is null || _clipboard is not { Data.Nodes.Length: > 0 } clipboard)
             return;
+        var (data, sourceFolder) = clipboard;
         var anchor = Editor.ViewportLocation + new Vector(48, 80);
         var origin = new Point(data.Nodes.Min(n => n.X), data.Nodes.Min(n => n.Y));
         NodeCard[] inserted;
@@ -239,10 +241,17 @@ public partial class MainWindow
         {
             // Boundary IDs are interface identities, not transferable links to the original parent.
             data = data with { Nodes = data.Nodes.Select(n => n.Port is { } p ? NewBoundaryIdentity(n, p) : n).ToArray() };
-            data.ValidateAtDepth(_graph.Depth);
+            data = Core.ProjectFile.ResolveWorkingPaths(data, sourceFolder, _graph.Depth, ProjectFolder(_active));
             inserted = data.Insert(_graph, anchor - origin);
         }
-        catch (InvalidDataException error) { ReportError("Paste Nodes", error); return; }
+        catch (Exception error) when (IsDocumentError(error))
+        {
+            if (reportError is null)
+                ReportError("Paste Nodes", error);
+            else
+                reportError(error);
+            return;
+        }
         Editor.SelectedItem = null;
         foreach (var node in inserted)
             _selectedNodes.Add(node);

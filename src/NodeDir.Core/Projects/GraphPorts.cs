@@ -1,7 +1,8 @@
 namespace NodeDir.Core;
 
 public sealed record BoundaryPort(string Id, string Label, PortType Type, NodeParameter? Parameter = null);
-public sealed record GraphPort(string Id, string Label, PortType Type, NodeParameter? Parameter = null);
+public sealed record GraphPort(string Id, string Label, PortType Type, NodeParameter? Parameter = null,
+    Func<IReadOnlyDictionary<string, string>, PortType>? ResolveType = null);
 
 public static class GraphPorts
 {
@@ -14,7 +15,20 @@ public static class GraphPorts
                 Inputs(node).Select(port => port.Parameter).OfType<NodeParameter>().ToArray(),
                 _ => throw new InvalidOperationException("Subnets require a workflow context."), HasEffects: true);
         var definition = NodeRegistry.Get(node.Kind);
-        return node.Port is not { } port ? definition : definition with { Name = $"{definition.Name}: {port.Label}" };
+        if (node.Port is { } port)
+            return definition with { Name = $"{definition.Name}: {port.Label}" };
+        if (!definition.Parameters.Any(p => p.TypeSelector is not null) && definition.PrimaryOutput?.ResolveType is null &&
+            definition.ExtraOutputs?.Any(p => p.ResolveType is not null) != true)
+            return definition;
+        return definition with
+        {
+            Parameters = definition.Parameters.Select(p => p.TypeSelector is { } selector
+                ? p with { Type = NodeTypes.Selected(node.Parameters, selector) } : p).ToArray(),
+            PrimaryOutput = definition.PrimaryOutput is { } primary ? Resolve(primary) : null,
+            ExtraOutputs = definition.ExtraOutputs?.Select(Resolve).ToArray()
+        };
+
+        GraphPort Resolve(GraphPort p) => p.ResolveType is { } resolve ? p with { Type = resolve(node.Parameters) } : p;
     }
 
     public static GraphPort[] Inputs(SavedNode node)
@@ -25,7 +39,7 @@ public static class GraphPorts
             return [];
         if (node.Kind == Output)
             return [InternalPort(node)];
-        var definition = NodeRegistry.Get(node.Kind);
+        var definition = Describe(node);
         return (definition.HasFileInput ? new GraphPort[] { new(NodeDefinition.FilesPort, definition.FileInputLabel, PortType.Files) } : [])
             .Concat(definition.ExtraInputs ?? [])
             .Concat(definition.Parameters.Where(p => p.Connectable).Select(p => new GraphPort(p.Id, p.Label, p.Type, p))).ToArray();
@@ -39,7 +53,7 @@ public static class GraphPorts
             return [InternalPort(node)];
         if (node.Kind == Output)
             return [];
-        var definition = NodeRegistry.Get(node.Kind);
+        var definition = Describe(node);
         var primary = definition.PrimaryOutput ?? new GraphPort(definition.OutputId,
             definition.OutputType?.ToString() ?? "Value", definition.OutputType ?? node.VariableType);
         return definition.ExtraOutputs is { } extra ? [primary, .. extra] : [primary];

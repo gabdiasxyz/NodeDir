@@ -1,9 +1,10 @@
 namespace NodeDir.Core;
 
-public enum PortType { Files, String, Integer, Boolean }
+public enum PortType { Files, String, Number, Boolean }
 
 public sealed record NodeParameter(string Id, string Label, PortType Type, string DefaultValue,
-    bool IsFolder = false, bool Connectable = true, string? SuggestionSourceId = null);
+    bool IsFolder = false, bool Connectable = true, string? SuggestionSourceId = null,
+    bool AcceptsSeries = false, IReadOnlyList<string>? Choices = null, string? TypeSelector = null, bool Optional = false);
 
 public sealed record NodeDefinition(string Id, string Name, string Description,
     PortType? FileInputType, PortType? OutputType, IReadOnlyList<NodeParameter> Parameters,

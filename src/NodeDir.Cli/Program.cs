@@ -67,6 +67,15 @@ void Report(GraphData network, IReadOnlyDictionary<int, NodeResult> outputs, str
             Console.Error.WriteLine($"{name}: {error}");
             failed = true;
         }
+        else
+        {
+            foreach (var port in GraphPorts.Outputs(node))
+                if (result.Ports.GetValueOrDefault(port.Id)?.Error is { } portError)
+                {
+                    Console.Error.WriteLine($"{name} / {port.Label}: {portError}");
+                    failed = true;
+                }
+        }
         if (result.Warning is { } warning && result.Children is null)
             Console.Error.WriteLine($"{name}: {warning}");
         if (result.Effect is not { } effect)

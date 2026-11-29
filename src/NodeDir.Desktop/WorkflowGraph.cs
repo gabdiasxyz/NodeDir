@@ -1,5 +1,4 @@
 using System.Collections.ObjectModel;
-using System.ComponentModel;
 using System.Windows;
 
 namespace NodeDir.Desktop;
@@ -79,7 +78,7 @@ public sealed partial class WorkflowGraph
         var nodes = staged.Nodes.ToArray();
         foreach (var node in nodes)
         {
-            node.PropertyChanged -= staged.NodeChanged;
+            node.PortTypesChanged -= staged.NodeTypesChanged;
             Attach(node);
         }
         foreach (var link in staged.Links)
@@ -89,20 +88,20 @@ public sealed partial class WorkflowGraph
 
     private void Attach(NodeCard node, int? index = null)
     {
-        node.PropertyChanged += NodeChanged;
+        node.PortTypesChanged += NodeTypesChanged;
         _nodes.Insert(index ?? _nodes.Count, node);
     }
 
-    private void NodeChanged(object? sender, PropertyChangedEventArgs e)
+    private void NodeTypesChanged(object? sender, EventArgs e)
     {
-        if (sender is NodeCard node && e.PropertyName == nameof(NodeCard.VariableType))
-            RemoveLinks(link => link.From.Node == node && link.From.Type != link.To.Type);
+        if (sender is NodeCard node)
+            RemoveLinks(link => (link.From.Node == node || link.To.Node == node) && link.From.Type != link.To.Type);
     }
 
     public void Remove(NodeCard node)
     {
         RemoveLinks(link => link.From.Node == node || link.To.Node == node);
-        node.PropertyChanged -= NodeChanged;
+        node.PortTypesChanged -= NodeTypesChanged;
         _nodes.Remove(node);
     }
 

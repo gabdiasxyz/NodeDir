@@ -2,16 +2,40 @@ using System.IO;
 
 namespace NodeDir.Desktop;
 
-internal sealed record PreviewRow(string Prefix, string Name, bool IsPlanned = false, bool IsRemoved = false)
+internal sealed record PreviewRow(string Prefix, string Name, bool IsPlanned = false, bool IsRemoved = false, string Suffix = "")
 {
     public string Text => Prefix + Name;
 }
 
 internal static class PreviewTree
 {
+    public static IReadOnlyList<PreviewRow> Format(NodeResult result) => Format(result.Files, result.PlannedFiles,
+        result.PlannedRemovals, (path, removal) =>
+        {
+            var attributes = string.Join(" ; ", result.AttributesFor(path, removal).Select(a => $"{a.Key} = {Display(a.Value)}"));
+            return attributes.Length == 0 ? "" : $" ( {attributes} )";
+        });
+
+    public static string Display(string value) => value.Length == 0 ? "\"\"" : value;
+
+    public static IEnumerable<PreviewRow> Values(NodeResult result)
+    {
+        if (result.Error is { } error)
+            yield return new("", error);
+        else if (result.Scalar is { } scalar)
+            yield return new("", Display(scalar));
+        else if (result.Series is { } series)
+        {
+            if (series.Rows.Count == 0)
+                yield return new("", "No per-file values");
+            foreach (var row in series.Rows)
+                yield return new("", $"{series.Name} = {Display(row.DisplayValue)} (From: {Path.GetFileName(row.SourcePath)})");
+        }
+    }
+
     // Paths may include planned outputs that do not exist yet.
     public static IReadOnlyList<PreviewRow> Format(IReadOnlyList<string> paths, IReadOnlySet<string>? planned = null,
-        IReadOnlyList<string>? removals = null)
+        IReadOnlyList<string>? removals = null, Func<string, int?, string>? suffix = null)
     {
         var outputCount = paths.Count;
         if (removals is { Count: > 0 })
@@ -47,8 +71,10 @@ internal static class PreviewTree
         foreach (var row in rows)
         {
             var isOutput = row.Position > 0 && row.Position <= outputCount;
+            var isRemoval = row.Position > outputCount;
             lines.Add(new(reordered && isOutput ? $"{row.Prefix}[{row.Position}] " : row.Prefix, row.Name,
-                isOutput && planned?.Contains(paths[row.Position - 1]) == true, IsRemoved: row.Position > outputCount));
+                isOutput && planned?.Contains(paths[row.Position - 1]) == true, IsRemoved: isRemoval,
+                Suffix: row.Position == 0 ? "" : suffix?.Invoke(paths[row.Position - 1], isRemoval ? row.Position - outputCount - 1 : null) ?? ""));
         }
         return lines;
     }

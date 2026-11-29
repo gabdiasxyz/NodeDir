@@ -89,6 +89,77 @@
         </DrawingImage.Drawing>
     </DrawingImage>
 
+    <DrawingImage x:Key="NodeIcon.add">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,8 H14 M8,2 V14" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.subtract">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,8 H14" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.multiply">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M3,3 L13,13 M13,3 L3,13" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.divide">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,8 H14 M7.5,3 H8.5 M7.5,13 H8.5" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.floor">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M3,2 V14 H13 M6,8 L10,12 L14,8 M10,3 V12" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.concat">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M6,4 H5 A4,4 0 0 0 5,12 H6 M10,4 H11 A4,4 0 0 1 11,12 H10 M5,8 H11" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.regex">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,12 H3 M9,2 V11 M5,4 L13,9 M13,4 L5,9" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.and">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,5 H5 M1,11 H5 M5,2 H8 A6,6 0 0 1 8,14 H5 Z M14,8 H16" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.or">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,5 H4 M1,11 H4 M4,2 Q11,2 14,8 Q11,14 4,14 Q8,8 4,2 Z M14,8 H16" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.not">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,8 H4 M4,3 L11,8 L4,13 Z M11,8 A1.5,1.5 0 1 1 14,8 A1.5,1.5 0 1 1 11,8 M14,8 H16" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.convert">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,5 H14 L11,2 M14,5 L11,8 M14,11 H2 L5,8 M2,11 L5,14" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.set-attribute">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,3 H12 V7 M2,3 V14 H8 M4,6 H9 M4,9 H7 M9,11 H15 M12,8 V14" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.read-attribute">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,3 H12 V6 M2,3 V14 H7 M4,6 H8 M8,10 Q11.5,6 15,10 Q11.5,14 8,10 Z M11,10 H12" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.remove-attribute">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,3 H12 V7 M2,3 V14 H8 M4,6 H9 M4,9 H7 M9,11 H15" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+
     <Style x:Key="CenteredNodeIcon" TargetType="Image">
         <Setter Property="Width" Value="14" />
         <Setter Property="Height" Value="14" />
@@ -112,6 +183,20 @@
             <Trigger Property="Tag" Value="merge"><Setter Property="Source" Value="{StaticResource NodeIcon.merge}" /></Trigger>
             <Trigger Property="Tag" Value="read-property"><Setter Property="Source" Value="{StaticResource NodeIcon.read-property}" /></Trigger>
             <Trigger Property="Tag" Value="{x:Static core:SubnetTemplate.MovePaletteId}"><Setter Property="Source" Value="{StaticResource NodeIcon.move}" /></Trigger>
+            <Trigger Property="Tag" Value="add"><Setter Property="Source" Value="{StaticResource NodeIcon.add}" /></Trigger>
+            <Trigger Property="Tag" Value="subtract"><Setter Property="Source" Value="{StaticResource NodeIcon.subtract}" /></Trigger>
+            <Trigger Property="Tag" Value="multiply"><Setter Property="Source" Value="{StaticResource NodeIcon.multiply}" /></Trigger>
+            <Trigger Property="Tag" Value="divide"><Setter Property="Source" Value="{StaticResource NodeIcon.divide}" /></Trigger>
+            <Trigger Property="Tag" Value="floor"><Setter Property="Source" Value="{StaticResource NodeIcon.floor}" /></Trigger>
+            <Trigger Property="Tag" Value="concat"><Setter Property="Source" Value="{StaticResource NodeIcon.concat}" /></Trigger>
+            <Trigger Property="Tag" Value="regex"><Setter Property="Source" Value="{StaticResource NodeIcon.regex}" /></Trigger>
+            <Trigger Property="Tag" Value="and"><Setter Property="Source" Value="{StaticResource NodeIcon.and}" /></Trigger>
+            <Trigger Property="Tag" Value="or"><Setter Property="Source" Value="{StaticResource NodeIcon.or}" /></Trigger>
+            <Trigger Property="Tag" Value="not"><Setter Property="Source" Value="{StaticResource NodeIcon.not}" /></Trigger>
+            <Trigger Property="Tag" Value="convert"><Setter Property="Source" Value="{StaticResource NodeIcon.convert}" /></Trigger>
+            <Trigger Property="Tag" Value="set-attribute"><Setter Property="Source" Value="{StaticResource NodeIcon.set-attribute}" /></Trigger>
+            <Trigger Property="Tag" Value="read-attribute"><Setter Property="Source" Value="{StaticResource NodeIcon.read-attribute}" /></Trigger>
+            <Trigger Property="Tag" Value="remove-attribute"><Setter Property="Source" Value="{StaticResource NodeIcon.remove-attribute}" /></Trigger>
         </Style.Triggers>
     </Style>
 </ResourceDictionary>

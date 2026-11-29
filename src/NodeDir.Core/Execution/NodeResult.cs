@@ -4,12 +4,23 @@ public sealed class PreviewDeferredException(string message, Exception? cause = 
 
 public sealed record NodeDiagnostic(string Path, string Reason, bool Skipped);
 public sealed record NodeEffect(string Action, string Verb, int Succeeded, IReadOnlyList<NodeDiagnostic> Diagnostics);
+public sealed record ValueRow(string SourcePath, IComparable? Value)
+{
+    public string DisplayValue => Value is null ? "Missing" : TypedValue.Format(Value);
+}
+public sealed record ValueSeries(string Name, IReadOnlyList<ValueRow> Rows)
+{
+    // Every row comes from the same file selection, including after a positional zip.
+    internal int SourceEpoch { get; init; }
+}
 
 public sealed record NodeResult(IReadOnlyList<string> Files, string? Error = null, string? Warning = null, string? Scalar = null)
 {
+    public ValueSeries? Series { get; init; }
     public bool PreviewDeferred { get; init; }
     public IReadOnlySet<string>? PlannedFiles { get; init; }
     public IReadOnlyList<string> PlannedRemovals { get; init; } = [];
+    internal IReadOnlyList<IReadOnlyList<KeyValuePair<string, string>>> PlannedRemovalAttributes { get; init; } = [];
     public NodeEffect? Effect { get; init; }
     public IReadOnlyList<string> InvalidatedPaths { get; init; } = [];
     public IReadOnlyDictionary<string, NodeResult> Ports { get; init; } = new Dictionary<string, NodeResult>();
@@ -20,6 +31,20 @@ public sealed record NodeResult(IReadOnlyList<string> Files, string? Error = nul
     internal int? RelatedEpoch { get; init; }
     internal IReadOnlyDictionary<string, int>? RelatedEpochs { get; init; }
     internal IReadOnlyDictionary<string, IReadOnlyDictionary<string, IComparable>>? Attributes { get; init; }
+
+    public IEnumerable<KeyValuePair<string, string>> AttributesFor(string path, int? plannedRemovalIndex = null)
+    {
+        if (plannedRemovalIndex is { } index && index >= 0 && index < PlannedRemovalAttributes.Count)
+        {
+            foreach (var attribute in PlannedRemovalAttributes[index])
+                yield return attribute;
+            yield break;
+        }
+        if (Attributes is not null)
+            foreach (var (name, values) in Attributes)
+                if (values.TryGetValue(path, out var value))
+                    yield return new(name, TypedValue.Format(value));
+    }
 
     public IEnumerable<NodeResult> DescendantsAndSelf()
     {

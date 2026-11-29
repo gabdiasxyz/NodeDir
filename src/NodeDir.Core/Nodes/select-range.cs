@@ -3,11 +3,11 @@ namespace NodeDir.Core;
 internal static class SelectRangeNode
 {
     public static NodeDefinition Definition { get; } = new("select-range", "Select Range", "Select by position",
-        PortType.Files, PortType.Files, [new("value", "START INDEX", PortType.Integer, "0"), new("end", "END INDEX", PortType.Integer, "2")], Evaluate);
+        PortType.Files, PortType.Files, [new("value", "START INDEX", PortType.Number, "0"), new("end", "END INDEX", PortType.Number, "2")], Evaluate);
 
     private static NodeResult Evaluate(NodeContext context)
     {
-        if (!int.TryParse(context.Value("value"), out var start) || !int.TryParse(context.Value("end"), out var end) || start < 0 || end < start)
+        if (!TypedValue.TryIndex(context.Value("value"), out var start) || !TypedValue.TryIndex(context.Value("end"), out var end) || end < start)
             return new([], "Use zero-based indices with end greater than or equal to start.");
         var files = context.ReadFiles();
         return context.Selection(files, SelectRange(files, start, end));

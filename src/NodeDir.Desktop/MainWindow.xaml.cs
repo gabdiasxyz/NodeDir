@@ -241,17 +241,13 @@ public partial class MainWindow : Window
         PreviewMessage.Text = _active?.SaveError ?? "";
         AppendMessage(_runSummary);
         var result = node is null ? null : _results.GetValueOrDefault(node);
+        var multipleExports = node is { Network: not null, Outputs.Count: > 1 } && result?.Children is not null;
         if (!ReferenceEquals(_displayedResult, result))
         {
             _displayedResult = result;
-            PreviewFiles.ItemsSource = result is { Error: null } && node?.Definition.Id == "split" &&
-                result.Ports.GetValueOrDefault("unmatched") is { } other
-                ? new PreviewRow[] { new("", $"Matched ({result.Files.Count:N0})") }
-                    .Concat(PreviewTree.Format(result.Files, result.PlannedFiles))
-                    .Append(new("", $"Unmatched ({other.Files.Count:N0})"))
-                    .Concat(PreviewTree.Format(other.Files, other.PlannedFiles)).ToArray()
-                : result is not null && (result.Files.Count > 0 || result.PlannedRemovals.Count > 0)
-                    ? PreviewTree.Format(result.Files, result.PlannedFiles, result.PlannedRemovals) : null;
+            PreviewFiles.ItemsSource = node is null || result is null ? null
+                : multipleExports ? SubnetPreviewRows(node, result).ToArray()
+                : result.Error is null ? PreviewRows(node, result).ToArray() : null;
         }
         if (_previewError is not null)
         {
@@ -275,17 +271,19 @@ public partial class MainWindow : Window
             return;
         }
         var plannedCount = result.PlannedFiles is { } planned ? result.Files.Count(planned.Contains) : 0;
-        PreviewStatus.Text = result.Error is not null ? "Output unavailable" : node.Definition.Id == "split" &&
+        PreviewStatus.Text = multipleExports ? SubnetPreviewStatus(result)
+            : result.Error is not null ? "Output unavailable" : node.Definition.Id == "split" &&
             result.Ports.GetValueOrDefault("unmatched") is { } unmatched
-            ? $"{result.Files.Count:N0} matched · {unmatched.Files.Count:N0} unmatched" : result.Scalar is not null
-            ? $"{(node.Output?.Type ?? node.Input?.Type ?? node.VariableType)}: {(result.Scalar.Length == 0 ? "\"\"" : result.Scalar)}" : result.Files.Count == 0
+            ? $"{result.Files.Count:N0} matched · {unmatched.Files.Count:N0} unmatched" : result.Scalar is not null ? ""
+            : result.Series is { } series ? $"{series.Rows.Count:N0} per-file values" : result.Files.Count == 0
             ? "No matching files" : plannedCount > 0 ? $"{result.Files.Count:N0} {(result.Files.Count == 1 ? "file" : "files")} ({plannedCount:N0} planned)"
             : $"{result.Files.Count:N0} {(result.Files.Count == 1 ? "file" : "files")}";
-        if (result is { Error: null, PlannedRemovals.Count: > 0 })
+        if (result.PlannedRemovals.Count > 0 && (multipleExports || result.Error is null))
         {
             var count = result.PlannedRemovals.Count;
             var removal = $"{count:N0} {(count == 1 ? "file" : "files")} to remove";
-            PreviewStatus.Text = result.Files.Count == 0 ? removal : $"{PreviewStatus.Text} · {removal}";
+            PreviewStatus.Text = string.IsNullOrEmpty(PreviewStatus.Text) || (!multipleExports && result.Files.Count == 0)
+                ? removal : $"{PreviewStatus.Text} · {removal}";
         }
         AppendMessage(result.Error ?? result.Warning);
         if (result.Effect is { Diagnostics.Count: > 0 } effect)
@@ -293,6 +291,46 @@ public partial class MainWindow : Window
         if (result.Children is not null)
             foreach (var child in result.DescendantsAndSelf().Skip(1).Where(item => item.Error is not null || item.Effect?.Diagnostics.Count > 0).Take(8))
                 AppendMessage(child.Error ?? FormatDiagnostics(child.Effect!));
+    }
+
+    private static string SubnetPreviewStatus(NodeResult result) => !result.Ports.Values.Any(output => output.Error is null)
+        ? "Output unavailable" : result.Ports.Values.Any(output => output.Error is not null) ? "Some outputs unavailable" : "";
+
+    private static IEnumerable<PreviewRow> SubnetPreviewRows(NodeCard node, NodeResult result)
+    {
+        foreach (var port in node.Outputs)
+        {
+            if (!result.Ports.TryGetValue(port.Id, out var output))
+                continue;
+            var filesAvailable = port.Type == PortType.Files && output.Error is null;
+            yield return new("", filesAvailable ? $"{port.Label} ({output.Files.Count:N0})" : port.Label);
+            foreach (var row in filesAvailable ? PreviewTree.Format(output with { PlannedRemovals = [] }) : PreviewTree.Values(output))
+                yield return row;
+        }
+        if (result.PlannedRemovals.Count > 0)
+        {
+            yield return new("", "Planned removals");
+            foreach (var row in PreviewTree.Format(result with { Files = [], PlannedFiles = null }))
+                yield return row;
+        }
+    }
+
+    private static IEnumerable<PreviewRow> PreviewRows(NodeCard node, NodeResult result)
+    {
+        if (node.Definition.Id == "split" && result.Ports.GetValueOrDefault("unmatched") is { } unmatched)
+            return new PreviewRow[] { new("", $"Matched ({result.Files.Count:N0})") }
+                .Concat(PreviewTree.Format(result)).Append(new("", $"Unmatched ({unmatched.Files.Count:N0})"))
+                .Concat(PreviewTree.Format(unmatched));
+
+        var extraValues = node.Outputs.Skip(1).Where(port => port.Type != PortType.Files && result.Ports.ContainsKey(port.Id)).ToArray();
+        IEnumerable<PreviewRow> rows = result.Scalar is not null || result.Series is not null ? PreviewTree.Values(result) : PreviewTree.Format(result);
+        if (extraValues.Length == 0)
+            return rows;
+        if (node.Output.Type == PortType.Files)
+            rows = rows.Prepend(new("", $"{node.Output.Label} ({result.Files.Count:N0})"));
+        foreach (var port in extraValues)
+            rows = rows.Append(new("", port.Label)).Concat(PreviewTree.Values(result.Ports[port.Id]));
+        return rows;
     }
 
     private void AppendMessage(string? message)
@@ -320,7 +358,8 @@ public partial class MainWindow : Window
             summary += $" {operation.Key.Action}: {operation.Sum(effect => effect.Succeeded):N0} {operation.Key.Verb}, " +
                 $"{diagnostics.Count(item => item.Skipped):N0} skipped, {diagnostics.Count(item => !item.Skipped):N0} failed.";
         }
-        var errors = allResults.Count(result => result.Error is not null);
+        var errors = allResults.Count(result => result.Error is not null ||
+            (result.Children is null && result.Ports.Values.Any(port => port.Error is not null)));
         return errors == 0 ? summary : $"{summary} Node errors: {errors:N0}.";
     }
 

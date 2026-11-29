@@ -143,12 +143,27 @@
                                                 </Grid>
                                             </Grid>
                                             <StackPanel x:Name="TextParameter">
-                                                <local:NodeParameterTextBox Style="{StaticResource NodeField}" Text="{Binding Value, UpdateSourceTrigger=PropertyChanged, NotifyOnSourceUpdated=True}"
-                                                         SuggestionSource="{Binding SuggestionSource}"
-                                                         IsEnabled="{Binding Port.IsEditable}" ToolTip="{Binding Value}" AutomationProperties.Name="{Binding DisplayLabel}" />
+                                                <local:NodeParameterTextBox SuggestionSource="{Binding SuggestionSource}"
+                                                         IsEnabled="{Binding Port.IsEditable}" AutomationProperties.Name="{Binding DisplayLabel}">
+                                                    <local:NodeParameterTextBox.Style>
+                                                        <Style TargetType="local:NodeParameterTextBox" BasedOn="{StaticResource NodeField}">
+                                                            <Setter Property="Text" Value="{Binding Value, UpdateSourceTrigger=PropertyChanged, NotifyOnSourceUpdated=True}" />
+                                                            <Setter Property="ToolTip" Value="{Binding Value}" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding CommitOnLostFocus}" Value="True">
+                                                                    <Setter Property="Text" Value="{Binding Value, UpdateSourceTrigger=LostFocus, NotifyOnSourceUpdated=True}" />
+                                                                    <Setter Property="ToolTip" Value="The property changes when you leave this field." />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </local:NodeParameterTextBox.Style>
+                                                </local:NodeParameterTextBox>
                                                 <Button Content="Browse…" Margin="0,6,0,0" Padding="8,4" Click="BrowseFolder" IsEnabled="{Binding Port.IsEditable}"
                                                         Visibility="{Binding Definition.IsFolder, Converter={StaticResource ShowWhenTrue}}" ToolTip="Choose a folder." />
                                             </StackPanel>
+                                            <ComboBox x:Name="ChoiceParameter" Visibility="Collapsed" ItemsSource="{Binding Definition.Choices}"
+                                                      SelectedItem="{Binding Value, Mode=TwoWay, NotifyOnSourceUpdated=True}"
+                                                      AutomationProperties.Name="{Binding DisplayLabel}" />
                                         </StackPanel>
                                         <DataTemplate.Triggers>
                                             <DataTrigger Binding="{Binding Definition.Connectable}" Value="False">
@@ -159,6 +174,10 @@
                                                 <Setter TargetName="ParameterLabel" Property="Visibility" Value="Collapsed" />
                                                 <Setter TargetName="ParameterRow" Property="Margin" Value="0,7,0,0" />
                                                 <Setter TargetName="BooleanParameter" Property="Visibility" Value="Visible" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding HasChoices}" Value="True">
+                                                <Setter TargetName="TextParameter" Property="Visibility" Value="Collapsed" />
+                                                <Setter TargetName="ChoiceParameter" Property="Visibility" Value="Visible" />
                                             </DataTrigger>
                                         </DataTemplate.Triggers>
                                     </DataTemplate>
@@ -426,6 +445,7 @@
                                             </Style>
                                         </TextBlock.Style>
                                     </TextBlock>
+                                    <TextBlock Text="{Binding Suffix}" Foreground="#72AFF5" />
                                 </StackPanel>
                             </DataTemplate>
                         </ListBox.ItemTemplate>

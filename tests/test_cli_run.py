@@ -42,14 +42,44 @@ class ProjectRunTests(unittest.TestCase):
     def copy_graph(self):
         return [node('goto', './input'), node('copy', './output')], [link(0, 1)]
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows properties require Windows.')
+    def test_number_and_regex_series_drive_a_file_workflow(self):
+        (self.source / 'date-2026-12-24.png').write_bytes(b'match')
+        (self.source / 'date-2026-01-01.png').write_bytes(b'other')
+        nodes = [node('goto', './input'),
+                 node('read-property', 'System.FileName', attribute='Name'),
+                 node('regex', '', pattern=r'^date-[0-9]{4}-([0-9]{2})-', group='1'),
+                 node('convert', '', **{'input-type': 'String', 'output-type': 'Number'}),
+                 node('add', '0', right='0.5'), node('set-attribute', '0', attribute='Month', type='Number'),
+                 node('split', 'Month == 12.5'), node('copy', './output')]
+        before = self.save(nodes, [link(0, 1), link(1, 2, 'attribute', 'value'), link(2, 3, 'value', 'value'),
+                                   link(3, 4, 'value', 'value'), link(1, 5), link(4, 5, 'value', 'value'),
+                                   link(5, 6), link(6, 7, 'matched')])
+        result = self.run_cli('run', self.project)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual({path.name: path.read_bytes() for path in self.output.iterdir()}, {'date-2026-12-24.png': b'match'})
+        self.assertEqual(self.project.read_bytes(), before)
+
+    def test_legacy_integer_type_is_rejected_before_effects(self):
+        variable = node('variable', '0')
+        variable['variableType'] = 'Integer'
+        nodes, links = self.copy_graph()
+        before = self.save([*nodes, variable], links)
+        result = self.run_cli('run', self.project)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Could not load project', result.stderr)
+        self.assert_no_effects(before)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows properties require Windows.')
     def test_split_routes_both_lists_and_merge_uses_port_order(self):
         (self.source / 'b.PNG').write_bytes(b'png b')
         (self.source / 'a.png').write_bytes(b'png a')
         (self.source / 'c.pdf').write_bytes(b'pdf c')
         self.save([node('goto', './input'), node('sort', 'System.FileName', descending='false'),
                    node('split', 'Name matches "^a[.]png$"'), {'kind': 'merge', 'parameters': {}},
-                   node('copy', './output'), node('rename', '^.+$', replacement='item_{#}')],
-                  [link(0, 1), link(1, 2), link(2, 3, 'matched', 'files-b'),
+                   node('copy', './output'), node('rename', '^.+$', replacement='item_{#}'),
+                   node('read-property', 'System.FileName', attribute='Name')],
+                  [link(0, 1), link(1, 6), link(6, 2), link(2, 3, 'matched', 'files-b'),
                    link(2, 3, 'unmatched'), link(3, 4), link(4, 5)])
         result = self.run_cli('run', self.project)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -59,8 +89,9 @@ class ProjectRunTests(unittest.TestCase):
 
     def test_invalid_split_pattern_blocks_effects_on_both_outputs(self):
         before = self.save([node('goto', './input'), node('split', 'Name matches ['),
-                            node('copy', './output'), node('copy', './other')],
-                           [link(0, 1), link(1, 2, 'matched'), link(1, 3, 'unmatched')])
+                            node('copy', './output'), node('copy', './other'),
+                            node('set-attribute', 'original.txt', attribute='Name', type='String')],
+                           [link(0, 4), link(4, 1), link(1, 2, 'matched'), link(1, 3, 'unmatched')])
         result = self.run_cli('run', self.project)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Invalid regular expression', result.stderr)
@@ -202,9 +233,9 @@ class ProjectRunTests(unittest.TestCase):
                 self.assertIn(error, result.stderr)
                 self.assert_no_effects(before)
 
-    def test_queue_order_rejects_integer_variable_links(self):
+    def test_queue_order_rejects_number_variable_links(self):
         variable = node('variable', '1')
-        variable['variableType'] = 'Integer'
+        variable['variableType'] = 'Number'
         before = self.save([node('goto', 'input'), node('copy', 'output'), node('run-queue', '0'), variable],
                            [link(0, 1), link(0, 2), link(3, 2, 'value', 'value')])
         result = self.run_cli('run', self.project)
@@ -276,6 +307,15 @@ class ProjectRunTests(unittest.TestCase):
                 self.assertIn('Could not load project:', result.stderr)
                 self.assertEqual(result.stdout, '')
                 self.assert_no_effects(contents.encode('utf-8'))
+
+    def test_unused_attribute_output_error_fails_run_at_its_producer(self):
+        self.save([node('goto', './input'), node('set-attribute', '12', attribute='Size', type='Number'),
+                   {'kind': 'read-attribute', 'parameters': {'attribute': 'Size', 'type': 'String'}}],
+                  [link(0, 1), link(1, 2)])
+        result = self.run_cli('run', self.project)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('Read Attribute (node 3) / Attribute:', result.stderr)
+        self.assertIn('Run finished with errors.', result.stdout)
 
     def test_node_errors_prevent_dependent_effects(self):
         before = self.save([node('goto', './missing'), node('copy', 'output')], [link(0, 1)])
