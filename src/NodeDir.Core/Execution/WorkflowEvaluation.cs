@@ -92,7 +92,7 @@ internal sealed class WorkflowEvaluation(string defaultFolder, string pathBase, 
         // Caching a read on the other side of an intervening write can change later effects.
         bool IsOrderSensitive(Settings data) => data.Child is { } child
             ? child.Nodes.Any(IsOrderSensitive)
-            : data.Definition.HasEffects || (hasWrites && data.Node.Kind is "goto" or "scan" or "sort" or "select-range" or "read-property");
+            : data.Definition.HasEffects || (hasWrites && data.Node.Kind is "goto" or "scan" or "sort" or "select-range" or "read-property" or "merge-groups" or "select-group");
     }
 
     // Follow the same roots and port-ordered DFS as Run, without evaluating any nodes.
@@ -212,7 +212,7 @@ internal sealed class WorkflowEvaluation(string defaultFolder, string pathBase, 
                 return;
             }
 
-            var file = frame.Inputs.GetValueOrDefault(NodeDefinition.FilesPort);
+            var file = frame.Inputs.GetValueOrDefault(data.Definition.InputId);
             var isQueue = node.Kind == RunQueueNode.Id;
             if (!isQueue && _deferredMutation && frame.Inputs.Values.Any(signal => signal.Result.Files.Count > 0))
             {
@@ -251,10 +251,12 @@ internal sealed class WorkflowEvaluation(string defaultFolder, string pathBase, 
                     ValueTypes = data.Definition.Parameters.ToDictionary(p => p.Id, p => p.Type),
                     SeriesInputs = seriesInputs,
                     FileSelectionEpoch = file?.Epoch ?? _epoch,
+                    CurrentEpoch = _epoch,
                     IsCurrentAtEpoch = IsCurrent,
                     OutputTypes = data.Outputs.ToDictionary(p => p.Id, p => p.Type),
-                    ExtraInputs = data.Definition.ExtraInputs?.Where(port => port.Type == PortType.Files && frame.Inputs.ContainsKey(port.Id))
-                        .ToDictionary(port => port.Id, port => CurrentSelection(frame.Inputs[port.Id]))
+                    ExtraInputs = data.Definition.ExtraInputs?.Where(port => frame.Inputs.ContainsKey(port.Id))
+                        .ToDictionary(port => port.Id, port => port.Type == PortType.Files
+                            ? CurrentSelection(frame.Inputs[port.Id]) : frame.Inputs[port.Id].Result)
                 });
                 if (result.InvalidatedPaths.Count > 0)
                 {
@@ -269,7 +271,7 @@ internal sealed class WorkflowEvaluation(string defaultFolder, string pathBase, 
                     result = result with { Ports = result.Ports.ToDictionary(pair => pair.Key,
                         pair => pair.Value is { RelatedFiles: not null, RelatedEpoch: null, RelatedEpochs: null }
                             ? pair.Value with { RelatedEpoch = _epoch } : pair.Value) };
-                Complete(data, result, isQueue ? file?.Epoch ?? _epoch : _epoch);
+                Complete(data, result, result.SelectionEpoch ?? (isQueue ? file?.Epoch ?? _epoch : _epoch));
             }
             catch (PreviewDeferredException error) when (!execute)
             {

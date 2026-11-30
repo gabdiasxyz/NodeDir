@@ -72,7 +72,7 @@ public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
                     if (depth == 0 || node.Network is not null || node.Name is not null || node.Port is not { } port ||
                         string.IsNullOrWhiteSpace(port.Id) || string.IsNullOrWhiteSpace(port.Label) || !Enum.IsDefined(port.Type) ||
                         !boundaries.Add((node.Kind, port.Id)) || (port.Parameter is { } p &&
-                        (node.Kind != GraphPorts.Input || port.Type == PortType.Files || p.Id != port.Id || p.Type != port.Type ||
+                        (node.Kind != GraphPorts.Input || port.Type.IsFileFlow() || p.Id != port.Id || p.Type != port.Type ||
                          string.IsNullOrWhiteSpace(p.Label) || p.DefaultValue is null || !p.Connectable ||
                          (p.IsFolder && p.Type != PortType.String) || (p.Type == PortType.Boolean && p.DefaultValue is not ("true" or "false")))))
                         throw InvalidNode();

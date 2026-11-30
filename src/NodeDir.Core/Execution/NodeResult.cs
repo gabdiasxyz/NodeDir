@@ -14,8 +14,16 @@ public sealed record ValueSeries(string Name, IReadOnlyList<ValueRow> Rows)
     internal int SourceEpoch { get; init; }
 }
 
+public sealed record FileGroup(string Name, NodeResult Selection)
+{
+    internal static StringComparer NameComparer { get; } = StringComparer.OrdinalIgnoreCase;
+    internal int Epoch { get; init; }
+}
+
 public sealed record NodeResult(IReadOnlyList<string> Files, string? Error = null, string? Warning = null, string? Scalar = null)
 {
+    public IReadOnlyList<FileGroup> Groups { get; init; } = [];
+    internal int? SelectionEpoch { get; init; }
     public ValueSeries? Series { get; init; }
     public bool PreviewDeferred { get; init; }
     public IReadOnlySet<string>? PlannedFiles { get; init; }

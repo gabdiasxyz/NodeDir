@@ -271,8 +271,9 @@ public partial class MainWindow : Window
             return;
         }
         var plannedCount = result.PlannedFiles is { } planned ? result.Files.Count(planned.Contains) : 0;
+        var showsGroups = ShowsGroups(node);
         PreviewStatus.Text = multipleExports ? SubnetPreviewStatus(result)
-            : result.Error is not null ? "Output unavailable" : node.Definition.Id == "split" &&
+            : result.Error is not null ? "Output unavailable" : showsGroups ? GroupCount(result) : node.Definition.Id == "split" &&
             result.Ports.GetValueOrDefault("unmatched") is { } unmatched
             ? $"{result.Files.Count:N0} matched · {unmatched.Files.Count:N0} unmatched" : result.Scalar is not null ? ""
             : result.Series is { } series ? $"{series.Rows.Count:N0} per-file values" : result.Files.Count == 0
@@ -282,7 +283,7 @@ public partial class MainWindow : Window
         {
             var count = result.PlannedRemovals.Count;
             var removal = $"{count:N0} {(count == 1 ? "file" : "files")} to remove";
-            PreviewStatus.Text = string.IsNullOrEmpty(PreviewStatus.Text) || (!multipleExports && result.Files.Count == 0)
+            PreviewStatus.Text = string.IsNullOrEmpty(PreviewStatus.Text) || (!multipleExports && !showsGroups && result.Files.Count == 0)
                 ? removal : $"{PreviewStatus.Text} · {removal}";
         }
         AppendMessage(result.Error ?? result.Warning);
@@ -296,6 +297,15 @@ public partial class MainWindow : Window
     private static string SubnetPreviewStatus(NodeResult result) => !result.Ports.Values.Any(output => output.Error is null)
         ? "Output unavailable" : result.Ports.Values.Any(output => output.Error is not null) ? "Some outputs unavailable" : "";
 
+    private static bool ShowsGroups(NodeCard node) => (node.Output?.Type ?? node.Boundary?.Type) == PortType.FileGroups;
+
+    private static string GroupCount(NodeResult result) => result.Groups.Count switch
+    {
+        0 => "No groups",
+        1 => "1 group",
+        var count => $"{count:N0} groups"
+    };
+
     private static IEnumerable<PreviewRow> SubnetPreviewRows(NodeCard node, NodeResult result)
     {
         foreach (var port in node.Outputs)
@@ -303,8 +313,11 @@ public partial class MainWindow : Window
             if (!result.Ports.TryGetValue(port.Id, out var output))
                 continue;
             var filesAvailable = port.Type == PortType.Files && output.Error is null;
-            yield return new("", filesAvailable ? $"{port.Label} ({output.Files.Count:N0})" : port.Label);
-            foreach (var row in filesAvailable ? PreviewTree.Format(output with { PlannedRemovals = [] }) : PreviewTree.Values(output))
+            var groupsAvailable = port.Type == PortType.FileGroups && output.Error is null;
+            yield return new("", filesAvailable ? $"{port.Label} ({output.Files.Count:N0})"
+                : groupsAvailable ? $"{port.Label} ({GroupCount(output)})" : port.Label);
+            foreach (var row in filesAvailable ? PreviewTree.Format(output with { PlannedRemovals = [] })
+                : groupsAvailable ? PreviewTree.Groups(output) : PreviewTree.Values(output))
                 yield return row;
         }
         if (result.PlannedRemovals.Count > 0)
@@ -317,6 +330,8 @@ public partial class MainWindow : Window
 
     private static IEnumerable<PreviewRow> PreviewRows(NodeCard node, NodeResult result)
     {
+        if (ShowsGroups(node))
+            return PreviewTree.Groups(result).Concat(PreviewTree.Format(result));
         if (node.Definition.Id == "split" && result.Ports.GetValueOrDefault("unmatched") is { } unmatched)
             return new PreviewRow[] { new("", $"Matched ({result.Files.Count:N0})") }
                 .Concat(PreviewTree.Format(result)).Append(new("", $"Unmatched ({unmatched.Files.Count:N0})"))

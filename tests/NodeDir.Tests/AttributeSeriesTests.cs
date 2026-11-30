@@ -69,7 +69,7 @@ public sealed class AttributeSeriesTests : IDisposable
         FileIn("left", "a.png");
         FileIn("right", "x.gif");
         FileIn("right", "y.txt");
-        var nodes = new[] { Source("left"), Node("merge"), ReadProperty("System.FileExtension", "Extension"), Source("right"), Sort(), ReadProperty("System.FileExtension", "Extension"),
+        var nodes = new[] { Source("left"), Node("merge-files"), ReadProperty("System.FileExtension", "Extension"), Source("right"), Sort(), ReadProperty("System.FileExtension", "Extension"),
             Node("concat", ("value", ""), ("right", "")), Set("Combined") };
         var links = new[] { FileLink(0, 1), new SavedLink(0, 1, "files", "files-b"), FileLink(1, 2), FileLink(3, 4), FileLink(4, 5),
             new SavedLink(2, 6, "attribute", "value"), new SavedLink(5, 6, "attribute", "right"), FileLink(0, 7), new SavedLink(6, 7, "value", "value") };

@@ -11,6 +11,7 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
     internal IReadOnlyDictionary<string, PortType> ValueTypes { get; init; } = new Dictionary<string, PortType>();
     internal IReadOnlyDictionary<string, ValueSeries> SeriesInputs { get; init; } = new Dictionary<string, ValueSeries>();
     internal int FileSelectionEpoch { get; init; }
+    internal int CurrentEpoch { get; init; }
     internal Func<string, int, bool>? IsCurrentAtEpoch { get; init; }
     internal IReadOnlyDictionary<string, PortType> OutputTypes { get; init; } = new Dictionary<string, PortType>();
     internal IComparable ReadValue(string id) => TypedValue.Parse(Value(id), ValueTypes[id]);

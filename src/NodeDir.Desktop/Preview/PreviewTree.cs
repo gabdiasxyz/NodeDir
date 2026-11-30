@@ -18,6 +18,19 @@ internal static class PreviewTree
 
     public static string Display(string value) => value.Length == 0 ? "\"\"" : value;
 
+    public static IEnumerable<PreviewRow> Groups(NodeResult result)
+    {
+        for (var index = 0; index < result.Groups.Count; index++)
+        {
+            if (index > 0)
+                yield return new("", "");
+            var group = result.Groups[index];
+            yield return new("", $"group: {group.Name}");
+            foreach (var row in Format(group.Selection))
+                yield return row;
+        }
+    }
+
     public static IEnumerable<PreviewRow> Values(NodeResult result)
     {
         if (result.Error is { } error)

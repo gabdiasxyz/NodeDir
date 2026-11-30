@@ -68,6 +68,95 @@ public sealed class EditorTests
     });
 
     [Fact]
+    public Task FileGroupsPreviewUsesTheNormalTreeAndKeepsPlannedCopiesReadOnly() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-groups-preview-");
+        var window = new MainWindow();
+        try
+        {
+            var file = Path.Combine(folder.CreateSubdirectory("input").FullName, "photo.png");
+            File.WriteAllBytes(file, [1, 2, 3]);
+            var graph = new WorkflowGraph();
+            var source = graph.Add("goto");
+            source.Value = "input";
+            var reader = graph.Add("read-property");
+            var copy = graph.Add("copy");
+            copy.Value = "output";
+            var planned = graph.Add("group");
+            planned.Value = "Planned";
+            var originals = graph.Add("group");
+            originals.Value = "Originals";
+            var merge = graph.Add("merge-groups");
+            Assert.True(graph.Connect(source.Output, reader.Input));
+            Assert.True(graph.Connect(reader.Output, copy.Input));
+            Assert.True(graph.Connect(copy.Output, planned.Input));
+            Assert.True(graph.Connect(reader.Output, originals.Input));
+            Assert.True(graph.Connect(planned.Output, merge.Input));
+            Assert.True(graph.Connect(originals.Output, Assert.Single(merge.ExtraInputs)));
+
+            var project = Path.Combine(folder.FullName, "Groups.ndir");
+            ProjectFile.Save(project, graph, new(), folder.FullName);
+            window.OpenProject(project);
+            var active = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            PumpUntil(window.Dispatcher, () => editor.Items.Contains(active.Nodes[5]));
+            editor.SelectedItem = active.Nodes[5];
+            Assert.IsType<MenuItem>(window.FindName("RunButton")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+            PumpUntil(window.Dispatcher, () => list.ItemsSource is not null);
+            var rows = list.Items.Cast<PreviewRow>().ToArray();
+            Assert.Equal(new[] { "group: Planned", "output/", "└─ photo.png", "", "group: Originals", "input/", "└─ photo.png" },
+                rows.Select(row => row.Text));
+
+            var presenter = new ContentPresenter { Content = rows[2], ContentTemplate = list.ItemTemplate };
+            Arrange(presenter);
+            var text = VisualDescendants(presenter).OfType<TextBlock>().ToDictionary(block => block.Text);
+            Assert.Equal(Color.FromRgb(120, 214, 155), Assert.IsType<SolidColorBrush>(text["photo.png"].Foreground).Color);
+            Assert.Equal(Color.FromRgb(114, 175, 245), Assert.IsType<SolidColorBrush>(text[" ( Size = 3 )"].Foreground).Color);
+            Assert.NotEqual(text["photo.png"].Foreground, text["└─ "].Foreground);
+            Assert.False(rows[6].IsPlanned);
+            Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(file));
+            Assert.False(Directory.Exists(Path.Combine(folder.FullName, "output")));
+        }
+        finally { window.Close(); folder.Delete(recursive: true); }
+    });
+
+    [Fact]
+    public Task FileGroupsRingsAreGreenBeforeWiringAndMatchBothWireTemplates() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var graph = new WorkflowGraph();
+            var group = graph.Add("group");
+            var select = graph.Add("select-group");
+            var color = Color.FromRgb(120, 214, 155);
+            Assert.Empty(graph.Links);
+            var cardTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode"));
+            foreach (var port in new[] { group.Output, select.Input })
+            {
+                var card = new ContentPresenter { Content = port.Node, ContentTemplate = cardTemplate };
+                Arrange(card);
+                var connector = Assert.Single(VisualDescendants(card).OfType<Connector>(), item => ReferenceEquals(item.DataContext, port));
+                connector.ApplyTemplate();
+                var ring = Assert.IsType<System.Windows.Shapes.Ellipse>(connector.Template.FindName("PART_Connector", connector));
+                Assert.Equal(color, Assert.IsType<SolidColorBrush>(ring.Stroke).Color);
+            }
+
+            var pending = Assert.IsType<PendingConnection>(Assert.IsType<DataTemplate>(window.FindResource("PendingGraphLink")).LoadContent());
+            pending.Source = group.Output;
+            Assert.Equal(color, Assert.IsType<SolidColorBrush>(pending.Stroke).Color);
+            Assert.True(graph.Connect(group.Output, select.Input));
+            var link = new ContentPresenter { Content = Assert.Single(graph.Links), ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphLink")) };
+            Arrange(link);
+            var wire = Assert.IsType<Nodify.Connection>(VisualTreeHelper.GetChild(link, 0));
+            Assert.Equal(color, Assert.IsType<SolidColorBrush>(wire.Stroke).Color);
+            Assert.False(graph.Connect(group.Output, graph.Add("copy").Input));
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
     public Task ConvertTypeControlsUpdatePortsAndDropIncompatibleWires() => RunOnSta(() =>
     {
         var window = new MainWindow();
@@ -204,7 +293,7 @@ public sealed class EditorTests
             goTo.Value = "input";
             var split = graph.Add("split");
             split.Value = "Extension == .png";
-            var merge = graph.Add("merge");
+            var merge = graph.Add("merge-files");
             var copy = graph.Add(NodeKind.Copy);
             copy.Value = "out";
             var read = graph.Add("read-property");

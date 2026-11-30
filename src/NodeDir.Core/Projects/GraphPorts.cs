@@ -40,7 +40,7 @@ public static class GraphPorts
         if (node.Kind == Output)
             return [InternalPort(node)];
         var definition = Describe(node);
-        return (definition.HasFileInput ? new GraphPort[] { new(NodeDefinition.FilesPort, definition.FileInputLabel, PortType.Files) } : [])
+        return (definition.FileInputType is { } type ? new GraphPort[] { new(definition.InputId, definition.FileInputLabel, type) } : [])
             .Concat(definition.ExtraInputs ?? [])
             .Concat(definition.Parameters.Where(p => p.Connectable).Select(p => new GraphPort(p.Id, p.Label, p.Type, p))).ToArray();
     }
@@ -55,7 +55,8 @@ public static class GraphPorts
             return [];
         var definition = Describe(node);
         var primary = definition.PrimaryOutput ?? new GraphPort(definition.OutputId,
-            definition.OutputType?.ToString() ?? "Value", definition.OutputType ?? node.VariableType);
+            definition.OutputType == PortType.FileGroups ? "File Groups" : definition.OutputType?.ToString() ?? "Value",
+            definition.OutputType ?? node.VariableType);
         return definition.ExtraOutputs is { } extra ? [primary, .. extra] : [primary];
     }
 

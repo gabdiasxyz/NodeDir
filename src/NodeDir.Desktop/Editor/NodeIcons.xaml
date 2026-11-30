@@ -68,7 +68,7 @@
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,8 H6 M6,8 L10,3 H15 M6,8 L10,13 H15 M12,1 L15,3 L12,5 M12,11 L15,13 L12,15" />
         </DrawingImage.Drawing>
     </DrawingImage>
-    <DrawingImage x:Key="NodeIcon.merge">
+    <DrawingImage x:Key="NodeIcon.merge-files">
         <DrawingImage.Drawing>
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,3 H5 L10,8 M1,13 H5 L10,8 H15 M12,5 L15,8 L12,11" />
         </DrawingImage.Drawing>
@@ -160,6 +160,32 @@
         </DrawingImage.Drawing>
     </DrawingImage>
 
+    <DrawingImage x:Key="NodeIcon.group">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,3 H14 V13 H2 Z M5,6 H11 M5,10 H11" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.merge-groups">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,2 H5 V6 H1 Z M1,10 H5 V14 H1 Z M5,4 H7 L10,8 M5,12 H7 L10,8 M10,5 H15 V11 H10 Z" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.select-group">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,2 H13 V6 H2 Z M2,10 H7 M2,10 V14 H6 M8,9 L14,12 L11,13 L10,16 Z" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.group-by-attribute">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M6,2 H10 L13,5 L10,8 H6 Z M8,8 V10 H4 V12 M8,10 H12 V12 M2,12 H6 V15 H2 Z M10,12 H14 V15 H10 Z" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.rename-group">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M6,3 H2 V13 H6 M10,3 H14 V13 H10 M6,5 H10 M8,5 V11 M6,11 H10" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+
     <Style x:Key="CenteredNodeIcon" TargetType="Image">
         <Setter Property="Width" Value="14" />
         <Setter Property="Height" Value="14" />
@@ -180,7 +206,12 @@
             <Trigger Property="Tag" Value="{x:Static core:GraphPorts.Output}"><Setter Property="Source" Value="{StaticResource NodeIcon.output}" /></Trigger>
             <Trigger Property="Tag" Value="remove"><Setter Property="Source" Value="{StaticResource NodeIcon.remove}" /></Trigger>
             <Trigger Property="Tag" Value="split"><Setter Property="Source" Value="{StaticResource NodeIcon.split}" /></Trigger>
-            <Trigger Property="Tag" Value="merge"><Setter Property="Source" Value="{StaticResource NodeIcon.merge}" /></Trigger>
+            <Trigger Property="Tag" Value="merge-files"><Setter Property="Source" Value="{StaticResource NodeIcon.merge-files}" /></Trigger>
+            <Trigger Property="Tag" Value="group"><Setter Property="Source" Value="{StaticResource NodeIcon.group}" /></Trigger>
+            <Trigger Property="Tag" Value="merge-groups"><Setter Property="Source" Value="{StaticResource NodeIcon.merge-groups}" /></Trigger>
+            <Trigger Property="Tag" Value="select-group"><Setter Property="Source" Value="{StaticResource NodeIcon.select-group}" /></Trigger>
+            <Trigger Property="Tag" Value="group-by-attribute"><Setter Property="Source" Value="{StaticResource NodeIcon.group-by-attribute}" /></Trigger>
+            <Trigger Property="Tag" Value="rename-group"><Setter Property="Source" Value="{StaticResource NodeIcon.rename-group}" /></Trigger>
             <Trigger Property="Tag" Value="read-property"><Setter Property="Source" Value="{StaticResource NodeIcon.read-property}" /></Trigger>
             <Trigger Property="Tag" Value="{x:Static core:SubnetTemplate.MovePaletteId}"><Setter Property="Source" Value="{StaticResource NodeIcon.move}" /></Trigger>
             <Trigger Property="Tag" Value="add"><Setter Property="Source" Value="{StaticResource NodeIcon.add}" /></Trigger>
