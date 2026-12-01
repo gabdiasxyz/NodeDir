@@ -6,7 +6,7 @@ internal static class GroupSetOperationsNode
 
     public static NodeDefinition Definition { get; } = new("group-set-operations", "Group Set Operations", "Combine or compare groups by name. Only Append merges members of matching groups.",
         PortType.FileGroups, PortType.FileGroups, [OrderedSetOperation.Parameter], Evaluate, FileInputLabel: "Groups A",
-        ExtraInputs: [new(SecondInput, "Groups B", PortType.FileGroups)]);
+        ExtraInputs: [new(SecondInput, "Groups B", PortType.FileGroups)], MergeInactiveSelections: true);
 
     private static NodeResult Evaluate(NodeContext context)
     {

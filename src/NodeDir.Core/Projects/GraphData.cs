@@ -8,6 +8,7 @@ public sealed record SavedLink(int From, int To, string Source, string Target);
 public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
 {
     public const int MaxSubnetDepth = 8;
+    internal bool HasBranch => Nodes.Any(node => node.Kind == BranchNode.Id || node.Network?.HasBranch == true);
 
     public void Validate() => Validate(0);
     public void ValidateAtDepth(int depth)

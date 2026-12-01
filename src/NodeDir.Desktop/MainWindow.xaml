@@ -456,5 +456,12 @@
                 </DockPanel>
             </Border>
         </Grid>
+        <Border x:Name="ErrorBanner" Grid.Row="2" Panel.ZIndex="1" Margin="16" Padding="12,8"
+                HorizontalAlignment="Center" VerticalAlignment="Bottom" MaxWidth="540" MaxHeight="104"
+                Background="#272222" BorderBrush="#A75D5D" BorderThickness="1" CornerRadius="5"
+                Visibility="Collapsed" Opacity="0" IsHitTestVisible="False" Focusable="False">
+            <TextBlock x:Name="ErrorBannerText" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+                       AutomationProperties.LiveSetting="Polite"><Run Text="ERROR:" FontWeight="Bold" /><Run x:Name="ErrorBannerMessage" /></TextBlock>
+        </Border>
     </Grid>
 </Window>

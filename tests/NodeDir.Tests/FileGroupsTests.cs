@@ -25,6 +25,57 @@ public sealed class FileGroupsTests : IDisposable
         Assert.DoesNotContain("Duplicate", attributes.Keys);
     }
 
+    [Theory]
+    [InlineData("true", "false")]
+    [InlineData("false", "true")]
+    public void BranchAndGroupSetOperationsForwardTheWholeGroup(string condition, string inactivePort)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var file = Path.Combine(folder.FullName, "a.txt");
+            File.WriteAllText(file, "content");
+            var graph = new GraphData([
+                new("goto", 0, 0, new() { ["value"] = folder.FullName }),
+                new("group", 0, 0, new() { ["value"] = "Original" }),
+                new("branch", 0, 0, new() { ["type"] = "File Groups", ["condition"] = condition }),
+                new("group-set-operations", 0, 0, new() { ["operation"] = "2" })
+            ], [new(0, 1, "files", "files"), new(1, 2, "groups", "files"), new(2, 3, "true", "groups"), new(2, 3, "false", "groups-b")]);
+            var result = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName);
+            var branch = result[2];
+            Assert.True((inactivePort == "true" ? branch : branch.Ports[inactivePort]).IsInactive);
+            Assert.Same(Assert.Single(result[1].Groups), Assert.Single(result[3].Groups));
+            Assert.Equal([file], result[3].Groups[0].Selection.Files);
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("true", false)]
+    [InlineData("false", false)]
+    [InlineData("true", true)]
+    [InlineData("false", true)]
+    public void ASetJoinForwardsTheSingleActiveInputWhenOperationIsInactive(string condition, bool groups)
+    {
+        var file = Write("source/a.txt", "original");
+        var inactive = condition == "true" ? "false" : "true";
+        var selection = groups ? "groups" : "files";
+        var graph = new GraphData([
+            Node("goto", "source"), new("branch", 0, 0, new() { ["condition"] = condition }),
+            Node("count-files"), groups ? Node("group", "Original") : Node("scan", ".txt"),
+            new("branch", 0, 0, new() { ["condition"] = condition, ["type"] = groups ? "File Groups" : "Files" }),
+            Operation(groups ? "group-set-operations" : "file-set-operations", "2")
+        ], [Files(0, 1), new(1, 2, inactive, "files"), Files(0, 3), new(3, 4, selection, "files"),
+            new(4, 5, "true", selection), new(4, 5, "false", selection + "-b"), new(2, 5, "value", "operation")]);
+
+        foreach (var results in new[] { Preview(graph), Run(graph) })
+        {
+            Assert.False(results[5].IsInactive);
+            Assert.Null(results[5].Error);
+            Assert.Equal([file], groups ? Assert.Single(results[5].Groups).Selection.Files : results[5].Files);
+        }
+    }
+
     [Fact]
     public void AppendMarksOnlyOneOccurrencePerPathAndSplitCanSelectIt()
     {

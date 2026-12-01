@@ -254,11 +254,12 @@ public partial class MainWindow : Window
         AppendMessage(_runSummary);
         var result = node is null ? null : _results.GetValueOrDefault(node);
         var multipleExports = node is { Network: not null, Outputs.Count: > 1 } && result?.Children is not null;
+        var branch = node?.Definition.Id == BranchNode.Id && result?.Ports.ContainsKey(BranchNode.False) == true;
         if (!ReferenceEquals(_displayedResult, result))
         {
             _displayedResult = result;
             PreviewFiles.ItemsSource = node is null || result is null ? null
-                : multipleExports ? SubnetPreviewRows(node, result).ToArray()
+                : multipleExports || branch ? MultiOutputPreviewRows(node, result, branch).ToArray()
                 : result.Error is null ? PreviewRows(node, result).ToArray() : null;
         }
         if (_previewError is not null)
@@ -279,12 +280,15 @@ public partial class MainWindow : Window
         }
         if (result is null)
         {
-            PreviewStatus.Text = _currentPreview is not null || _refresh.IsEnabled ? "Recalculating…" : "Choose Project → Run Preview. No files will be changed.";
+            PreviewStatus.Text = _currentPreview is not null || _refresh.IsEnabled ? "Recalculating…"
+                : _results.Count > 0 ? "Not evaluated" : "Choose Project → Run Preview. No files will be changed.";
             return;
         }
         var plannedCount = result.PlannedFiles is { } planned ? result.Files.Count(planned.Contains) : 0;
         var showsGroups = ShowsGroups(node);
         PreviewStatus.Text = multipleExports ? SubnetPreviewStatus(result)
+            : branch ? (result.IsInactive ? "False arm active" : "True arm active")
+            : result.IsInactive ? "Inactive"
             : result.Error is not null ? "Output unavailable" : showsGroups ? GroupCount(result) : node.Definition.Id == "split" &&
             result.Ports.GetValueOrDefault("unmatched") is { } unmatched
             ? $"{result.Files.Count:N0} matched · {unmatched.Files.Count:N0} unmatched" : result.Scalar is not null ? ""
@@ -298,7 +302,7 @@ public partial class MainWindow : Window
             PreviewStatus.Text = string.IsNullOrEmpty(PreviewStatus.Text) || (!multipleExports && !showsGroups && result.Files.Count == 0)
                 ? removal : $"{PreviewStatus.Text} · {removal}";
         }
-        AppendMessage(result.Error ?? result.Warning);
+        AppendMessage(result.Error ?? (branch && result.IsInactive ? result.Ports[BranchNode.False].Warning : result.Warning));
         if (result.Effect is { Diagnostics.Count: > 0 } effect)
             AppendMessage(FormatDiagnostics(effect));
         if (result.Children is not null)
@@ -306,8 +310,12 @@ public partial class MainWindow : Window
                 AppendMessage(child.Error ?? FormatDiagnostics(child.Effect!));
     }
 
-    private static string SubnetPreviewStatus(NodeResult result) => !result.Ports.Values.Any(output => output.Error is null)
-        ? "Output unavailable" : result.Ports.Values.Any(output => output.Error is not null) ? "Some outputs unavailable" : "";
+    private static string SubnetPreviewStatus(NodeResult result)
+    {
+        var active = result.Ports.Values.Where(output => !output.IsInactive).ToArray();
+        return active.Length == 0 ? "Inactive" : !active.Any(output => output.Error is null)
+            ? "Output unavailable" : active.Any(output => output.Error is not null) ? "Some outputs unavailable" : "";
+    }
 
     private static bool ShowsGroups(NodeCard node) => (node.Output?.Type ?? node.Boundary?.Type) == PortType.FileGroups;
 
@@ -318,12 +326,18 @@ public partial class MainWindow : Window
         var count => $"{count:N0} groups"
     };
 
-    private static IEnumerable<PreviewRow> SubnetPreviewRows(NodeCard node, NodeResult result)
+    private static IEnumerable<PreviewRow> MultiOutputPreviewRows(NodeCard node, NodeResult result, bool branch)
     {
         foreach (var port in node.Outputs)
         {
-            if (!result.Ports.TryGetValue(port.Id, out var output))
+            var output = branch && port == node.Output ? result : result.Ports.GetValueOrDefault(port.Id);
+            if (output is null)
                 continue;
+            if (output.IsInactive)
+            {
+                yield return new("", $"{port.Label} (inactive)");
+                continue;
+            }
             var filesAvailable = port.Type == PortType.Files && output.Error is null;
             var groupsAvailable = port.Type == PortType.FileGroups && output.Error is null;
             yield return new("", filesAvailable ? $"{port.Label} ({output.Files.Count:N0})"

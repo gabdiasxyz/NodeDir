@@ -32,12 +32,15 @@ public sealed record NodeParameter(string Id, string Label, PortType Type, strin
 public sealed record NodeDefinition(string Id, string Name, string Description,
     PortType? FileInputType, PortType? OutputType, IReadOnlyList<NodeParameter> Parameters,
     Func<NodeContext, NodeResult> Evaluate, bool HasEffects = false, IReadOnlyList<GraphPort>? ExtraOutputs = null,
-    GraphPort? PrimaryOutput = null, IReadOnlyList<GraphPort>? ExtraInputs = null, string FileInputLabel = "Files in")
+    GraphPort? PrimaryOutput = null, IReadOnlyList<GraphPort>? ExtraInputs = null, string FileInputLabel = "Files in",
+    GraphPort? PrimaryInput = null, bool MergeInactiveSelections = false)
 {
+    internal Func<IReadOnlyDictionary<string, string>, string[]>? ReferencedInputs { get; init; }
+
     public const string FilesPort = "files";
     public const string FileGroupsPort = "groups";
     public bool HasFileInput => FileInputType == PortType.Files;
-    internal string InputId => FileInputType == PortType.FileGroups ? FileGroupsPort : FilesPort;
+    internal string InputId => PrimaryInput?.Id ?? (FileInputType == PortType.FileGroups ? FileGroupsPort : FilesPort);
     public bool HasVariableOutput => OutputType is null;
     public string OutputId => PrimaryOutput?.Id ?? (OutputType switch
     {

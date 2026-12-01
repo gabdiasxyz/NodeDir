@@ -5,7 +5,8 @@ internal static class FileSetOperationsNode
     private const string SecondInput = "files-b";
 
     public static NodeDefinition Definition { get; } = new("file-set-operations", "File Set Operations", "Combine or compare ordered file lists by path",
-        PortType.Files, PortType.Files, [OrderedSetOperation.Parameter], Evaluate, ExtraInputs: [new(SecondInput, "Files B", PortType.Files)], FileInputLabel: "Files A");
+        PortType.Files, PortType.Files, [OrderedSetOperation.Parameter], Evaluate, ExtraInputs: [new(SecondInput, "Files B", PortType.Files)],
+        FileInputLabel: "Files A", MergeInactiveSelections: true);
 
     private static NodeResult Evaluate(NodeContext context)
     {

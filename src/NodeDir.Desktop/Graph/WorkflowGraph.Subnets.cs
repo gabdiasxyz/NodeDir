@@ -6,6 +6,44 @@ namespace NodeDir.Desktop;
 public sealed partial class WorkflowGraph
 {
     internal int Depth { get; init; }
+    private WorkflowGraph? ParentNetwork { get; set; }
+    private bool HasBranch => Nodes.Any(node => node.Definition.Id == BranchNode.Id || node.Network?.HasBranch == true);
+
+    private bool IsConnectedToBranch(IEnumerable<NodeCard> selection, NodeCard? containingSubnet = null)
+    {
+        if (ConnectedNodes(selection).Any(node => node != containingSubnet &&
+            (node.Definition.Id == BranchNode.Id || node.Network?.HasBranch == true)))
+            return true;
+
+        // A parent Branch may gate this entire subnet, even without a Branch on this canvas.
+        return ParentNetwork is { } parent && parent.Nodes.FirstOrDefault(node => node.Network == this) is { } owner &&
+            parent.IsConnectedToBranch([owner], containingSubnet: owner);
+    }
+
+    private bool UsesConditionalSchedule => ParentNetwork?.UsesConditionalSchedule ?? HasBranch;
+
+    private static bool MayAffectFileOrder(NodeCard node) =>
+        node.Boundary is not null || // A boundary can reach file operations on another canvas, even through a scalar port.
+        node.Inputs.Concat(node.Outputs).Any(port => port.Type.IsFileFlow()) ||
+        (node.Network is { } child ? child.Nodes.Any(MayAffectFileOrder) : node.Definition.HasEffects);
+
+    private IEnumerable<NodeCard> ConnectedNodes(IEnumerable<NodeCard> selection)
+    {
+        var neighbors = Links.SelectMany(link => new[]
+        {
+            (From: link.From.Node, To: link.To.Node), (From: link.To.Node, To: link.From.Node)
+        }).ToLookup(link => link.From, link => link.To);
+        var pending = new Stack<NodeCard>(selection);
+        var visited = new HashSet<NodeCard>();
+        while (pending.TryPop(out var node))
+        {
+            if (!visited.Add(node))
+                continue;
+            yield return node;
+            foreach (var neighbor in neighbors[node])
+                pending.Push(neighbor);
+        }
+    }
 
     internal NodeCard AddSaved(SavedNode saved, Vector offset)
     {
@@ -60,6 +98,15 @@ public sealed partial class WorkflowGraph
         var indexes = Enumerable.Range(0, cards.Length).Where(i => picked.Contains(cards[i])).ToArray();
         if (indexes.Length == 0 || indexes.Any(i => cards[i].Boundary is not null))
             throw new InvalidDataException("Select one or more nodes other than Input or Output.");
+        var selectedCards = indexes.Select(i => cards[i]);
+        if (IsConnectedToBranch(selectedCards))
+            throw new InvalidDataException("Cannot collapse nodes in a branch containing a Branch node. Select nodes outside that branch.");
+        var conditional = UsesConditionalSchedule;
+        // A Branch anywhere in the project changes execution to terminal scheduling. A new
+        // subnet can delay file work even in a disconnected component; the eager order check
+        // cannot establish safety there. Isolated scalar work cannot reschedule file operations.
+        if (conditional && ConnectedNodes(selectedCards).Any(MayAffectFileOrder))
+            throw new InvalidDataException("Cannot guarantee the workflow execution order after collapsing these nodes in a project with a Branch node. Select nodes independent of file operations and subnet boundaries.");
         var original = this.CaptureData();
         var inside = indexes.Select(i => original.Nodes[i]).ToList();
         var innerIndex = indexes.Select((outer, i) => (outer, i)).ToDictionary(p => p.outer, p => p.i);
@@ -120,7 +167,8 @@ public sealed partial class WorkflowGraph
         var boundaryLinks = outerLinks.Where(l => l.From == position || l.To == position).ToArray();
         var candidate = new GraphData(outer.ToArray(), [.. outerLinks.Where(l => l.From != position && l.To != position), .. boundaryLinks]);
         candidate.ValidateAtDepth(Depth);
-        WorkflowEvaluation.ValidateCollapseOrder(original, candidate, indexes);
+        if (!conditional)
+            WorkflowEvaluation.ValidateCollapseOrder(original, candidate, indexes);
         var subnet = CreateCard(saved, default);
         foreach (var node in picked)
             Remove(node);

@@ -3,13 +3,13 @@ namespace NodeDir.Core;
 public static class NodeRegistry
 {
     public static IReadOnlyList<NodeDefinition> All { get; } =
-    [GoToNode.Definition, ScanNode.Definition, SortNode.Definition, SelectRangeNode.Definition,
+    [GoToNode.Definition, ScanNode.Definition, SortNode.Definition, SelectRangeNode.Definition, CountFilesNode.Definition,
         VariableNode.Definition, CopyNode.Definition, RenameNode.Definition, RunQueueNode.Definition, RemoveNode.Definition,
         InputNode.Definition, OutputNode.Definition, SplitNode.Definition, FileSetOperationsNode.Definition, ReadPropertyNode.Definition, AddNode.Definition,
         ReadAttributeNode.Definition, SetAttributeNode.Definition, RemoveAttributeNode.Definition, ConcatNode.Definition,
         MultiplyNode.Definition, DivideNode.Definition, SubtractNode.Definition, FloorNode.Definition,
         MinNode.Definition, MaxNode.Definition, ModuloNode.Definition, AbsNode.Definition, RegexNode.Definition,
-        AndNode.Definition, OrNode.Definition, NotNode.Definition, ConvertNode.Definition,
+        AndNode.Definition, OrNode.Definition, NotNode.Definition, ConvertNode.Definition, CompareNode.Definition, BranchNode.Definition,
         GroupNode.Definition, GroupSetOperationsNode.Definition, SelectGroupNode.Definition, GroupByAttributeNode.Definition, RenameGroupNode.Definition];
 
     private static readonly Dictionary<string, NodeDefinition> ById = All.ToDictionary(node => node.Id);

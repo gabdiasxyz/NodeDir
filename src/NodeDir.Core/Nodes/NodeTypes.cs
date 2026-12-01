@@ -7,8 +7,8 @@ internal static class NodeTypes
     public static NodeParameter Selector(string id, string label) =>
         new(id, label, PortType.String, "String", Connectable: false, Choices: Choices);
 
-    public static PortType Selected(IReadOnlyDictionary<string, string> parameters, string id) =>
-        parameters.GetValueOrDefault(id) switch
+    public static PortType Selected(IReadOnlyDictionary<string, string> parameters, string id, string fallback = "String") =>
+        parameters.GetValueOrDefault(id, fallback) switch
         {
             "Number" => PortType.Number,
             "Boolean" => PortType.Boolean,

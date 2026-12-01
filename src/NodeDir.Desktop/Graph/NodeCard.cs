@@ -26,7 +26,7 @@ public sealed class NodeCard : INotifyPropertyChanged
         Boundary = node.Port;
         _variableType = node.VariableType;
         _hasConfigurablePorts = Definition.Parameters.Any(p => p.TypeSelector is not null) ||
-            Definition.PrimaryOutput?.ResolveType is not null || Definition.ExtraOutputs?.Any(p => p.ResolveType is not null) == true;
+            Definition.PrimaryInput?.ResolveType is not null || Definition.PrimaryOutput?.ResolveType is not null || Definition.ExtraOutputs?.Any(p => p.ResolveType is not null) == true;
         ConfigurePorts(node);
         SetParameters(node.Parameters);
         EncodedFolderPath = node.EncodedFolderPath;
@@ -118,7 +118,10 @@ public sealed class NodeCard : INotifyPropertyChanged
         var snapshot = CaptureNode();
         var changed = false;
         foreach (var parameter in GraphPorts.Describe(snapshot).Parameters)
-            changed |= _fields[parameter.Id].SetType(parameter.Type);
+            changed |= _fields[parameter.Id].SetType(parameter.Type,
+                Definition.Id == "compare" && parameter.TypeSelector is not null);
+        foreach (var input in GraphPorts.Inputs(snapshot).Where(port => port.Parameter is null))
+            changed |= InputPort(input.Id)!.SetType(input.Type);
         foreach (var output in GraphPorts.Outputs(snapshot))
             changed |= OutputPort(output.Id)!.SetType(output.Type);
         if (changed)
@@ -178,14 +181,19 @@ public sealed class NodeField(NodeCard node, NodeParameter definition) : INotify
 
     internal void NotifyCommitModeChanged() => PropertyChanged?.Invoke(this, new(nameof(CommitOnLostFocus)));
 
-    internal bool SetType(PortType type)
+    internal bool SetType(PortType type, bool resetValue = false)
     {
         if (Definition.Type == type)
             return false;
         Definition = Definition with { Type = type };
-        if (type == PortType.Boolean)
+        if (resetValue || type == PortType.Boolean)
         {
-            _value = bool.TryParse(_value, out var flag) && flag ? "true" : "false";
+            _value = type switch
+            {
+                PortType.Number => "0",
+                PortType.Boolean => !resetValue && bool.TryParse(_value, out var flag) && flag ? "true" : "false",
+                _ => ""
+            };
             PropertyChanged?.Invoke(this, new(nameof(Value)));
             PropertyChanged?.Invoke(this, new(nameof(Checked)));
         }

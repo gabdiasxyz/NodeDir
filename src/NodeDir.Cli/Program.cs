@@ -55,7 +55,7 @@ void Report(GraphData network, IReadOnlyDictionary<int, NodeResult> outputs, str
         {
             Report(child, children, name + " / ");
             foreach (var port in GraphPorts.Outputs(node).Where(p => p.Type == PortType.Files))
-                if (result.Ports.GetValueOrDefault(port.Id) is { Error: null } output)
+                if (result.Ports.GetValueOrDefault(port.Id) is { Error: null, IsInactive: false } output)
                 {
                     Console.WriteLine($"{name} / {port.Label}: {output.Files.Count} {(output.Files.Count == 1 ? "file" : "files")} output.");
                     foreach (var file in output.Files)
@@ -76,7 +76,8 @@ void Report(GraphData network, IReadOnlyDictionary<int, NodeResult> outputs, str
                     failed = true;
                 }
         }
-        if (result.Warning is { } warning && result.Children is null)
+        var activeWarning = result.Warning ?? (node.Kind == "branch" ? result.Ports.GetValueOrDefault("false")?.Warning : null);
+        if (activeWarning is { } warning && result.Children is null)
             Console.Error.WriteLine($"{name}: {warning}");
         if (result.Effect is not { } effect)
             continue;

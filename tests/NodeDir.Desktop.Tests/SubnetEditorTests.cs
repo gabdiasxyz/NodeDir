@@ -58,6 +58,116 @@ public sealed class SubnetEditorTests
     }
 
     [Fact]
+    public void ConditionalCollapseCannotRescheduleAnIndependentCopyAfterItsCompetitor()
+    {
+        var folder = Directory.CreateTempSubdirectory("ndir-conditional-collapse-");
+        try
+        {
+            var graph = new WorkflowGraph();
+            graph.Add("branch"); // Its presence switches the entire project to terminal scheduling.
+            var sources = Enumerable.Range(0, 3).Select(index =>
+            {
+                var input = folder.CreateSubdirectory($"input-{index}");
+                File.WriteAllText(Path.Combine(input.FullName, "same.txt"), $"source {index}");
+                var source = graph.Add("goto");
+                source.Value = input.Name;
+                return source;
+            }).ToArray();
+            var copies = sources.Select((source, index) =>
+            {
+                var copy = graph.Add("copy");
+                copy.Value = index == 0 ? "other" : "shared";
+                Assert.True(graph.Connect(source.Output, copy.Input));
+                return copy;
+            }).ToArray();
+            var count = graph.Add("count-files");
+            Assert.True(graph.Connect(copies[0].Output, count.Input));
+
+            // The wrapper's only outgoing wire would delay both selected copies until Count.
+            // Copy 1 currently runs first; after collapse Copy 2 could claim the path before Count.
+            var destination = Path.Combine(folder.FullName, "shared", "same.txt");
+            var before = graph.Capture(folder.FullName, pathBase: folder.FullName)();
+            Assert.Equal(destination, Assert.Single(before[copies[1]].Files));
+            Assert.Empty(before[copies[2]].Files);
+            var nodes = graph.Nodes.ToArray();
+            var links = graph.Links.ToArray();
+            var error = Assert.Throws<InvalidDataException>(() => graph.Collapse([copies[0], copies[1]]));
+            Assert.Contains("execution order", error.Message);
+            Assert.Equal(nodes, graph.Nodes);
+            Assert.Equal(links, graph.Links);
+            Assert.False(File.Exists(destination));
+
+            graph.CaptureRun(folder.FullName, default, folder.FullName)();
+            Assert.Equal("source 1", File.ReadAllText(destination));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void CollapseCannotChangeTheEvaluationBoundaryOfAConditionalGraph()
+    {
+        var graph = new WorkflowGraph();
+        var move = graph.AddSaved(SubnetTemplate.Move(), default);
+        var branch = graph.Add("branch");
+        Assert.True(graph.Connect(branch.Output, move.Input));
+        var before = graph.Nodes.ToArray();
+        var error = Assert.Throws<InvalidDataException>(() => graph.Collapse([branch]));
+        Assert.Contains("Branch", error.Message);
+        Assert.Equal(before, graph.Nodes);
+        var child = move.Network!;
+        var childBefore = child.Nodes.ToArray();
+        error = Assert.Throws<InvalidDataException>(() => child.Collapse([child.Nodes.First(node => node.Definition.Id == "copy")]));
+        Assert.Contains("Branch", error.Message);
+        Assert.Equal(childBefore, child.Nodes);
+    }
+
+    [Fact]
+    public void ReopenedSubnetUsesTheLiveParentWhenCheckingBranchConnections()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var graph = new WorkflowGraph();
+            var move = graph.AddSaved(SubnetTemplate.Move(), default);
+            move.Network!.Add("add");
+            graph.Add("branch");
+            var project = Path.Combine(folder.FullName, "subnet.ndir");
+            ProjectFile.Save(project, graph, new(), folder.FullName);
+
+            var reopened = ProjectFile.Load(project).Graph;
+            var restoredMove = reopened.Nodes[0];
+            var branch = reopened.Nodes[1];
+            var child = restoredMove.Network!;
+            var add = child.Nodes.Single(node => node.Definition.Id == "add");
+            var before = child.Nodes.ToArray();
+            Assert.True(reopened.Connect(branch.Output, restoredMove.Input));
+            var error = Assert.Throws<InvalidDataException>(() => child.Collapse([add]));
+            Assert.Contains("Branch", error.Message);
+            Assert.Equal(before, child.Nodes);
+
+            Assert.True(reopened.Disconnect(restoredMove.Input));
+            var subnet = child.Collapse([add]);
+            Assert.Equal("add", Assert.Single(subnet.Network!.Nodes).Definition.Id);
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void CollapseAllowsSeparateNodesInAProjectWithBranch()
+    {
+        var graph = new WorkflowGraph();
+        var branch = graph.Add("branch");
+        var count = graph.Add("count-files");
+        Assert.True(graph.Connect(branch.Output, count.Input));
+        var unrelated = graph.Add("add");
+
+        Assert.Throws<InvalidDataException>(() => graph.Collapse([count]));
+        var subnet = graph.Collapse([unrelated]);
+        Assert.Equal("add", Assert.Single(subnet.Network!.Nodes).Definition.Id);
+        Assert.Single(graph.Links);
+    }
+
+    [Fact]
     public void TypedAttributeSeriesAndConvertSelectionsRoundTripThroughASubnet()
     {
         var folder = Directory.CreateTempSubdirectory();

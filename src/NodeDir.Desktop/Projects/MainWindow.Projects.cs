@@ -106,13 +106,22 @@ public partial class MainWindow
     private void OpenProjects()
     {
         var dialog = new OpenFileDialog { Filter = ProjectFilter, Multiselect = true };
-        if (dialog.ShowDialog(this) != true)
-            return;
-        foreach (var path in dialog.FileNames)
+        if (dialog.ShowDialog(this) == true)
+            OpenProjects(dialog.FileNames);
+    }
+
+    internal void OpenProjects(IEnumerable<string> paths)
+    {
+        var failures = new List<string>();
+        foreach (var path in paths)
         {
             try { OpenProject(path); }
-            catch (Exception error) when (IsDocumentError(error)) { ReportError("Open Project", error); }
+            catch (Exception error) when (IsDocumentError(error))
+            {
+                failures.Add($"Could not open {Path.GetFileName(path)}: {error.Message}");
+            }
         }
+        ReportErrors("Open Project", failures);
     }
 
     internal void OpenProject(string path)
@@ -182,9 +191,6 @@ public partial class MainWindow
     private static bool IsDocumentError(Exception error) => error is IOException or UnauthorizedAccessException or
         ArgumentException or NotSupportedException or JsonException or InvalidDataException;
 
-    private void ReportError(string title, Exception error) => MessageBox.Show(this, error.Message, title,
-        MessageBoxButton.OK, MessageBoxImage.Error);
-
     private void MarkDirty()
     {
         if (_switching || _active is not { } tab)
@@ -241,7 +247,7 @@ public partial class MainWindow
             DeleteNodes(nodes);
     }
 
-    internal void PasteNodes(Action<Exception>? reportError = null)
+    private void PasteNodes()
     {
         if (_active is null || _clipboard is not { Data.Nodes.Length: > 0 } clipboard)
             return;
@@ -259,10 +265,7 @@ public partial class MainWindow
         }
         catch (Exception error) when (IsDocumentError(error))
         {
-            if (reportError is null)
-                ReportError("Paste Nodes", error);
-            else
-                reportError(error);
+            ReportError("Paste Nodes", error);
             return;
         }
         Editor.SelectedItem = null;

@@ -39,12 +39,123 @@ public sealed class ValueTests
     [InlineData("abs", "-2.5", null, "2.5")]
     [InlineData("abs", "2.5", null, "2.5")]
     [InlineData("abs", "0", null, "0")]
-    public void OperatorsEvaluateScalarLiterals(string kind, string left, string? right, string expected)
+    [InlineData("compare", "1.0", "1", "true")]
+    [InlineData("compare", "2", "1", "true", "Number", "InputA != InputB")]
+    [InlineData("compare", "1", "2", "true", "Number", "InputA < InputB")]
+    [InlineData("compare", "2", "2", "true", "Number", "InputA <= InputB")]
+    [InlineData("compare", "2", "1", "true", "Number", "InputA > InputB")]
+    [InlineData("compare", "1", "2", "false", "Number", "InputA >= InputB")]
+    [InlineData("compare", "ALPHA", "alpha", "true", "String", "InputA == InputB")]
+    [InlineData("compare", "3", "3", "true", "Number", "InputA==InputB")]
+    [InlineData("compare", "false", "true", "true", "Boolean", "InputA < InputB")]
+    [InlineData("compare", "false", "true", "true", "Boolean", "!InputA == InputB")]
+    [InlineData("compare", "0.5", "unused", "true", "Number", "InputA!=1")]
+    [InlineData("compare", "other", "extension", "false", "String", "InputB != 'Extension'")]
+    [InlineData("compare", "ignored", "a == b", "true", "String", "InputB == \"a == b\"")]
+    [InlineData("compare", "unused", "unused", "true", "Number", "-1.5e1 <= +2")]
+    [InlineData("compare", "unused", "unused", "true", "Number", "!false == true")]
+    public void OperatorsEvaluateScalarLiterals(string kind, string left, string? right, string expected,
+        string? compareType = null, string? condition = null)
     {
-        var graph = new GraphData([Operator(kind, left, right)], []);
+        var node = Operator(kind, left, right);
+        if (compareType is not null)
+        {
+            node.Parameters["type"] = compareType;
+            node.Parameters["condition"] = condition!;
+        }
+        var graph = new GraphData([node], []);
         var result = WorkflowRunner.Run(graph, Folder, Folder)[0];
         Assert.Null(result.Error);
         Assert.Equal(expected, result.Scalar);
+    }
+
+    [Theory]
+    [InlineData("String", "text")]
+    [InlineData("Boolean", "false")]
+    public void CompareReportsExactPreviewErrorForMismatchedTypes(string type, string value)
+    {
+        var node = Operator("compare", value, value);
+        node.Parameters["type"] = type;
+        node.Parameters["condition"] = "InputA != 1";
+        var preview = WorkflowRunner.Preview(new([node], []), Folder, Folder)[0];
+        Assert.Equal("Unmatching types", preview.Error);
+        Assert.Null(preview.Scalar);
+    }
+
+    [Fact]
+    public void CompareIgnoresAFailedNumberWireWhenOnlyInputAIsReferenced()
+    {
+        var node = Operator("compare", "2", "0");
+        node.Parameters["condition"] = "InputA != 1";
+        var graph = new GraphData([node, new("variable", 0, 0, new() { ["value"] = "not a number" }, PortType.Number)],
+            [new(1, 0, "value", "right")]);
+        var preview = WorkflowRunner.Preview(graph, Folder, Folder);
+        Assert.NotNull(preview[1].Error);
+        Assert.Null(preview[0].Error);
+        Assert.Equal("true", preview[0].Scalar);
+    }
+
+    [Theory]
+    [InlineData("InputA = InputB")]
+    [InlineData("InputA == InputB || true")]
+    [InlineData("Unknown == 0")]
+    [InlineData("InputA == 'unterminated")]
+    public void CompareRejectsUnsupportedConditionSyntax(string condition)
+    {
+        var node = Operator("compare", "2", "1");
+        node.Parameters["condition"] = condition;
+        var result = WorkflowRunner.Preview(new([node], []), Folder, Folder)[0];
+        Assert.StartsWith("Use OPERAND OPERATOR OPERAND.", result.Error);
+        Assert.Null(result.Scalar);
+    }
+
+    [Fact]
+    public void CompareReadsAConditionInsteadOfAnOperatorIndex()
+    {
+        var node = Operator("compare", "2", "1");
+        node.Parameters["condition"] = "InputA > InputB";
+        var result = WorkflowRunner.Preview(new([node], []), Folder, Folder)[0];
+        Assert.Null(result.Error);
+        Assert.Equal("true", result.Scalar);
+    }
+
+    [Fact]
+    public void CompareBroadcastsAScalarWithoutChangingSeriesRowSources()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var (graph, a, b) = SeriesGraph(folder.FullName, "compare", "0");
+            graph.Nodes[4].Parameters["condition"] = "InputA > 0";
+            var result = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName)[4];
+            Assert.Equal([new ValueRow(a, false), new ValueRow(b, true)], result.Series!.Rows);
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void CompareUsesInputASeriesForProvenanceWhenTheConditionStartsWithInputB()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var left = folder.CreateSubdirectory("left");
+            var right = folder.CreateSubdirectory("right");
+            var leftFile = Path.Combine(left.FullName, "a.txt");
+            File.WriteAllBytes(leftFile, new byte[2]);
+            File.WriteAllBytes(Path.Combine(right.FullName, "b.txt"), new byte[1]);
+            var graph = new GraphData([
+                new("goto", 0, 0, new() { ["value"] = left.FullName }),
+                new("read-property", 0, 0, new() { ["value"] = "System.Size", ["attribute"] = "A" }),
+                new("goto", 0, 0, new() { ["value"] = right.FullName }),
+                new("read-property", 0, 0, new() { ["value"] = "System.Size", ["attribute"] = "B" }),
+                new("compare", 0, 0, new() { ["value"] = "0", ["right"] = "0", ["condition"] = "InputB < InputA" })
+            ], [new(0, 1, "files", "files"), new(2, 3, "files", "files"),
+                new(1, 4, "attribute", "value"), new(3, 4, "attribute", "right")]);
+            var result = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName)[4];
+            Assert.Equal(new ValueRow(leftFile, true), Assert.Single(result.Series!.Rows));
+        }
+        finally { folder.Delete(recursive: true); }
     }
 
     [Fact]

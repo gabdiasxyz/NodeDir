@@ -1,6 +1,9 @@
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
+using System.Windows.Threading;
 using Nodify;
 
 namespace NodeDir.Desktop.Tests;
@@ -92,6 +95,110 @@ public sealed class ProjectTests
     public Task CrossProjectPasteRejectsComputedFoldersWithoutInsertingNodes() => RunOnSta(VerifyCrossProjectPaste);
 
     [Fact]
+    public Task RejectedCollapseShowsANonModalErrorBanner() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            // Check the in-app surface before invoking the command, so a modal regression
+            // on the original implementation cannot leave this test waiting for input.
+            var banner = Assert.IsType<Border>(window.FindName("ErrorBanner"));
+            Assert.Equal(Visibility.Collapsed, banner.Visibility);
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var branch = graph.Add("branch");
+            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            editor.SelectedItems!.Add(branch);
+            var expected = Assert.Throws<InvalidDataException>(() => graph.Collapse([branch])).Message;
+            ClickMenu(window, "Collapse");
+
+            Assert.Equal(Visibility.Visible, banner.Visibility);
+            Assert.Equal(VerticalAlignment.Bottom, banner.VerticalAlignment);
+            Assert.False(banner.IsHitTestVisible);
+            var text = Assert.IsType<TextBlock>(banner.Child);
+            Assert.Collection(text.Inlines,
+                prefix =>
+                {
+                    var label = Assert.IsType<Run>(prefix);
+                    Assert.Equal("ERROR:", label.Text);
+                    Assert.Equal(FontWeights.Bold, label.FontWeight);
+                },
+                message => Assert.Equal(" " + expected, Assert.IsType<Run>(message).Text));
+            Assert.Same(branch, Assert.Single(graph.Nodes));
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public Task OpeningMultipleProjectsReportsEachFailureAndOpensValidFiles() => RunOnSta(() =>
+    {
+        var fixture = Directory.CreateTempSubdirectory("nodedir-open-batch-");
+        var window = new MainWindow
+        {
+            ShowActivated = false, ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.Manual, Left = -10000, Top = -10000
+        };
+        try
+        {
+            var first = Path.Combine(fixture.FullName, "Broken First.ndir");
+            var valid = Path.Combine(fixture.FullName, "Valid.ndir");
+            var last = Path.Combine(fixture.FullName, "Broken Last.ndir");
+            File.WriteAllText(first, "{");
+            File.WriteAllText(last, "{");
+            var graph = new WorkflowGraph();
+            graph.Add("add");
+            ProjectFile.Save(valid, graph, new());
+            window.Show();
+
+            window.OpenProjects([first, valid, last]);
+
+            Assert.Equal("add", Assert.Single(Assert.IsType<WorkflowGraph>(window.DataContext).Nodes).Definition.Id);
+            Assert.Equal(2, Assert.IsType<ListBox>(window.FindName("ProjectTabs")).Items.Count);
+            var message = Assert.IsType<Run>(window.FindName("ErrorBannerMessage"));
+            Assert.Contains("Broken First.ndir", message.Text);
+            PumpUntil(() => message.Text.Contains("Broken Last.ndir", StringComparison.Ordinal), TimeSpan.FromSeconds(6));
+        }
+        finally
+        {
+            window.Close();
+            fixture.Delete(recursive: true);
+        }
+    });
+
+    [Fact]
+    public Task RepeatedErrorsRestartTheBannerLifetime() => RunOnSta(() =>
+    {
+        var window = new MainWindow
+        {
+            ShowActivated = false, ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.Manual, Left = -10000, Top = -10000
+        };
+        try
+        {
+            window.Show();
+            var banner = Assert.IsType<Border>(window.FindName("ErrorBanner"));
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            editor.SelectedItems!.Add(graph.Add("branch"));
+
+            ClickMenu(window, "Collapse");
+            Assert.True(banner.HasAnimatedProperties);
+            PumpUntil(() => banner.Opacity == 1, TimeSpan.FromSeconds(2));
+            var elapsed = Stopwatch.StartNew();
+            PumpUntil(() => elapsed.Elapsed >= TimeSpan.FromSeconds(1.5), TimeSpan.FromSeconds(2));
+            ClickMenu(window, "Collapse");
+
+            // Check after the first notification would have expired, while the second is still holding.
+            PumpUntil(() => elapsed.Elapsed >= TimeSpan.FromSeconds(3.45), TimeSpan.FromSeconds(3));
+            Assert.Equal(Visibility.Visible, banner.Visibility);
+            Assert.Equal(1, banner.Opacity);
+            PumpUntil(() => banner.Opacity is > 0 and < 1, TimeSpan.FromSeconds(2));
+            PumpUntil(() => banner.Visibility == Visibility.Collapsed, TimeSpan.FromSeconds(2));
+            Assert.False(banner.HasAnimatedProperties);
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
     public Task SavingKeepsUndoAndRedoUntilTheProjectIsClosed() => RunOnSta(() =>
     {
         var fixture = Directory.CreateTempSubdirectory("nodedir-session-history-");
@@ -134,9 +241,7 @@ public sealed class ProjectTests
             Assert.Equal(3, document.RootElement.GetProperty("version").GetInt32());
 
             WorkflowGraph Current() => Assert.IsType<WorkflowGraph>(window.DataContext);
-            void Click(string tag) => Assert.IsType<Menu>(window.FindName("MainMenu")).Items.OfType<MenuItem>()
-                .SelectMany(item => item.Items.OfType<MenuItem>()).Single(item => Equals(item.Tag, tag))
-                .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            void Click(string tag) => ClickMenu(window, tag);
         }
         finally { window.Close(); fixture.Delete(recursive: true); }
     });
@@ -153,6 +258,25 @@ public sealed class ProjectTests
         thread.Start();
         await completed.Task.WaitAsync(TimeSpan.FromSeconds(10));
     }
+
+    private static void PumpUntil(Func<bool> condition, TimeSpan timeout)
+    {
+        if (condition())
+            return;
+        var elapsed = Stopwatch.StartNew();
+        var frame = new DispatcherFrame();
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+        timer.Tick += (_, _) => { if (condition() || elapsed.Elapsed >= timeout) frame.Continue = false; };
+        timer.Start();
+        try { Dispatcher.PushFrame(frame); }
+        finally { timer.Stop(); }
+        Assert.True(condition());
+    }
+
+    private static void ClickMenu(MainWindow window, string tag) =>
+        Assert.IsType<Menu>(window.FindName("MainMenu")).Items.OfType<MenuItem>()
+            .SelectMany(item => item.Items.OfType<MenuItem>()).Single(item => Equals(item.Tag, tag))
+            .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
 
     private static void VerifyCrossProjectPaste()
     {
@@ -184,15 +308,13 @@ public sealed class ProjectTests
             Assert.NotNull(selection);
             foreach (var card in current.Nodes)
                 selection.Add(card);
-            var menu = Assert.IsType<Menu>(window.FindName("MainMenu"));
-            var copy = menu.Items.OfType<MenuItem>().SelectMany(section => section.Items.OfType<MenuItem>())
-                .Single(item => Equals(item.Tag, "Copy"));
-            copy.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            ClickMenu(window, "Copy");
 
             window.OpenProject(targetPath);
-            Exception? error = null;
-            window.PasteNodes(failure => error = failure);
-            Assert.Contains("computed folder paths", Assert.IsType<InvalidDataException>(error).Message);
+            ClickMenu(window, "Paste");
+            var banner = Assert.IsType<Border>(window.FindName("ErrorBanner"));
+            Assert.Equal(Visibility.Visible, banner.Visibility);
+            Assert.Contains("computed folder paths", Assert.IsType<Run>(window.FindName("ErrorBannerMessage")).Text);
             var receiving = Assert.IsType<WorkflowGraph>(window.DataContext);
             Assert.Empty(receiving.Nodes);
             Assert.Empty(receiving.Links);

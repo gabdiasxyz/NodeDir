@@ -1732,6 +1732,158 @@ public sealed class EditorTests
     });
 
     [Fact]
+    public Task BranchPreviewDistinguishesInactiveFromAnActiveEmptySelection() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-branch-preview-");
+        var window = new MainWindow();
+        try
+        {
+            var input = folder.CreateSubdirectory("empty");
+            var graph = new WorkflowGraph();
+            var source = graph.Add("goto");
+            source.Value = input.FullName;
+            var branch = graph.Add("branch");
+            var remove = graph.Add("remove");
+            var copy = graph.Add("copy");
+            copy.Value = "out";
+            Assert.True(graph.Connect(source.Output, branch.Input));
+            Assert.True(graph.Connect(branch.Output, remove.Input));
+            Assert.True(graph.Connect(branch.OutputPort("false")!, copy.Input));
+            var project = Path.Combine(folder.FullName, "Branch.ndir");
+            ProjectFile.Save(project, graph, new(AutomaticPreview: false), folder.FullName);
+            window.OpenProject(project);
+            var active = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var status = Assert.IsType<TextBlock>(window.FindName("PreviewStatus"));
+            var message = Assert.IsType<TextBlock>(window.FindName("PreviewMessage"));
+            var rows = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+            PumpUntil(window.Dispatcher, () => editor.Items.Contains(active.Nodes[1]));
+            editor.SelectedItem = active.Nodes[1];
+            var manual = Assert.IsType<MenuItem>(window.FindName("RunButton"));
+            manual.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            PumpUntil(window.Dispatcher, () => status.Text != "Recalculating…" && !status.Text.Contains("Run Preview"));
+            Assert.Equal("False arm active", status.Text);
+            Assert.Equal(new[] { "True (inactive)", "False (0)" }, rows.Items.Cast<PreviewRow>().Select(row => row.Text));
+            editor.SelectedItem = active.Nodes[2];
+            Assert.Equal("Inactive", status.Text);
+            Assert.Empty(message.Text);
+            Assert.Empty(rows.Items);
+            editor.SelectedItem = active.Nodes[3];
+            Assert.Equal("No matching files", status.Text);
+            Assert.False(Directory.Exists(Path.Combine(folder.FullName, "out")));
+        }
+        finally
+        {
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Fact]
+    public Task CompareUsesTheSameConditionTextEditorAsSplit() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var graph = new WorkflowGraph();
+            var compare = graph.Add("compare");
+            var split = graph.Add("split");
+            var nodeTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode"));
+            var comparePresenter = new ContentPresenter { Content = compare, ContentTemplate = nodeTemplate };
+            var splitPresenter = new ContentPresenter { Content = split, ContentTemplate = nodeTemplate };
+            Arrange(comparePresenter);
+            Arrange(splitPresenter);
+
+            var condition = ConditionEditor(comparePresenter);
+            Assert.Same(ConditionEditor(splitPresenter).Style.BasedOn, condition.Style.BasedOn);
+            Assert.Equal("InputA == InputB", condition.Text);
+            condition.SetCurrentValue(TextBox.TextProperty, "InputA != 1");
+            Assert.Equal("InputA != 1", compare.CaptureNode().Parameters["condition"]);
+            Assert.Equal(new[] { "INPUT A", "INPUT B" }, compare.Inputs.Select(port => port.Label));
+            Assert.Null(compare.InputPort("condition"));
+            Assert.DoesNotContain(compare.Fields, field => field.Definition.Id == "operation");
+        }
+        finally { window.Close(); }
+
+        static NodeParameterTextBox ConditionEditor(ContentPresenter presenter) =>
+            Assert.Single(VisualDescendants(presenter).OfType<NodeParameterTextBox>(),
+                box => box.DataContext is NodeField { DisplayLabel: "CONDITION" } &&
+                    box.Parent is StackPanel { Visibility: Visibility.Visible });
+    });
+
+    [Fact]
+    public Task CompareTypeChangesResetOperandsInOneUndoStep() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var compare = graph.Add("compare");
+            NodeField Field(NodeCard node, string id) => node.Fields.Single(field => field.Definition.Id == id);
+            Field(compare, "type").Value = "Boolean";
+            Field(compare, "value").Value = "true";
+            var flag = graph.Add(NodeKind.Variable);
+            flag.VariableType = PortType.Boolean;
+            Assert.True(graph.Connect(flag.Output, compare.ValuePort));
+            Field(compare, "type").Value = "String";
+            Assert.Equal("", compare.Value);
+            Assert.Equal("", Field(compare, "right").Value);
+            Assert.Empty(graph.Links);
+
+            ClickAction(window, "Undo");
+            graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            compare = graph.Nodes[0];
+            Assert.Equal("Boolean", Field(compare, "type").Value);
+            Assert.Equal("true", compare.Value);
+            Assert.Equal("false", Field(compare, "right").Value);
+            Assert.Same(compare.ValuePort, Assert.Single(graph.Links).To);
+
+            ClickAction(window, "Redo");
+            graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            compare = graph.Nodes[0];
+            Assert.Equal("String", Field(compare, "type").Value);
+            Assert.Equal("", compare.Value);
+            Assert.Empty(graph.Links);
+            compare.Value = "preserve me only until the next type change";
+            Field(compare, "type").Value = "Number";
+            Assert.Equal("0", compare.Value);
+            Assert.Equal("0", Field(compare, "right").Value);
+            Field(compare, "type").Value = "Boolean";
+            Assert.Equal("false", compare.Value);
+            Assert.Equal("false", Field(compare, "right").Value);
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public Task BranchRetypesItsSelectionPortsWithoutDisconnectingTheCondition() => RunOnSta(() =>
+    {
+        var graph = new WorkflowGraph();
+        var branch = graph.Add("branch");
+        var scan = graph.Add("scan");
+        var compare = graph.Add("compare");
+        var count = graph.Add("count-files");
+        Assert.True(graph.Connect(scan.Output, branch.Input));
+        Assert.True(graph.Connect(compare.Output, branch.InputPort("condition")!));
+        Assert.True(graph.Connect(branch.OutputPort("false")!, count.Input));
+        var input = branch.Input;
+        var outputs = branch.Outputs.ToArray();
+
+        branch.Fields.Single(field => field.Definition.Id == "type").SelectedChoiceIndex = 1;
+        Assert.Same(input, branch.Input);
+        Assert.Equal(PortType.FileGroups, input.Type);
+        foreach (var port in outputs)
+        {
+            Assert.Same(port, branch.OutputPort(port.Id));
+            Assert.Equal(PortType.FileGroups, port.Type);
+        }
+        Assert.Same(compare.Output, Assert.Single(graph.Links).From);
+        var group = graph.Add("group");
+        Assert.True(graph.Connect(group.Output, input));
+        Assert.Equal("File Groups", graph.CaptureData().Nodes[0].Parameters["type"]);
+    });
+
+    [Fact]
     public Task NodeTitleAndPaletteUseCenteredIconImages() => RunOnSta(() =>
     {
         var window = new MainWindow();

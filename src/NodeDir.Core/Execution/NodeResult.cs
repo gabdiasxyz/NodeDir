@@ -22,6 +22,15 @@ public sealed record FileGroup(string Name, NodeResult Selection)
 
 public sealed record NodeResult(IReadOnlyList<string> Files, string? Error = null, string? Warning = null, string? Scalar = null)
 {
+    // For a multi-output node this is the status of the primary output, not all ports.
+    public bool IsInactive { get; init; }
+    internal static NodeResult Inactive { get; } = new([]) { IsInactive = true };
+
+    internal NodeResult AsSelection() => this with
+    {
+        Effect = null, InvalidatedPaths = [], PlannedRemovals = [], PlannedRemovalAttributes = [], Children = null,
+        Ports = new Dictionary<string, NodeResult>()
+    };
     public IReadOnlyList<FileGroup> Groups { get; init; } = [];
     internal int? SelectionEpoch { get; init; }
     public ValueSeries? Series { get; init; }

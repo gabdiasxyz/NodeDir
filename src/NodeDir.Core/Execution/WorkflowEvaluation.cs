@@ -2,7 +2,7 @@ using System.Runtime.InteropServices;
 
 namespace NodeDir.Core;
 
-internal sealed class WorkflowEvaluation(string defaultFolder, string pathBase, bool execute, CancellationToken token)
+internal sealed partial class WorkflowEvaluation(string defaultFolder, string pathBase, bool execute, CancellationToken token)
 {
     private readonly FileEntryKeys _keys = new();
     private PathReservations? _preview;
@@ -15,20 +15,32 @@ internal sealed class WorkflowEvaluation(string defaultFolder, string pathBase, 
     public IReadOnlyDictionary<int, NodeResult> Evaluate(GraphData graph)
     {
         graph.Validate();
-        var plan = Compile(graph, token);
+        var conditional = graph.HasBranch;
+        var plan = Compile(graph, token, conditional);
         _preview = execute ? null : new(_keys);
-        return Run(plan, new Dictionary<string, Signal>()).Results;
+        return conditional ? RunConditional(plan) : Run(plan, new Dictionary<string, Signal>()).Results;
     }
 
-    private static Plan Compile(GraphData graph, CancellationToken token)
+    private static Plan Compile(GraphData graph, CancellationToken token, bool conditional = false)
     {
         token.ThrowIfCancellationRequested();
-        var nodes = graph.Nodes.Select(node => new Settings(node, GraphPorts.Describe(node), GraphPorts.Inputs(node), GraphPorts.Outputs(node),
-            node.Network is { } network ? Compile(network, token) : null)).ToArray();
-        var inputs = graph.Links.ToDictionary(link => (link.To, link.Target));
+        var nodes = graph.Nodes.Select(node =>
+        {
+            var definition = GraphPorts.Describe(node);
+            var inputs = GraphPorts.Inputs(node);
+            if (definition.ReferencedInputs?.Invoke(node.Parameters) is { } referenced)
+                inputs = inputs.Where(port => referenced.Contains(port.Id)).ToArray();
+            return new Settings(node, definition, inputs, GraphPorts.Outputs(node),
+                node.Network is { } network ? Compile(network, token, conditional) : null);
+        }).ToArray();
+        var activeLinks = graph.Links.Where(link => nodes[link.To].Inputs.Any(port => port.Id == link.Target)).ToArray();
+        var inputs = activeLinks.ToDictionary(link => (link.To, link.Target));
         var savedOrder = Enumerable.Range(0, nodes.Length);
-        var roots = RunQueueSchedule.Plan(graph, token)?.Concat(savedOrder) ?? savedOrder;
-        return new(nodes, inputs, roots);
+        var queue = RunQueueSchedule.Plan(graph with { Links = activeLinks }, token, conditional);
+        var roots = queue?.Roots.Concat(savedOrder) ?? savedOrder;
+        // An ignored wire must not turn its producer into an independent terminal in a conditional run.
+        var producers = graph.Links.Select(link => link.From).ToHashSet();
+        return new(nodes, inputs, roots.ToArray(), producers, queue?.Priorities);
     }
 
     internal static void ValidateCollapseOrder(GraphData original, GraphData candidate, int[] selected)
@@ -185,14 +197,14 @@ internal sealed class WorkflowEvaluation(string defaultFolder, string pathBase, 
             if (node.Kind == GraphPorts.Input)
             {
                 var signal = external[node.Port!.Id];
-                Complete(data, BoundaryResult(signal.Result), signal.Epoch);
+                Complete(data, signal.Result.AsSelection(), signal.Epoch);
                 return;
             }
             if (node.Kind == GraphPorts.Output)
             {
                 var signal = frame.Inputs.GetValueOrDefault(GraphPorts.Boundary) ?? new(new([], $"Connect {node.Port!.Label} to Output."), _epoch);
                 exports.Add(node.Port!.Id, signal);
-                Complete(data, BoundaryResult(signal.Result), signal.Epoch);
+                Complete(data, signal.Result.AsSelection(), signal.Epoch);
                 return;
             }
             if (data.Child is { } child)
@@ -203,92 +215,101 @@ internal sealed class WorkflowEvaluation(string defaultFolder, string pathBase, 
                             : new([], Scalar: node.Parameters[port.Id]), _epoch));
                 var inner = Run(child, frame.Inputs);
                 var primary = data.Outputs.FirstOrDefault() is { } first ? inner.Exports[first.Id].Result : new NodeResult([]);
-                // Keep child effects out of the parent result; reporting walks the actual operators once.
-                var result = primary with { Effect = null, InvalidatedPaths = [], Children = inner.Results,
-                    PlannedRemovals = _preview is null ? [] : inner.Results.Values.SelectMany(output => output.PlannedRemovals).ToArray(),
-                    PlannedRemovalAttributes = _preview is null ? [] : inner.Results.Values.SelectMany(output => output.PlannedRemovalAttributes).ToArray(),
-                    Ports = inner.Exports.ToDictionary(pair => pair.Key, pair => pair.Value.Result) };
+                var result = SubnetResult(primary, inner.Results, inner.Exports);
                 Complete(data, result, _epoch, inner.Exports);
                 return;
             }
 
-            var file = frame.Inputs.GetValueOrDefault(data.Definition.InputId);
-            var isQueue = node.Kind == RunQueueNode.Id;
-            if (!isQueue && _deferredMutation && frame.Inputs.Values.Any(signal => signal.Result.Files.Count > 0))
+            var evaluated = EvaluateOperator(data, frame.Inputs);
+            Complete(data, evaluated.Result, evaluated.Epoch);
+        }
+    }
+
+    private NodeResult SubnetResult(NodeResult primary, Dictionary<int, NodeResult> results, Dictionary<string, Signal> exports) =>
+        primary with
+        {
+            // Keep child effects out of the wrapper; reporting walks actual operators once.
+            Effect = null, InvalidatedPaths = [], Children = results,
+            PlannedRemovals = _preview is null ? [] : results.Values.SelectMany(output => output.PlannedRemovals).ToArray(),
+            PlannedRemovalAttributes = _preview is null ? [] : results.Values.SelectMany(output => output.PlannedRemovalAttributes).ToArray(),
+            Ports = exports.ToDictionary(pair => pair.Key, pair => pair.Value.Result)
+        };
+
+    private Signal EvaluateOperator(Settings data, IReadOnlyDictionary<string, Signal> inputs)
+    {
+        var node = data.Node;
+        var file = inputs.GetValueOrDefault(data.Definition.InputId);
+        var isQueue = node.Kind == RunQueueNode.Id;
+        if (!isQueue && node.Kind != BranchNode.Id && _deferredMutation && inputs.Values.Any(signal => signal.Result.Files.Count > 0))
+        {
+            return new(Defer(data, AfterDeferred), _epoch);
+        }
+        var parameters = data.Definition.Parameters.ToDictionary(p => p.Id, p => node.Parameters.GetValueOrDefault(p.Id, p.DefaultValue));
+        var seriesInputs = new Dictionary<string, ValueSeries>();
+        foreach (var parameter in data.Definition.Parameters)
+            if (inputs.TryGetValue(parameter.Id, out var input))
             {
-                Complete(data, Defer(data, AfterDeferred), _epoch);
-                return;
-            }
-            var parameters = data.Definition.Parameters.ToDictionary(p => p.Id, p => node.Parameters.GetValueOrDefault(p.Id, p.DefaultValue));
-            var seriesInputs = new Dictionary<string, ValueSeries>();
-            foreach (var parameter in data.Definition.Parameters)
-                if (frame.Inputs.TryGetValue(parameter.Id, out var input))
+                if (input.Result.Series is { } series)
                 {
-                    if (input.Result.Series is { } series)
+                    if (!parameter.AcceptsSeries)
                     {
-                        if (!parameter.AcceptsSeries)
-                        {
-                            Complete(data, new([], $"{parameter.Label} requires a scalar value, not a per-file series."), _epoch);
-                            return;
-                        }
-                        seriesInputs.Add(parameter.Id, series);
-                        continue;
+                        return new(new([], $"{parameter.Label} requires a scalar value, not a per-file series."), _epoch);
                     }
-                    if (input.Result.Scalar is not { } scalar)
-                    {
-                        Complete(data, new([], $"No value for {parameter.Label}."), _epoch);
-                        return;
-                    }
-                    if (parameter.Type == PortType.Number && parameter.Choices is { } choices && !parameter.AcceptsChoiceValue(scalar))
-                    {
-                        Complete(data, new([], $"{parameter.Label} requires a whole-number index from 0 to {choices.Count - 1}."), _epoch);
-                        return;
-                    }
-                    parameters[parameter.Id] = scalar;
+                    seriesInputs.Add(parameter.Id, series);
+                    continue;
                 }
-            try
-            {
-                var result = data.Definition.Evaluate(new(defaultFolder, pathBase, parameters, file?.Result, _preview, token,
-                    file is null ? null : path => IsCurrent(path, file.Epoch), node.VariableType, execute ? null : ReadPreviewFolder)
+                if (input.Result.Scalar is not { } scalar)
                 {
-                    ValueTypes = data.Definition.Parameters.ToDictionary(p => p.Id, p => p.Type),
-                    SeriesInputs = seriesInputs,
-                    FileSelectionEpoch = file?.Epoch ?? _epoch,
-                    CurrentEpoch = _epoch,
-                    IsCurrentAtEpoch = IsCurrent,
-                    FileKey = _keys.GetKey,
-                    OutputTypes = data.Outputs.ToDictionary(p => p.Id, p => p.Type),
-                    ExtraInputs = data.Definition.ExtraInputs?.Where(port => frame.Inputs.ContainsKey(port.Id))
-                        .ToDictionary(port => port.Id, port => port.Type == PortType.Files
-                            ? CurrentSelection(frame.Inputs[port.Id]) : frame.Inputs[port.Id].Result)
-                });
-                if (result.InvalidatedPaths.Count > 0)
-                {
-                    _epoch++;
-                    foreach (var path in result.InvalidatedPaths)
-                        _lastChange[_keys.GetKey(path)] = _epoch;
+                    return new(new([], $"No value for {parameter.Label}."), _epoch);
                 }
-                if (!execute && result.Effect is not null)
-                    foreach (var path in result.InvalidatedPaths.Concat(result.Files.Where(path => result.PlannedFiles?.Contains(path) == true)))
-                        _changedFolders.Add(_keys.GetFolderKey(Path.GetDirectoryName(path)!));
-                if (result.Ports.Count > 0)
-                    result = result with { Ports = result.Ports.ToDictionary(pair => pair.Key,
-                        pair => pair.Value is { RelatedFiles: not null, RelatedEpoch: null, RelatedSourceEpochs: null }
-                            ? pair.Value with { RelatedEpoch = _epoch } : pair.Value) };
-                Complete(data, result, result.SelectionEpoch ?? (isQueue ? file?.Epoch ?? _epoch : _epoch));
+                if (parameter.Type == PortType.Number && parameter.Choices is { } choices && !parameter.AcceptsChoiceValue(scalar))
+                {
+                    return new(new([], $"{parameter.Label} requires a whole-number index from 0 to {choices.Count - 1}."), _epoch);
+                }
+                parameters[parameter.Id] = scalar;
             }
-            catch (PreviewDeferredException error) when (!execute)
+        try
+        {
+            var result = data.Definition.Evaluate(new(defaultFolder, pathBase, parameters, file?.Result, _preview, token,
+                file is null ? null : path => IsCurrent(path, file.Epoch), node.VariableType, execute ? null : ReadPreviewFolder)
             {
-                Complete(data, Defer(data, error.Message), _epoch);
-            }
-            catch (Exception error) when (error is FormatException or ArithmeticException)
+                ValueTypes = data.Definition.Parameters.ToDictionary(p => p.Id, p => p.Type),
+                SeriesInputs = seriesInputs,
+                FileSelectionEpoch = file?.Epoch ?? _epoch,
+                CurrentEpoch = _epoch,
+                IsCurrentAtEpoch = IsCurrent,
+                FileKey = _keys.GetKey,
+                OutputTypes = data.Outputs.ToDictionary(p => p.Id, p => p.Type),
+                ExtraInputs = data.Definition.ExtraInputs?.Where(port => inputs.ContainsKey(port.Id))
+                    .ToDictionary(port => port.Id, port => port.Type == PortType.Files
+                        ? CurrentSelection(inputs[port.Id]) : inputs[port.Id].Result)
+            });
+            if (result.InvalidatedPaths.Count > 0)
             {
-                Complete(data, new([], error.Message), _epoch);
+                _epoch++;
+                foreach (var path in result.InvalidatedPaths)
+                    _lastChange[_keys.GetKey(path)] = _epoch;
             }
-            catch (Exception error) when (IsFileError(error))
-            {
-                Complete(data, new([], error.GetBaseException().Message), _epoch);
-            }
+            if (!execute && result.Effect is not null)
+                foreach (var path in result.InvalidatedPaths.Concat(result.Files.Where(path => result.PlannedFiles?.Contains(path) == true)))
+                    _changedFolders.Add(_keys.GetFolderKey(Path.GetDirectoryName(path)!));
+            if (result.Ports.Count > 0)
+                result = result with { Ports = result.Ports.ToDictionary(pair => pair.Key,
+                    pair => pair.Value is { RelatedFiles: not null, RelatedEpoch: null, RelatedSourceEpochs: null }
+                        ? pair.Value with { RelatedEpoch = _epoch } : pair.Value) };
+            return new(result, result.SelectionEpoch ?? (isQueue ? file?.Epoch ?? _epoch : _epoch));
+        }
+        catch (PreviewDeferredException error) when (!execute)
+        {
+            return new(Defer(data, error.Message), _epoch);
+        }
+        catch (Exception error) when (error is FormatException or ArithmeticException)
+        {
+            return new(new([], error.Message), _epoch);
+        }
+        catch (Exception error) when (IsFileError(error))
+        {
+            return new(new([], error.GetBaseException().Message), _epoch);
         }
     }
 
@@ -301,11 +322,6 @@ internal sealed class WorkflowEvaluation(string defaultFolder, string pathBase, 
     }
 
     private bool IsCurrent(string file, int epoch) => _lastChange.GetValueOrDefault(_keys.GetKey(file)) <= epoch;
-
-    private static NodeResult BoundaryResult(NodeResult result) => result with
-    {
-        Effect = null, InvalidatedPaths = [], PlannedRemovals = [], PlannedRemovalAttributes = [], Children = null, Ports = new Dictionary<string, NodeResult>()
-    };
 
     private IReadOnlyList<string> ReadPreviewFolder(string folder)
     {
@@ -333,7 +349,8 @@ internal sealed class WorkflowEvaluation(string defaultFolder, string pathBase, 
     {
         public bool ShortCircuitsInputs => Child is null && Node.Kind != GraphPorts.Output;
     }
-    private sealed record Plan(Settings[] Nodes, Dictionary<(int, string), SavedLink> Links, IEnumerable<int> Roots);
+    private sealed record Plan(Settings[] Nodes, Dictionary<(int, string), SavedLink> Links, int[] Roots,
+        HashSet<int> Producers, int?[]? QueuePriorities);
     private sealed record Signal(NodeResult Result, int Epoch);
     private sealed record NetworkResult(Dictionary<int, NodeResult> Results, Dictionary<string, Signal> Exports);
     private sealed class Frame(int node)

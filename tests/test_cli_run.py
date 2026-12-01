@@ -42,6 +42,32 @@ class ProjectRunTests(unittest.TestCase):
     def copy_graph(self):
         return [node('goto', './input'), node('copy', './output')], [link(0, 1)]
 
+    def test_branch_only_runs_effects_selected_by_compare_in_a_saved_project(self):
+        for condition in ('true', 'false'):
+            with self.subTest(condition=condition):
+                self.original.write_bytes(b'original contents')
+                nodes = [node('goto', './input'),
+                         {'kind': 'branch', 'parameters': {'condition': condition}},
+                         node('copy', './output'), {'kind': 'remove', 'parameters': {}},
+                         node('compare', condition, right='false', type='Boolean', condition='InputA == true')]
+                before = self.save(nodes, [link(0, 1), link(1, 2, 'true'), link(1, 3, 'false'),
+                                           link(4, 1, 'value', 'condition')])
+                result = self.run_cli('run', self.project)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, '')
+                self.assertEqual(self.project.read_bytes(), before)
+                if condition == 'true':
+                    self.assertNotIn('Remove:', result.stdout)
+                    self.assertEqual(self.original.read_bytes(), b'original contents')
+                    copy = self.output / self.original.name
+                    self.assertEqual(copy.read_bytes(), b'original contents')
+                    copy.unlink()
+                    self.output.rmdir()
+                else:
+                    self.assertIn('1 removed.', result.stdout)
+                    self.assertFalse(self.original.exists())
+                    self.assertFalse(self.output.exists())
+
     def test_saved_file_groups_pipeline_copies_only_the_selected_group(self):
         (self.source / 'other.csv').write_bytes(b'other')
         nodes = [node('goto', './input'), node('scan', '.txt'),

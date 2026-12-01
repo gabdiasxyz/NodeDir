@@ -5,6 +5,141 @@ namespace NodeDir.Tests;
 public sealed class SubnetTests
 {
     [Fact]
+    public void BranchInsideTwoSubnetsExportsAnInactivePortWithoutResolvingTheOtherInputOfItsConsumer()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var file = Path.Combine(folder.FullName, "a.txt");
+            File.WriteAllText(file, "content");
+            var router = new SavedNode("subnet", 0, 0, new(), Name: "Router", Network: new([
+                Boundary("input", "payload"), new("branch", 0, 0, new() { ["condition"] = "false" }),
+                Boundary("output", "yes"), Boundary("output", "no")
+            ], [new(0, 1, "port", "files"), new(1, 2, "true", "port"), new(1, 3, "false", "port")]));
+            var wrapper = new SavedNode("subnet", 0, 0, new(), Name: "Wrapper", Network: new([
+                Boundary("input", "payload"), router, Boundary("output", "yes"), Boundary("output", "no")
+            ], [new(0, 1, "port", "payload"), new(1, 2, "yes", "port"), new(1, 3, "no", "port")]));
+            var graph = new GraphData([
+                new("goto", 0, 0, new() { ["value"] = "missing" }),
+                new("read-property", 0, 0, new() { ["value"] = "System.FileName", ["attribute"] = "FileName" }),
+                new("copy", 0, 0, new() { ["value"] = "never" }),
+                new("goto", 0, 0, new() { ["value"] = "." }), wrapper,
+                new("count-files", 0, 0, new())
+            ], [new(0, 1, "files", "files"), new(1, 2, "attribute", "value"), new(3, 4, "files", "payload"),
+                new(4, 2, "yes", "files"), new(4, 5, "no", "files")]);
+            var run = WorkflowRunner.Run(graph, folder.FullName, folder.FullName);
+            Assert.False(run.ContainsKey(0));
+            Assert.False(run.ContainsKey(1));
+            Assert.True(run[2].IsInactive);
+            Assert.True(run[4].Ports["yes"].IsInactive);
+            Assert.Equal([file], run[4].Ports["no"].Files);
+            Assert.Equal("1", run[5].Scalar);
+            Assert.False(Directory.Exists(Path.Combine(folder.FullName, "never")));
+        }
+        finally { folder.Delete(recursive: true); }
+
+        static SavedNode Boundary(string kind, string id) => new(kind, 0, 0, new(), Port: new(id, id, PortType.Files));
+    }
+
+    [Fact]
+    public void BranchPassesCopyProvenanceThroughNestedSubnetAndSkipsTheOtherSubnet()
+    {
+        var folder = Directory.CreateTempSubdirectory("ndir-branch-");
+        try
+        {
+            var source = Path.Combine(folder.CreateSubdirectory("in").FullName, "source.txt");
+            File.WriteAllText(source, "content");
+            var destination = Path.Combine(folder.FullName, "out", "source.txt");
+            var inner = new SavedNode("subnet", 0, 0, new(), Name: "Delete only after copy", Network: new([
+                Boundary("input", "selection"), new("remove", 0, 0, new()), Boundary("output", "result")
+            ], [new(0, 1, "port", "files"), new(1, 2, "related", "port")]));
+            var outer = new SavedNode("subnet", 0, 0, new(), Name: "Wrapper", Network: new([
+                Boundary("input", "selection"), inner, Boundary("output", "result")
+            ], [new(0, 1, "port", "selection"), new(1, 2, "result", "port")]));
+            var graph = new GraphData([
+                outer with { Name = "Inactive" }, new("goto", 0, 0, new() { ["value"] = "in" }),
+                new("copy", 0, 0, new() { ["value"] = "out" }), new("branch", 0, 0, new() { ["condition"] = "true" }),
+                new("file-set-operations", 0, 0, new() { ["operation"] = "3" }), outer
+            ], [new(1, 2, "files", "files"), new(2, 3, "copied-sources", "files"), new(3, 0, "false", "selection"),
+                new(3, 4, "false", "files"), new(3, 4, "true", "files-b"), new(4, 5, "files", "selection")]);
+            var preview = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName);
+            Assert.True(preview[0].IsInactive);
+            Assert.Null(preview[0].Children);
+            Assert.Equal([source], preview[5].PlannedRemovals);
+            Assert.Equal([destination], preview[5].Files);
+            Assert.True(File.Exists(source));
+            Assert.False(File.Exists(destination));
+
+            var run = WorkflowRunner.Run(graph, folder.FullName, folder.FullName);
+            Assert.True(run[0].IsInactive);
+            Assert.Equal([destination], run[5].Files);
+            Assert.False(File.Exists(source));
+            Assert.Equal("content", File.ReadAllText(destination));
+        }
+        finally { folder.Delete(recursive: true); }
+
+        static SavedNode Boundary(string kind, string id) => new(kind, 0, 0, new(), Port: new(id, id, PortType.Files));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ASubnetRunsOnlyDemandedExportsAndItsIndependentTerminals(bool demandRemoval)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var source = Path.Combine(folder.CreateSubdirectory("in").FullName, "a.txt");
+            File.WriteAllText(source, "keep me");
+            var destination = Path.Combine(folder.FullName, "out", "a.txt");
+            var independent = Path.Combine(folder.FullName, "independent", "a.txt");
+            var subnet = new SavedNode("subnet", 0, 0, new(), Name: "Separate exports", Network: new([
+                Boundary("input", "source"), new("copy", 0, 0, new() { ["value"] = "out" }), Boundary("output", "copied"),
+                new("remove", 0, 0, new()), Boundary("output", "removed"),
+                new("copy", 0, 0, new() { ["value"] = "independent" })
+            ], [new(0, 1, "port", "files"), new(1, 2, "files", "port"), new(0, 3, "port", "files"),
+                new(3, 4, "related", "port"), new(0, 5, "port", "files")]));
+            var graph = new GraphData([
+                new("goto", 0, 0, new() { ["value"] = "in" }), subnet, new("count-files", 0, 0, new()),
+                new("branch", 0, 0, new() { ["condition"] = "false" }),
+                new("read-property", 0, 0, new() { ["value"] = "System.FileName", ["attribute"] = "Name" }),
+                new("copy", 0, 0, new() { ["value"] = "never" }),
+                .. (demandRemoval ? new SavedNode[] { new("count-files", 0, 0, new()) } : [])
+            ], [new(0, 1, "files", "source"), new(1, 2, "copied", "files"), new(0, 3, "files", "files"),
+                new(3, 4, "true", "files"), new(4, 5, "attribute", "value"), new(1, 5, "removed", "files"),
+                .. (demandRemoval ? new SavedLink[] { new(1, 6, "removed", "files") } : [])]);
+
+            var preview = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName);
+            Verify(preview);
+            Assert.Equal(demandRemoval ? [source] : Array.Empty<string>(), preview[1].PlannedRemovals);
+            Assert.Equal("keep me", File.ReadAllText(source));
+            Assert.False(File.Exists(destination));
+            Assert.False(File.Exists(independent));
+            Verify(WorkflowRunner.Run(graph, folder.FullName, folder.FullName));
+            if (demandRemoval)
+                Assert.False(File.Exists(source));
+            else
+                Assert.Equal("keep me", File.ReadAllText(source));
+            Assert.Equal("keep me", File.ReadAllText(destination));
+            Assert.Equal("keep me", File.ReadAllText(independent));
+
+            void Verify(IReadOnlyDictionary<int, NodeResult> results)
+            {
+                Assert.Equal("1", results[2].Scalar);
+                Assert.True(results[5].IsInactive);
+                Assert.Equal(demandRemoval, results[1].Children!.ContainsKey(3));
+                Assert.Equal(demandRemoval, results[1].Ports.ContainsKey("removed"));
+                if (demandRemoval)
+                    Assert.Equal(1, results[1].Children![3].Effect!.Succeeded);
+                Assert.Equal(1, results[1].Children![5].Effect!.Succeeded);
+            }
+        }
+        finally { folder.Delete(recursive: true); }
+
+        static SavedNode Boundary(string kind, string id) => new(kind, 0, 0, new(), Port: new(id, id, PortType.Files));
+    }
+
+    [Fact]
     public void ReplacingACopiedSourceOutsideTheGraphDoesNotAuthorizeDeletingItsReplacement()
     {
         if (!OperatingSystem.IsWindows())

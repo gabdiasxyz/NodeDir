@@ -90,6 +90,9 @@ public sealed partial class WorkflowGraph
 
     private void Attach(NodeCard node, int? index = null)
     {
+        // Imported cards may have been created in a temporary staging graph.
+        if (node.Network is { } child)
+            child.ParentNetwork = this;
         node.PortTypesChanged += NodeTypesChanged;
         node.SettingChanging += NodeSettingChanging;
         _nodes.Insert(index ?? _nodes.Count, node);
@@ -108,7 +111,8 @@ public sealed partial class WorkflowGraph
         RemoveLinks(link => link.From.Node == node || link.To.Node == node);
         node.PortTypesChanged -= NodeTypesChanged;
         node.SettingChanging -= NodeSettingChanging;
-        _nodes.Remove(node);
+        if (_nodes.Remove(node) && node.Network is { } child)
+            child.ParentNetwork = null;
     }
 
     private NodeLink? Incoming(NodePort port) => _links.FirstOrDefault(link => link.To == port);

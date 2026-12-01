@@ -93,6 +93,138 @@ public sealed class RunQueueTests
         finally { folder.Delete(recursive: true); }
     }
 
+    [Theory]
+    [InlineData("true")]
+    [InlineData("false")]
+    public void BranchArmsWithDifferentQueuesCanReconverge(string condition)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var file = Path.Combine(folder.FullName, "a.txt");
+            File.WriteAllText(file, "content");
+            var graph = new GraphData([
+                Node("goto", "."), new("branch", 0, 0, new() { ["condition"] = condition }),
+                Node("run-queue", "-10"), Node("run-queue", "10"),
+                new("file-set-operations", 0, 0, new() { ["operation"] = "2" })
+            ], [Files(0, 1), new(1, 2, "true", "files"), new(1, 3, "false", "files"),
+                Files(2, 4), new(3, 4, "files", "files-b")]);
+            var result = WorkflowRunner.Run(graph, folder.FullName, folder.FullName);
+            Assert.Equal([file], result[4].Files);
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void BranchQueuePriorityReachesATerminalThroughScalarOutputs()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            File.WriteAllText(Path.Combine(folder.CreateSubdirectory("late").FullName, "same.txt"), "late");
+            File.WriteAllText(Path.Combine(folder.CreateSubdirectory("early").FullName, "same.txt"), "early");
+            var graph = new GraphData([
+                Node("goto", "late"), Node("run-queue", "+10"), Node("copy", "out"),
+                Node("goto", "early"), Node("run-queue", "-10"),
+                new("branch", 0, 0, new() { ["condition"] = "true" }), Node("copy", "out"),
+                new("count-files", 0, 0, new()),
+                new("compare", 0, 0, new() { ["value"] = "0", ["right"] = "0", ["condition"] = "InputA > 0" })
+            ], [Files(0, 1), Files(1, 2), Files(3, 4), Files(4, 5), new(5, 6, "true", "files"),
+                Files(6, 7), new(7, 8, "value", "value")]);
+            var destination = Path.Combine(folder.FullName, "out", "same.txt");
+            Verify(WorkflowRunner.Preview(graph, folder.FullName, folder.FullName));
+            Assert.False(File.Exists(destination));
+            Verify(WorkflowRunner.Run(graph, folder.FullName, folder.FullName));
+            Assert.Equal("early", File.ReadAllText(destination));
+
+            void Verify(IReadOnlyDictionary<int, NodeResult> results)
+            {
+                Assert.Equal(1, results[6].Effect!.Succeeded);
+                Assert.Equal(0, results[2].Effect!.Succeeded);
+                Assert.Equal("true", results[8].Scalar);
+            }
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    public void ScalarFanInRespectsQueuePriorityWithoutChangingOperandsOrActivation(bool execute, bool earlyArmActive)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            foreach (var name in new[] { "middle", "late", "early" })
+                File.WriteAllText(Path.Combine(folder.CreateSubdirectory(name).FullName, "same.txt"), name);
+            var graph = new GraphData([
+                Node("goto", "middle"), Node("run-queue", "0"), Node("copy", "out"),
+                Node("goto", "late"), Node("run-queue", "+10"), Node("copy", "out"), new("count-files", 0, 0, new()),
+                Node("goto", "early"), Node("run-queue", "-10"),
+                new("branch", 0, 0, new() { ["condition"] = earlyArmActive ? "true" : "false" }),
+                Node("copy", "out"), new("count-files", 0, 0, new()),
+                new("compare", 0, 0, new() { ["value"] = "0", ["right"] = "0", ["condition"] = "InputA < InputB" })
+            ], [Files(0, 1), Files(1, 2), Files(3, 4), Files(4, 5), Files(5, 6), Files(7, 8), Files(8, 9),
+                new(9, 10, "true", "files"), Files(10, 11), new(6, 12, "value", "value"), new(11, 12, "value", "right")]);
+            var results = execute ? WorkflowRunner.Run(graph, folder.FullName, folder.FullName)
+                : WorkflowRunner.Preview(graph, folder.FullName, folder.FullName);
+
+            var destination = Path.Combine(folder.FullName, "out", "same.txt");
+            if (execute)
+                Assert.Equal(earlyArmActive ? "early" : "middle", File.ReadAllText(destination));
+            else
+                Assert.False(File.Exists(destination));
+            Assert.Equal(earlyArmActive ? 0 : 1, results[2].Effect!.Succeeded);
+            Assert.Equal(!earlyArmActive, results[12].IsInactive);
+            if (earlyArmActive)
+            {
+                Assert.Equal(1, results[10].Effect!.Succeeded);
+                Assert.Equal(0, results[5].Effect!.Succeeded);
+                Assert.Equal("true", results[12].Scalar);
+            }
+            else
+            {
+                Assert.False(results.ContainsKey(5));
+                Assert.Null(results.GetValueOrDefault(10)?.Effect);
+            }
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void BranchFalseAndReconvergenceDoNotRefreshAStaleSelection()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var original = Path.Combine(folder.FullName, "002.txt");
+            var other = Path.Combine(folder.FullName, "x.txt");
+            File.WriteAllText(original, "first");
+            File.WriteAllText(other, "second");
+            var graph = new GraphData([
+                Node("goto", "."), Rename("^.+$", "{###}"), Node("run-queue", "-1"),
+                new("branch", 0, 0, new() { ["condition"] = "false" }),
+                new("file-set-operations", 0, 0, new()), new("remove", 0, 0, new())
+            ], [Files(0, 1), Files(1, 2), Files(0, 3), new(3, 4, "true", "files"),
+                new(3, 4, "false", "files-b"), Files(4, 5)]);
+
+            var preview = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName);
+            Assert.Equal(0, preview[5].Effect!.Succeeded);
+            Assert.Equal("first", File.ReadAllText(original));
+            Assert.Equal("second", File.ReadAllText(other));
+            Assert.False(File.Exists(Path.Combine(folder.FullName, "001.txt")));
+
+            var run = WorkflowRunner.Run(graph, folder.FullName, folder.FullName);
+            Assert.Equal(0, run[5].Effect!.Succeeded);
+            Assert.Contains(run[5].Effect!.Diagnostics, diagnostic => diagnostic.Path == original && diagnostic.Reason.Contains("already changed"));
+            Assert.Equal("first", File.ReadAllText(Path.Combine(folder.FullName, "001.txt")));
+            Assert.Equal("second", File.ReadAllText(original));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
     [Fact]
     public void QueueDoesNotMakeAReplacementFileCurrentInACachedSelection()
     {
