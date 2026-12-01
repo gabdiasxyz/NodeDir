@@ -20,6 +20,7 @@ public partial class MainWindow
         ("Close", "Close Project", Key.W, ModifierKeys.Control), ("Quit", "Quit", Key.Q, ModifierKeys.Control),
         ("Cut", "Cut Nodes", Key.X, ModifierKeys.Control), ("Copy", "Copy Nodes", Key.C, ModifierKeys.Control),
         ("Paste", "Paste Nodes", Key.V, ModifierKeys.Control), ("Delete", "Delete Selection", Key.Delete, ModifierKeys.None),
+        ("Undo", "Undo", Key.Z, ModifierKeys.Control), ("Redo", "Redo", Key.Z, ModifierKeys.Control | ModifierKeys.Alt),
         ("Collapse", "Collapse into Subnet", Key.G, ModifierKeys.Control),
         ("Fit", "Fit Graph", Key.F, ModifierKeys.Control), ("Preview", "Run Preview", Key.F5, ModifierKeys.None),
         ("Preferences", "Preferences", Key.None, ModifierKeys.None), ("Hotkeys", "Hotkeys", Key.None, ModifierKeys.None),
@@ -35,7 +36,7 @@ public partial class MainWindow
 
     private async void ExecuteAction(string action)
     {
-        if (_running)
+        if (_running || _dragEdit is not null)
             return;
         switch (action)
         {
@@ -49,6 +50,8 @@ public partial class MainWindow
             case "Quit": Close(); break;
             case "Cut": CopyNodes(cut: true); break;
             case "Copy": CopyNodes(cut: false); break;
+            case "Undo": RestoreHistory(redo: false); break;
+            case "Redo": RestoreHistory(redo: true); break;
             case "Paste": PasteNodes(); break;
             case "Delete": DeleteSelection(); break;
             case "Collapse": CollapseSelection(); break;
@@ -59,7 +62,7 @@ public partial class MainWindow
             case "Hotkeys": ShowHotkeys(); break;
             case "PropertyReference": new PropertyReferenceWindow { Owner = this }.ShowDialog(); break;
             case "RegexHelp": new RegexHelpWindow { Owner = this }.ShowDialog(); break;
-            case "About": MessageBox.Show(this, "NodeDir version 0.0.011", "About NodeDir"); break;
+            case "About": MessageBox.Show(this, "NodeDir version 0.0.012", "About NodeDir"); break;
         }
     }
 
@@ -69,7 +72,8 @@ public partial class MainWindow
             return;
         var key = ReadKey(e);
         if (key is { Key: Key.Escape, Modifiers: ModifierKeys.None } && !NodePalette.IsOpen && Editor.IsKeyboardFocusWithin &&
-            e.OriginalSource is not (TextBoxBase or ComboBox) && !Editor.IsSelecting && LeaveSubnet())
+            e.OriginalSource is not (TextBoxBase or ComboBox) && !Editor.IsSelecting && !Editor.IsDragging &&
+            _dragEdit is null && LeaveSubnet())
         {
             e.Handled = true;
             return;
@@ -79,11 +83,14 @@ public partial class MainWindow
         var action = _shortcuts.FirstOrDefault(pair => pair.Value == key).Key;
         if (action is null)
             return;
-        var editing = e.OriginalSource is TextBoxBase or PasswordBox;
+        var editing = e.OriginalSource is TextBoxBase or PasswordBox ||
+            Keyboard.FocusedElement is TextBoxBase or PasswordBox;
         var graphAction = action is "Cut" or "Copy" or "Paste" or "Delete" or "Collapse";
+        var historyAction = action is "Undo" or "Redo";
         if ((action == "AddNode" && (_active is null || NodePalette.IsOpen || editing ||
             MainMenu.IsKeyboardFocusWithin || !(Editor.IsKeyboardFocusWithin || Editor.IsMouseOver))) ||
-            (graphAction && (editing || !Editor.IsKeyboardFocusWithin)) ||
+            (graphAction && (editing || !Editor.IsKeyboardFocusWithin || Editor.IsDragging)) ||
+            (historyAction && (editing || Editor.IsDragging || NodePalette.IsOpen)) ||
             (editing && key.Modifiers == ModifierKeys.None) ||
             (action == "Delete" && e.OriginalSource is Nodify.Connector))
             return;
@@ -93,17 +100,31 @@ public partial class MainWindow
 
     private void ShowPreferences()
     {
-        if (_active is not { } tab)
-            return;
+        var tab = _active;
         var panel = new StackPanel();
-        var autoSave = AddOption("Autosave after edits", tab.Options.Autosave);
-        var autoPreview = AddOption("Automatically refresh preview", tab.Options.AutomaticPreview);
-        var fit = AddOption("Fit graph when opening this project", tab.Options.FitOnOpen);
-        var dialog = SettingsDialog("Project Preferences", panel, 430);
+        var options = tab?.Options ?? new ProjectOptions();
+        var autoSave = AddOption("Autosave after edits", options.Autosave);
+        var autoPreview = AddOption("Automatically refresh preview", options.AutomaticPreview);
+        var fit = AddOption("Fit graph when opening this project", options.FitOnOpen);
+        var depth = new TextBox { Text = _undoDepth.ToString(), Width = 80, HorizontalAlignment = HorizontalAlignment.Left };
+        panel.Children.Add(new Label { Content = "_Undo Depth", Target = depth, Padding = new Thickness(0, 4, 0, 4) });
+        panel.Children.Add(depth);
+        panel.Children.Add(new TextBlock { Text = "Applies to all projects in this session. Use 0 to disable history.", Margin = new Thickness(0, 4, 0, 0) });
+        var error = new TextBlock { Foreground = Brushes.Salmon };
+        panel.Children.Add(error);
+        var dialog = SettingsDialog("Project Preferences", panel, 430, () =>
+        {
+            if (int.TryParse(depth.Text, out var value) && value >= 0)
+                return true;
+            error.Text = "Enter a non-negative whole number for Undo Depth.";
+            depth.Focus();
+            return false;
+        });
         if (dialog.ShowDialog() != true)
             return;
-        var options = new ProjectOptions(autoSave.IsChecked == true, autoPreview.IsChecked == true, fit.IsChecked == true);
-        if (tab.Options != options)
+        SetUndoDepth(int.Parse(depth.Text));
+        options = new ProjectOptions(autoSave.IsChecked == true, autoPreview.IsChecked == true, fit.IsChecked == true);
+        if (tab is not null && tab.Options != options)
         {
             tab.Options = options;
             GraphEdited();
@@ -112,7 +133,7 @@ public partial class MainWindow
 
         CheckBox AddOption(string label, bool value)
         {
-            var box = new CheckBox { Content = label, IsChecked = value, Margin = new Thickness(0, 0, 0, 9) };
+            var box = new CheckBox { Content = label, IsChecked = value, IsEnabled = tab is not null, Margin = new Thickness(0, 0, 0, 9) };
             panel.Children.Add(box);
             return box;
         }
@@ -183,7 +204,7 @@ public partial class MainWindow
         catch (Exception error) when (IsDocumentError(error)) { ReportError("Hotkeys", error); }
     }
 
-    private Window SettingsDialog(string title, UIElement content, double width)
+    private Window SettingsDialog(string title, UIElement content, double width, Func<bool>? canApply = null)
     {
         var panel = new DockPanel { Margin = new Thickness(16) };
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
@@ -198,7 +219,7 @@ public partial class MainWindow
             SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = new SolidColorBrush(Color.FromRgb(32, 32, 32)),
             Foreground = Brushes.WhiteSmoke };
-        apply.Click += (_, _) => dialog.DialogResult = true;
+        apply.Click += (_, _) => { if (canApply?.Invoke() != false) dialog.DialogResult = true; };
         return dialog;
     }
 
@@ -218,8 +239,9 @@ public partial class MainWindow
             if (!File.Exists(ShortcutPath) || JsonSerializer.Deserialize<Dictionary<string, Shortcut>>(File.ReadAllText(ShortcutPath)) is not { } saved)
                 return defaults;
             var applied = defaults.ToDictionary(p => p.Key, p => saved.TryGetValue(p.Key, out var value) && Enum.IsDefined(value.Key) ? value : p.Value);
-            if (!saved.ContainsKey("Collapse") && applied.Any(p => p.Key != "Collapse" && p.Value == applied["Collapse"]))
-                applied["Collapse"] = default;
+            foreach (var added in new[] { "Collapse", "Cut", "Undo", "Redo" })
+                if (!saved.ContainsKey(added) && applied.Any(p => p.Key != added && p.Value == applied[added]))
+                    applied[added] = default;
             var assignments = applied.Values.Where(v => v.Key != Key.None).ToArray();
             return assignments.Distinct().Count() == assignments.Length ? applied : defaults;
         }

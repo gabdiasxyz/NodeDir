@@ -89,12 +89,64 @@ public sealed class ProjectTests
     }
 
     [Fact]
-    public async Task CrossProjectPasteRejectsComputedFoldersWithoutInsertingNodes()
+    public Task CrossProjectPasteRejectsComputedFoldersWithoutInsertingNodes() => RunOnSta(VerifyCrossProjectPaste);
+
+    [Fact]
+    public Task SavingKeepsUndoAndRedoUntilTheProjectIsClosed() => RunOnSta(() =>
+    {
+        var fixture = Directory.CreateTempSubdirectory("nodedir-session-history-");
+        var window = new MainWindow();
+        try
+        {
+            var path = Path.Combine(fixture.FullName, "History.ndir");
+            var graph = new WorkflowGraph();
+            graph.Add("add");
+            ProjectFile.Save(path, graph, new(AutomaticPreview: false));
+            window.OpenProject(path);
+            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            editor.SelectedItems!.Add(Current().Nodes[0]);
+            Click("Copy");
+            Click("Paste");
+            Click("Paste");
+            Assert.Equal(3, Current().Nodes.Count);
+            Click("Undo");
+            Assert.Equal(2, Current().Nodes.Count);
+            Click("Save");
+            Click("Undo");
+            Assert.Single(Current().Nodes);
+            Click("Redo");
+            Assert.Equal(2, Current().Nodes.Count);
+            Click("Redo");
+            Assert.Equal(3, Current().Nodes.Count);
+            Click("Undo");
+            Assert.Equal(2, Current().Nodes.Count);
+            Click("Save");
+            Click("Close");
+            window.OpenProject(path);
+
+            Assert.Equal(2, Current().Nodes.Count);
+            Click("Undo");
+            Assert.Equal(2, Current().Nodes.Count);
+            Click("Redo");
+            Assert.Equal(2, Current().Nodes.Count);
+            using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+            Assert.Equal(new[] { "graph", "options", "version" }, document.RootElement.EnumerateObject().Select(p => p.Name).Order());
+            Assert.Equal(3, document.RootElement.GetProperty("version").GetInt32());
+
+            WorkflowGraph Current() => Assert.IsType<WorkflowGraph>(window.DataContext);
+            void Click(string tag) => Assert.IsType<Menu>(window.FindName("MainMenu")).Items.OfType<MenuItem>()
+                .SelectMany(item => item.Items.OfType<MenuItem>()).Single(item => Equals(item.Tag, tag))
+                .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        }
+        finally { window.Close(); fixture.Delete(recursive: true); }
+    });
+
+    private static async Task RunOnSta(Action action)
     {
         var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
         {
-            try { VerifyCrossProjectPaste(); completed.SetResult(); }
+            try { action(); completed.SetResult(); }
             catch (Exception error) { completed.SetException(error); }
         }) { IsBackground = true };
         thread.SetApartmentState(ApartmentState.STA);

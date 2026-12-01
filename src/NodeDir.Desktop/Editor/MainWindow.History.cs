@@ -1,0 +1,199 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+
+namespace NodeDir.Desktop;
+
+public partial class MainWindow
+{
+    private int _undoDepth = 5;
+    private WorkflowGraph? _boundCanvas;
+    private TextBox? _editingText;
+    private bool _applyingSavedPaths;
+    private DragEdit? _dragEdit;
+
+    public ICommand StartDragCommand { get; }
+    public ICommand FinishDragCommand { get; }
+
+    // Node IDs are only for matching the live view to reconstructed snapshots. They are not saved.
+    private sealed record HistorySnapshot(GraphData Data, Guid[] NodeIds, Guid Revision, Guid ImportContext);
+    private sealed record DragEdit(HistorySnapshot? Before, (NodeCard Node, Point Location)[] Positions);
+
+    private HistorySnapshot? CaptureEdit() => _undoDepth > 0 && _active is { } tab
+        ? CaptureHistory(tab) : null;
+
+    private static HistorySnapshot CaptureHistory(ProjectTab tab) => new(tab.Graph.CaptureData(),
+        HistoryNodes(tab.Graph).Select(node => node.HistoryId).ToArray(), tab.Revision, tab.ImportContext);
+
+    private static IEnumerable<NodeCard> HistoryNodes(WorkflowGraph graph)
+    {
+        foreach (var node in graph.Nodes)
+        {
+            yield return node;
+            if (node.Network is { } child)
+                foreach (var nested in HistoryNodes(child))
+                    yield return nested;
+        }
+    }
+
+    private void CommitEdit(HistorySnapshot? before)
+    {
+        _editingText = null;
+        RecordEdit(before);
+        GraphEdited();
+    }
+
+    private void RecordEdit(HistorySnapshot? before)
+    {
+        if (_active is not { } tab)
+            return;
+        tab.Revision = Guid.NewGuid();
+        if (before is not null && _undoDepth > 0)
+            tab.Undo.Add(before);
+        TrimHistory(tab.Undo);
+        tab.Redo.Clear();
+        UpdateHistoryMenu();
+    }
+
+    private void SetUndoDepth(int depth)
+    {
+        _undoDepth = depth;
+        ResetEditGrouping();
+        foreach (var tab in _projects)
+        {
+            TrimHistory(tab.Undo);
+            TrimHistory(tab.Redo);
+        }
+        UpdateHistoryMenu();
+    }
+
+    private void TrimHistory(List<HistorySnapshot> entries)
+    {
+        if (entries.Count > _undoDepth)
+            entries.RemoveRange(0, entries.Count - _undoDepth);
+    }
+
+    private void ClearHistory(ProjectTab tab)
+    {
+        tab.Undo.Clear();
+        tab.Redo.Clear();
+        if (tab == _active)
+            ResetEditGrouping();
+        UpdateHistoryMenu();
+    }
+
+    private void UpdateHistoryMenu()
+    {
+        UndoMenu.IsEnabled = _active is { Undo.Count: > 0 };
+        RedoMenu.IsEnabled = _active is { Redo.Count: > 0 };
+    }
+
+    private void RestoreHistory(bool redo)
+    {
+        if (_active is not { } tab || _dragEdit is not null)
+            return;
+        var source = redo ? tab.Redo : tab.Undo;
+        var destination = redo ? tab.Undo : tab.Redo;
+        if (source.Count == 0)
+            return;
+
+        // Recreate the live graph without the file validator (which can reject unfinished literals).
+        var target = source[^1];
+        var graph = new WorkflowGraph();
+        target.Data.Insert(graph, default);
+        foreach (var (node, id) in HistoryNodes(graph).Zip(target.NodeIds))
+            node.HistoryId = id;
+
+        destination.Add(CaptureHistory(tab));
+        TrimHistory(destination);
+        source.RemoveAt(source.Count - 1);
+        // A pending autosave from the earlier edit must not save a history operation.
+        _autosaveSuppressed.Add(tab);
+
+        var viewport = Editor.ViewportLocation;
+        var zoom = Editor.ViewportZoom;
+        var selection = LastSelectedNode?.HistoryId;
+        var frames = tab.Subnets.ToArray();
+        tab.Graph = graph;
+        tab.Revision = target.Revision;
+        // History must not implicitly authorize evaluation across a file import.
+        if (tab.ImportContext != target.ImportContext)
+            tab.PreviewAuthorized = false;
+        tab.ImportContext = target.ImportContext;
+        tab.Subnets.Clear();
+        foreach (var frame in frames)
+        {
+            if (tab.Canvas.Nodes.FirstOrDefault(node => node.HistoryId == frame.Subnet.HistoryId && node.Network is not null) is not { } subnet)
+            {
+                viewport = frame.Viewport;
+                zoom = frame.Zoom;
+                break;
+            }
+            tab.Subnets.Add(frame with { Parent = tab.Canvas, Subnet = subnet });
+        }
+        tab.Selection = [];
+        tab.UpdateDirty();
+        // Restoring an edit invalidates results but must not initiate filesystem reads.
+        _refresh.Stop();
+        InvalidatePreview();
+        ShowCanvas(tab.Canvas.Nodes.FirstOrDefault(node => node.HistoryId == selection), viewport, zoom);
+    }
+
+    private void BindCanvas()
+    {
+        if (_boundCanvas is not null)
+            _boundCanvas.SettingChanging -= BeforeSettingEdit;
+        _boundCanvas = _graph;
+        _boundCanvas.SettingChanging += BeforeSettingEdit;
+        DataContext = _boundCanvas;
+        UpdateHistoryMenu();
+    }
+
+    private void BeforeSettingEdit(object? sender, NodeField? field)
+    {
+        if (_running || _switching || _applyingSavedPaths || _active is null)
+            return;
+        var text = field is not null && Keyboard.FocusedElement is TextBox candidate && ReferenceEquals(candidate.DataContext, field)
+            ? candidate : null;
+        if (text is not null && ReferenceEquals(text, _editingText))
+        {
+            // A save can finish while this focused edit continues. Advance the dirty revision
+            // without splitting the gesture into more undo steps.
+            _active.Revision = Guid.NewGuid();
+            return;
+        }
+        RecordEdit(CaptureEdit());
+        _editingText = text;
+    }
+
+    private void EndTextEdit(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (ReferenceEquals(e.OldFocus, _editingText))
+            _editingText = null;
+    }
+
+    private void ResetEditGrouping()
+    {
+        _editingText = null;
+        _dragEdit = null;
+    }
+
+    private void StartDrag()
+    {
+        if (_running || _switching || _active is null)
+            return;
+        _editingText = null;
+        _dragEdit = new(CaptureEdit(), _graph.Nodes.Select(node => (node, node.Location)).ToArray());
+    }
+
+    private void FinishDrag()
+    {
+        var drag = _dragEdit;
+        _dragEdit = null;
+        if (drag is not null && drag.Positions.Any(position => position.Node.Location != position.Location))
+        {
+            RecordEdit(drag.Before);
+            MarkDirty();
+        }
+    }
+}

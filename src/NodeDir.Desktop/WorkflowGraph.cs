@@ -9,6 +9,7 @@ public sealed partial class WorkflowGraph
     private readonly ObservableCollection<NodeLink> _links = [];
     public ReadOnlyObservableCollection<NodeCard> Nodes { get; }
     public ReadOnlyObservableCollection<NodeLink> Links { get; }
+    internal event EventHandler<NodeField?>? SettingChanging;
 
     public WorkflowGraph()
     {
@@ -79,6 +80,7 @@ public sealed partial class WorkflowGraph
         foreach (var node in nodes)
         {
             node.PortTypesChanged -= staged.NodeTypesChanged;
+            node.SettingChanging -= staged.NodeSettingChanging;
             Attach(node);
         }
         foreach (var link in staged.Links)
@@ -89,8 +91,11 @@ public sealed partial class WorkflowGraph
     private void Attach(NodeCard node, int? index = null)
     {
         node.PortTypesChanged += NodeTypesChanged;
+        node.SettingChanging += NodeSettingChanging;
         _nodes.Insert(index ?? _nodes.Count, node);
     }
+
+    private void NodeSettingChanging(object? sender, NodeField? field) => SettingChanging?.Invoke(sender, field);
 
     private void NodeTypesChanged(object? sender, EventArgs e)
     {
@@ -102,6 +107,7 @@ public sealed partial class WorkflowGraph
     {
         RemoveLinks(link => link.From.Node == node || link.To.Node == node);
         node.PortTypesChanged -= NodeTypesChanged;
+        node.SettingChanging -= NodeSettingChanging;
         _nodes.Remove(node);
     }
 

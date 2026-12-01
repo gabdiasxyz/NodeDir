@@ -83,6 +83,7 @@ public partial class MainWindow
         if (_active is null)
             return;
         NodePalette.IsOpen = false;
+        var before = CaptureEdit();
         NodeCard? selected;
         if (definition.Id == SubnetTemplate.MovePaletteId)
         {
@@ -98,6 +99,6 @@ public partial class MainWindow
             return;
         Editor.SelectedItem = selected;
         Editor.Focus();
-        GraphEdited();
+        CommitEdit(before);
     }
 }

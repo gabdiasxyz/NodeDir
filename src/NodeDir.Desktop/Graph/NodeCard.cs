@@ -33,6 +33,7 @@ public sealed class NodeCard : INotifyPropertyChanged
         _initialized = true;
     }
 
+    internal Guid HistoryId { get; set; } = Guid.NewGuid();
     public NodeDefinition Definition { get; }
     public WorkflowGraph? Network { get; }
     public string? TemplateId { get; }
@@ -57,6 +58,7 @@ public sealed class NodeCard : INotifyPropertyChanged
         {
             if (!IsVariable || !VariableTypes.Contains(value) || _variableType == value)
                 return;
+            SettingChanging?.Invoke(this, null);
             _variableType = value;
             EncodedFolderPath = false;
             Output?.SetType(value);
@@ -68,6 +70,8 @@ public sealed class NodeCard : INotifyPropertyChanged
     public NodePort Input => PlainInputs.FirstOrDefault()!;
     public NodePort Output => Outputs.FirstOrDefault()!;
     internal event EventHandler? PortTypesChanged;
+    internal event EventHandler<NodeField?>? SettingChanging;
+    internal void BeforeFieldEdit(NodeField field) => SettingChanging?.Invoke(this, field);
     public event PropertyChangedEventHandler? PropertyChanged;
 
     public NodePort? InputPort(string id) => Inputs.FirstOrDefault(p => p.Id == id);
@@ -151,6 +155,7 @@ public sealed class NodeField(NodeCard node, NodeParameter definition) : INotify
         {
             if (_value == value || !Definition.AcceptsChoiceValue(value))
                 return;
+            node.BeforeFieldEdit(this);
             _value = value;
             if (node.IsVariable)
                 node.EncodedFolderPath = false;

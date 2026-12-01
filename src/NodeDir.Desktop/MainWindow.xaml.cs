@@ -37,15 +37,26 @@ public partial class MainWindow : Window
             parameter is ValueTuple<object, object> { Item1: NodePort from, Item2: NodePort to } && _graph.CanConnect(from, to));
         DisconnectCommand = new EditorCommand(parameter =>
         {
-            if (parameter is NodePort port && _graph.Disconnect(port))
-                GraphEdited();
+            if (parameter is NodePort port && _graph.Links.Any(link => link.From == port || link.To == port))
+            {
+                var before = CaptureEdit();
+                _graph.Disconnect(port);
+                CommitEdit(before);
+            }
         });
         RemoveLinkCommand = new EditorCommand(parameter =>
         {
-            if (parameter is NodeLink link && _graph.Remove(link))
-                GraphEdited();
+            if (parameter is NodeLink link && _graph.Links.Contains(link))
+            {
+                var before = CaptureEdit();
+                _graph.Remove(link);
+                CommitEdit(before);
+            }
         });
+        StartDragCommand = new EditorCommand(_ => StartDrag());
+        FinishDragCommand = new EditorCommand(_ => FinishDrag());
         InitializeComponent();
+        Editor.AddHandler(LostKeyboardFocusEvent, new KeyboardFocusChangedEventHandler(EndTextEdit), handledEventsToo: true);
         ConfigureWorkspace();
         _refresh.Tick += async (_, _) => await RefreshPreview();
         Closed += (_, _) =>
@@ -64,8 +75,11 @@ public partial class MainWindow : Window
     {
         if (parameter is not ValueTuple<object, object> { Item1: NodePort from, Item2: NodePort to })
             return;
+        if (!_graph.CanConnect(from, to))
+            return;
+        var before = CaptureEdit();
         if (_graph.Connect(from, to))
-            GraphEdited();
+            CommitEdit(before);
     }
 
     private void BrowseFolder(object sender, RoutedEventArgs e)
@@ -95,9 +109,7 @@ public partial class MainWindow : Window
 
     private void SettingEdited(object? sender, DataTransferEventArgs e)
     {
-        if (e.Property == Nodify.ItemContainer.LocationProperty)
-            MarkDirty();
-        else
+        if (!_applyingSavedPaths)
             GraphEdited();
     }
 

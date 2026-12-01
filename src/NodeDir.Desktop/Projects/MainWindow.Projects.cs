@@ -17,6 +17,7 @@ public partial class MainWindow
     private readonly ObservableCollection<object> _selectedNodes = [];
     private readonly ObservableCollection<object> _selectedLinks = [];
     private readonly DispatcherTimer _autosave = new() { Interval = TimeSpan.FromSeconds(2) };
+    private readonly HashSet<ProjectTab> _autosaveSuppressed = [];
     private ProjectTab? _active;
     private int _nextUntitled = 2;
     private (GraphData Data, string SourceFolder)? _clipboard;
@@ -30,7 +31,8 @@ public partial class MainWindow
         _autosave.Tick += (_, _) =>
         {
             _autosave.Stop();
-            foreach (var tab in _projects.Where(t => t.Dirty && t.Options.Autosave && t.Path is not null).ToArray())
+            foreach (var tab in _projects.Where(t => t.Dirty && t.Options.Autosave && t.Path is not null &&
+                         !_autosaveSuppressed.Contains(t)).ToArray())
                 SaveProject(tab, reportError: false);
         };
         Closing += (_, e) =>
@@ -44,6 +46,7 @@ public partial class MainWindow
 
     private void AddProject(ProjectTab tab)
     {
+        tab.MarkSaved(tab.Name);
         _projects.Add(tab);
         ProjectTabs.SelectedItem = tab;
         ProjectTabs.ScrollIntoView(tab);
@@ -62,6 +65,7 @@ public partial class MainWindow
             _active.Zoom = Editor.ViewportZoom;
             _active.Visited = true;
         }
+        ResetEditGrouping();
         _switching = true;
         try
         {
@@ -70,7 +74,7 @@ public partial class MainWindow
             _selectionOrder.Clear();
             _selectedNodes.Clear();
             _selectedLinks.Clear();
-            DataContext = _graph;
+            BindCanvas();
             if (_active is { } current)
             {
                 foreach (var node in current.Selection.Where(current.Canvas.Nodes.Contains))
@@ -147,10 +151,16 @@ public partial class MainWindow
             var previousFolder = ProjectFolder(tab);
             var working = ProjectFile.Save(path, tab.Graph, tab.Options, previousFolder);
             if (!string.Equals(previousFolder, Path.GetDirectoryName(path), StringComparison.OrdinalIgnoreCase))
-                working.ApplyWorkingPaths(tab.Graph);
+            {
+                _applyingSavedPaths = true;
+                try { working.ApplyWorkingPaths(tab.Graph); }
+                finally { _applyingSavedPaths = false; }
+                ClearHistory(tab);
+            }
             tab.SaveError = null;
             tab.Path = path;
             tab.MarkSaved(Path.GetFileNameWithoutExtension(path));
+            _autosaveSuppressed.Remove(tab);
             if (tab == _active)
                 ShowPreview();
             return true;
@@ -179,8 +189,9 @@ public partial class MainWindow
     {
         if (_switching || _active is not { } tab)
             return;
-        tab.MarkDirty();
-        if (tab.Options.Autosave && tab.Path is not null)
+        tab.UpdateDirty();
+        _autosaveSuppressed.Remove(tab);
+        if (tab.Dirty && tab.Options.Autosave && tab.Path is not null)
         {
             _autosave.Stop();
             _autosave.Start();
@@ -209,6 +220,7 @@ public partial class MainWindow
             return;
         var wasActive = tab == _active;
         var index = _projects.IndexOf(tab);
+        _autosaveSuppressed.Remove(tab);
         _projects.Remove(tab);
         if (wasActive && _projects.Count > 0)
             ProjectTabs.SelectedIndex = Math.Min(index, _projects.Count - 1);
@@ -224,7 +236,7 @@ public partial class MainWindow
             return;
         var sourceFolder = ProjectFolder(_active);
         try { _clipboard = (Core.ProjectFile.ResolveWorkingPaths(_graph.CaptureData(nodes), sourceFolder, _graph.Depth), sourceFolder); }
-        catch (Exception error) when (IsDocumentError(error)) { ReportError("Copy Nodes", error); return; }
+        catch (Exception error) when (IsDocumentError(error)) { ReportError(cut ? "Cut Nodes" : "Copy Nodes", error); return; }
         if (cut)
             DeleteNodes(nodes);
     }
@@ -237,6 +249,7 @@ public partial class MainWindow
         var anchor = Editor.ViewportLocation + new Vector(48, 80);
         var origin = new Point(data.Nodes.Min(n => n.X), data.Nodes.Min(n => n.Y));
         NodeCard[] inserted;
+        var before = CaptureEdit();
         try
         {
             // Boundary IDs are interface identities, not transferable links to the original parent.
@@ -255,7 +268,7 @@ public partial class MainWindow
         Editor.SelectedItem = null;
         foreach (var node in inserted)
             _selectedNodes.Add(node);
-        GraphEdited();
+        CommitEdit(before);
     }
 
     private static SavedNode NewBoundaryIdentity(SavedNode node, BoundaryPort port)
@@ -273,19 +286,21 @@ public partial class MainWindow
             return;
         }
 
+        var before = CaptureEdit();
         Editor.UnselectAllConnections();
         foreach (var link in links)
             _graph.Remove(link);
-        GraphEdited();
+        CommitEdit(before);
     }
 
     private void DeleteNodes(NodeCard[] nodes)
     {
         if (nodes.Length == 0)
             return;
+        var before = CaptureEdit();
         foreach (var node in nodes)
             _graph.Remove(node);
-        GraphEdited();
+        CommitEdit(before);
     }
 
     private static string ProjectFolder(ProjectTab? tab) => tab?.Path is { } path
@@ -297,7 +312,13 @@ public partial class MainWindow
         public string Name { get; private set; } = name;
         public string Title => Dirty ? Name + " *" : Name;
         public string? Path { get; set; }
-        public WorkflowGraph Graph { get; } = graph;
+        public WorkflowGraph Graph { get; set; } = graph;
+        public List<HistorySnapshot> Undo { get; } = [];
+        public List<HistorySnapshot> Redo { get; } = [];
+        public Guid Revision { get; set; }
+        public Guid ImportContext { get; set; }
+        private Guid _savedRevision;
+        private ProjectOptions _savedOptions = new();
         public List<SubnetFrame> Subnets { get; } = [];
         public WorkflowGraph Canvas => Subnets.LastOrDefault()?.Subnet.Network ?? Graph;
         public ProjectOptions Options { get; set; } = new();
@@ -309,16 +330,19 @@ public partial class MainWindow
         public NodeCard[] Selection { get; set; } = [];
         public string? SaveError { get; set; }
 
-        public void MarkDirty()
+        public void UpdateDirty()
         {
-            if (Dirty)
+            var dirty = Revision != _savedRevision || Options != _savedOptions;
+            if (Dirty == dirty)
                 return;
-            Dirty = true;
+            Dirty = dirty;
             PropertyChanged?.Invoke(this, new(nameof(Title)));
         }
 
         public void MarkSaved(string savedName)
         {
+            _savedRevision = Revision;
+            _savedOptions = Options;
             if (!Dirty && Name == savedName)
                 return;
             Name = savedName;

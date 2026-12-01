@@ -48,6 +48,7 @@ public partial class MainWindow
 
     private void ShowCanvas(NodeCard? selected, Point viewport, double zoom)
     {
+        ResetEditGrouping();
         _switching = true;
         try
         {
@@ -55,7 +56,7 @@ public partial class MainWindow
             _selectionOrder.Clear();
             _selectedNodes.Clear();
             _selectedLinks.Clear();
-            DataContext = _graph;
+            BindCanvas();
             Editor.SelectedItem = selected;
             if (selected is not null)
                 _selectionOrder.Add(selected);
@@ -82,9 +83,10 @@ public partial class MainWindow
             return;
         try
         {
+            var before = CaptureEdit();
             var subnet = _graph.Collapse(nodes);
             Editor.SelectedItem = subnet;
-            GraphEdited();
+            CommitEdit(before);
         }
         catch (InvalidDataException error) { ReportError("Collapse into Subnet", error); }
     }
@@ -139,7 +141,12 @@ public partial class MainWindow
             name = input.Text.Trim();
         }
         var frame = tab.Subnets[^1];
-        try { frame.Parent.Promote(frame.Subnet, field.Port, name); GraphEdited(); }
+        try
+        {
+            var before = CaptureEdit();
+            frame.Parent.Promote(frame.Subnet, field.Port, name);
+            CommitEdit(before);
+        }
         catch (InvalidDataException error) { ReportError("Promote Parameter", error); }
     }
 
@@ -187,10 +194,12 @@ public partial class MainWindow
             return;
         try
         {
+            var before = CaptureEdit();
             Editor.SelectedItem = ImportSubnet(dialog.FileName, _graph, Editor.ViewportLocation + new Vector(48, 80), ProjectFolder(tab));
             // Importing a file is not consent to evaluate the paths it contains.
             tab.PreviewAuthorized = false;
-            GraphEdited();
+            tab.ImportContext = Guid.NewGuid();
+            CommitEdit(before);
         }
         catch (Exception error) when (IsDocumentError(error)) { ReportError("Add Subnet", error); }
     }

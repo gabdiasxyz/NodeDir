@@ -209,10 +209,10 @@
                 <MenuItem Header="_Quit" Tag="Quit" Click="MenuAction" />
             </MenuItem>
             <MenuItem Header="_Edit" Style="{StaticResource CompactMenuHeader}">
-                <MenuItem Header="Cu_t" Tag="Cut" Click="MenuAction" />
                 <MenuItem Header="_Copy" Tag="Copy" Click="MenuAction" />
                 <MenuItem Header="_Paste" Tag="Paste" Click="MenuAction" />
-                <MenuItem Header="_Delete" Tag="Delete" Click="MenuAction" />
+                <MenuItem x:Name="UndoMenu" Header="_Undo" Tag="Undo" Click="MenuAction" IsEnabled="False" />
+                <MenuItem x:Name="RedoMenu" Header="_Redo" Tag="Redo" Click="MenuAction" IsEnabled="False" />
                 <MenuItem Header="Collapse into Subnet" Tag="Collapse" Click="MenuAction" />
                 <Separator />
                 <MenuItem Header="_Fit Graph" Tag="Fit" Click="MenuAction" />
@@ -289,12 +289,14 @@
                                      SelectionChanged="SelectionChanged" ConnectionCompletedCommand="{Binding ConnectCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                      DisconnectConnectorCommand="{Binding DisconnectCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                      RemoveConnectionCommand="{Binding RemoveLinkCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                     ItemsDragStartedCommand="{Binding StartDragCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                     ItemsDragCompletedCommand="{Binding FinishDragCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                      ItemTemplate="{StaticResource GraphNode}" ConnectionTemplate="{StaticResource GraphLink}"
                                      PendingConnectionTemplate="{StaticResource PendingGraphLink}" SelectionRectangleStyle="{StaticResource GraphSelection}">
                     <nodify:NodifyEditor.ItemContainerStyle>
                         <Style TargetType="nodify:ItemContainer">
                             <EventSetter Event="MouseDoubleClick" Handler="OpenSubnetOnDoubleClick" HandledEventsToo="True" />
-                            <Setter Property="Location" Value="{Binding Location, Mode=TwoWay, NotifyOnSourceUpdated=True}" />
+                            <Setter Property="Location" Value="{Binding Location, Mode=TwoWay}" />
                             <Setter Property="SelectedBrush" Value="#BEBEBE" />
                             <Setter Property="SelectedBorderThickness" Value="0" />
                             <Setter Property="BorderThickness" Value="0" />

@@ -747,7 +747,7 @@ public sealed class EditorTests
     });
 
     [Fact]
-    public Task ProjectTabsKeepSeparateGraphsAndAllowCutCopyPasteBetweenThem() => RunOnSta(() =>
+    public Task ProjectTabsKeepSeparateGraphsAndUndoPasteOnlyInTheActiveTab() => RunOnSta(() =>
     {
         var window = new MainWindow();
         try
@@ -770,11 +770,15 @@ public sealed class EditorTests
             Assert.Equal(NodeKind.Scan, Assert.Single(second.Nodes).Definition.Id);
             PumpUntil(window.Dispatcher, () => editor.Items.Count == 1);
             editor.SelectedItem = second.Nodes[0];
-            Click("Cut");
-            Assert.Empty(second.Nodes);
+            Click("Undo");
+            Assert.Empty(Assert.IsType<WorkflowGraph>(window.DataContext).Nodes);
             tabs.SelectedIndex = 0;
             Assert.Same(initial, window.DataContext);
             Assert.Equal(4, initial.Nodes.Count);
+            tabs.SelectedIndex = 1;
+            Click("Redo");
+            Assert.Equal(NodeKind.Scan, Assert.Single(Assert.IsType<WorkflowGraph>(window.DataContext).Nodes).Definition.Id);
+            tabs.SelectedIndex = 0;
             Click("Paste");
             Assert.Equal(5, initial.Nodes.Count);
 
@@ -787,6 +791,310 @@ public sealed class EditorTests
         }
         finally { window.Close(); }
     });
+
+    [Fact]
+    public Task UndoAndRedoCancelPendingAutomaticPreviewWithoutQueuingAnother() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var node = graph.Add("add");
+            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            editor.SelectedItems!.Add(node);
+            var timer = Assert.IsType<DispatcherTimer>(typeof(MainWindow).GetField("_refresh",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(window));
+            ClickAction(window, "Copy");
+            ClickAction(window, "Paste");
+            Assert.True(timer.IsEnabled);
+            ClickAction(window, "Undo");
+            Assert.False(timer.IsEnabled);
+            ClickAction(window, "Redo");
+            Assert.False(timer.IsEnabled);
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public Task CutRemainsAKeyboardActionAndCanBeUndoneOrPasted() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var node = graph.Add("add");
+            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            editor.SelectedItems!.Add(node);
+            var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+            var shortcuts = Assert.IsType<(string Id, string Name, Key Key, ModifierKeys Modifiers)[]>(
+                typeof(MainWindow).GetField("Actions", flags)!.GetValue(null));
+            var cut = Assert.Single(shortcuts, entry => entry.Id == "Cut");
+            Assert.Equal((Key.X, ModifierKeys.Control), (cut.Key, cut.Modifiers));
+
+            // Dispatch the same action as the graph hotkey without changing machine keyboard state.
+            typeof(MainWindow).GetMethod("ExecuteAction", System.Reflection.BindingFlags.NonPublic |
+                System.Reflection.BindingFlags.Instance)!.Invoke(window, [cut.Id]);
+            Assert.Empty(graph.Nodes);
+            ClickAction(window, "Undo");
+            Assert.Single(Assert.IsType<WorkflowGraph>(window.DataContext).Nodes);
+            ClickAction(window, "Paste");
+            Assert.Equal(2, Assert.IsType<WorkflowGraph>(window.DataContext).Nodes.Count);
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public Task UndoAndRedoKeepOnlyFiveStepsByDefaultAndBranchOnANewEdit() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            WorkflowGraph Current() => Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var node = Current().Add(NodeKind.Scan);
+            editor.SelectedItems!.Add(node);
+            ClickAction(window, "Copy");
+            var edit = Assert.IsType<MenuItem>(Assert.IsType<Menu>(window.FindName("MainMenu")).Items[1]);
+            Assert.Equal(new[] { "Copy", "Paste", "Undo", "Redo", "Collapse", "Fit", "Preferences", "Hotkeys" },
+                edit.Items.OfType<MenuItem>().Select(item => item.Tag));
+            Assert.Equal("Ctrl+Z", ActionItem(window, "Undo").InputGestureText);
+            Assert.Equal("Ctrl+Alt+Z", ActionItem(window, "Redo").InputGestureText);
+
+            for (var i = 0; i < 6; i++)
+                ClickAction(window, "Paste");
+            Assert.Equal(7, Current().Nodes.Count);
+            for (var count = 6; count >= 2; count--)
+            {
+                ClickAction(window, "Undo");
+                Assert.Equal(count, Current().Nodes.Count);
+            }
+            Assert.False(ActionItem(window, "Undo").IsEnabled);
+            for (var count = 3; count <= 7; count++)
+            {
+                ClickAction(window, "Redo");
+                Assert.Equal(count, Current().Nodes.Count);
+            }
+            Assert.False(ActionItem(window, "Redo").IsEnabled);
+            ClickAction(window, "Undo");
+            ClickAction(window, "Paste");
+            Assert.False(ActionItem(window, "Redo").IsEnabled);
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public Task NodifyMultiNodeDragIsOneHistoryStepAndCancelDoesNotRecord() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            WorkflowGraph Current() => Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var first = Current().Add(NodeKind.Scan, new Point(120, 120));
+            var second = Current().Add(NodeKind.Sort, new Point(360, 120));
+            var before = Current().Nodes.Select(node => node.Location).ToArray();
+            _ = new System.Windows.Interop.WindowInteropHelper(window).EnsureHandle();
+            Arrange(editor);
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+            var containers = new[] { first, second }.Select(node =>
+                Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(node))).ToArray();
+            editor.BeginDragging(containers);
+            editor.UpdateDragging(new Vector(60, 40));
+            editor.CancelDragging();
+            Assert.False(ActionItem(window, "Undo").IsEnabled);
+            editor.BeginDragging(containers);
+            editor.UpdateDragging(new Vector(60, 40));
+            editor.UpdateDragging(new Vector(30, 20));
+            editor.EndDragging();
+            var after = Current().Nodes.Select(node => node.Location).ToArray();
+            Assert.NotEqual(before, after);
+            Assert.Equal(after[0] - before[0], after[1] - before[1]);
+            ClickAction(window, "Undo");
+            Assert.Equal(before, Current().Nodes.Select(node => node.Location));
+            Assert.False(ActionItem(window, "Undo").IsEnabled);
+            ClickAction(window, "Redo");
+            Assert.Equal(after, Current().Nodes.Select(node => node.Location));
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public Task UndoRestoresATypeChangeAndItsPrunedWireWithoutValidatingOtherDrafts() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            WorkflowGraph Current() => Assert.IsType<WorkflowGraph>(window.DataContext);
+            var draft = Current().Add(NodeKind.RunQueue);
+            draft.Value = "-";
+            var varNode = Current().Add(NodeKind.Variable);
+            var target = Current().Add(NodeKind.Scan);
+            Assert.True(Current().Connect(varNode.Output, target.ValuePort));
+            var presenter = new ContentPresenter { Content = varNode,
+                ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
+            Arrange(presenter);
+            var combo = Assert.Single(VisualDescendants(presenter).OfType<ComboBox>(), item => item.Items.Contains(PortType.Number));
+            combo.SelectedItem = PortType.Number;
+            Assert.Equal(PortType.Number, varNode.Output.Type);
+            Assert.Empty(Current().Links);
+            ClickAction(window, "Undo");
+            Assert.Equal("-", Current().Nodes[0].Value);
+            Assert.Equal(PortType.String, Current().Nodes[1].Output.Type);
+            var wire = Assert.Single(Current().Links);
+            Assert.Same(Current().Nodes[1].Output, wire.From);
+            Assert.Same(Current().Nodes[2].ValuePort, wire.To);
+            ClickAction(window, "Redo");
+            Assert.Equal(PortType.Number, Current().Nodes[1].Output.Type);
+            Assert.Empty(Current().Links);
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public Task TypingInOneFocusedFieldIsOneUndoStepEvenAcrossASave() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-text-history-");
+        var window = new MainWindow();
+        try
+        {
+            var path = Path.Combine(folder.FullName, "Focused.ndir");
+            var graph = new WorkflowGraph();
+            graph.Add(NodeKind.Variable, new Point(120, 120)).Value = "start";
+            ProjectFile.Save(path, graph, new(AutomaticPreview: false, FitOnOpen: false));
+            window.OpenProject(path);
+            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var tabs = Assert.IsType<ListBox>(window.FindName("ProjectTabs"));
+            var node = Assert.Single(Assert.IsType<WorkflowGraph>(window.DataContext).Nodes);
+            window.Show();
+            window.UpdateLayout();
+            var container = Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(node));
+            var text = Assert.Single(VisualDescendants(container).OfType<NodeParameterTextBox>(), field => field.IsVisible);
+            text.Focus();
+            Assert.True(text.IsKeyboardFocused);
+            text.SetCurrentValue(TextBox.TextProperty, "first");
+            text.SetCurrentValue(TextBox.TextProperty, "first saved");
+            ClickAction(window, "Save");
+            Assert.Equal("first saved", Assert.Single(ProjectFile.Load(path).Graph.Nodes).Value);
+            text.SetCurrentValue(TextBox.TextProperty, "final");
+            Assert.EndsWith(" *", Assert.IsType<ListBoxItem>(tabs.ItemContainerGenerator.ContainerFromItem(tabs.SelectedItem))
+                .GetValue(System.Windows.Automation.AutomationProperties.NameProperty) as string);
+            editor.Focus();
+            ClickAction(window, "Undo");
+            Assert.Equal("start", Assert.Single(Assert.IsType<WorkflowGraph>(window.DataContext).Nodes).Value);
+            Assert.False(ActionItem(window, "Undo").IsEnabled);
+            ClickAction(window, "Redo");
+            Assert.Equal("final", Assert.Single(Assert.IsType<WorkflowGraph>(window.DataContext).Nodes).Value);
+        }
+        finally
+        {
+            if (window.IsLoaded)
+                ClickAction(window, "Save");
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Fact]
+    public Task UndoDepthPreferenceCanDisableAndClearHistoryInEveryTab() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var tabs = Assert.IsType<ListBox>(window.FindName("ProjectTabs"));
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            editor.SelectedItems!.Add(graph.Add(NodeKind.Scan));
+            ClickAction(window, "Copy");
+            ClickAction(window, "Paste");
+            ClickAction(window, "New");
+            ClickAction(window, "Paste");
+            Assert.True(ActionItem(window, "Undo").IsEnabled);
+
+            _ = new System.Windows.Interop.WindowInteropHelper(window).EnsureHandle();
+            Exception? failure = null;
+            window.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
+            {
+                var dialog = window.OwnedWindows.OfType<Window>().Single(owned => owned.Title == "Project Preferences");
+                try
+                {
+                    var field = Assert.Single(VisualDescendants(dialog).OfType<Label>(), label => Equals(label.Content, "_Undo Depth"));
+                    var depth = Assert.IsType<TextBox>(field.Target);
+                    Assert.Equal("5", depth.Text);
+                    var apply = Assert.Single(VisualDescendants(dialog).OfType<Button>(), button => button.IsDefault);
+                    depth.Text = "-1";
+                    apply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Assert.True(dialog.IsVisible);
+                    depth.Text = "0";
+                    apply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                }
+                catch (Exception error) { failure = error; dialog.Close(); }
+            });
+            ClickAction(window, "Preferences");
+            Assert.Null(failure);
+            Assert.False(ActionItem(window, "Undo").IsEnabled);
+            tabs.SelectedIndex = 0;
+            Assert.False(ActionItem(window, "Undo").IsEnabled);
+            ClickAction(window, "Paste");
+            Assert.Equal(3, graph.Nodes.Count);
+            Assert.False(ActionItem(window, "Undo").IsEnabled);
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public Task UndoOfPromotedParameterKeepsTheSubnetViewAndRestoresBothGraphs() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var root = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var move = root.AddSaved(SubnetTemplate.Move(), default);
+            var child = Assert.IsType<WorkflowGraph>(move.Network);
+            var sort = child.Add(NodeKind.Sort, new Point(500, 200));
+            window.Show();
+            window.UpdateLayout();
+            var container = Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(move));
+            container.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                { RoutedEvent = Control.MouseDoubleClickEvent });
+            Assert.Same(child, window.DataContext);
+            window.UpdateLayout();
+            var sortCard = Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(sort));
+            var label = Assert.Single(VisualDescendants(sortCard).OfType<TextBlock>(), text => text.Text == "WINDOWS PROPERTY");
+            label.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Right)
+                { RoutedEvent = UIElement.MouseRightButtonUpEvent });
+            var menu = Assert.IsType<ContextMenu>(label.ContextMenu);
+            Assert.True(menu.IsOpen);
+            Assert.IsType<MenuItem>(menu.Items[0]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            menu.IsOpen = false;
+            Assert.False(sort.ValuePort.IsEditable);
+            Assert.Equal(2, move.Fields.Count);
+            ClickAction(window, "Undo");
+            var restoredChild = Assert.IsType<WorkflowGraph>(window.DataContext);
+            Assert.NotSame(child, restoredChild);
+            Assert.True(Assert.Single(restoredChild.Nodes, node => node.Definition.Id == NodeKind.Sort).ValuePort.IsEditable);
+            ClickAction(window, "Redo");
+            var redoneChild = Assert.IsType<WorkflowGraph>(window.DataContext);
+            Assert.False(Assert.Single(redoneChild.Nodes, node => node.Definition.Id == NodeKind.Sort).ValuePort.IsEditable);
+            Assert.IsType<Button>(window.FindName("SubnetBackButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var restoredRoot = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var restoredMove = Assert.Single(restoredRoot.Nodes);
+            Assert.Same(redoneChild, restoredMove.Network);
+            Assert.Equal(2, restoredMove.Fields.Count);
+        }
+        finally
+        {
+            if (ActionItem(window, "Undo").IsEnabled)
+                ClickAction(window, "Undo");
+            window.Close();
+        }
+    });
+
+    private static MenuItem ActionItem(MainWindow window, string tag) => Assert.IsType<Menu>(window.FindName("MainMenu"))
+        .Items.OfType<MenuItem>().SelectMany(item => item.Items.OfType<MenuItem>()).Single(item => Equals(item.Tag, tag));
+
+    private static void ClickAction(MainWindow window, string tag) => ActionItem(window, tag)
+        .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
 
     [Fact]
     public Task OpeningAnAutosavingProjectWaitsForExplicitPreviewAndPersistsConnectionEdits() => RunOnSta(() =>
@@ -1133,7 +1441,7 @@ public sealed class EditorTests
             Assert.True(graph.Connect(variable.Output, scan.ValuePort));
             var keep = graph.Links.Except(links).ToArray();
             var nodes = graph.Nodes.ToArray();
-            _ = new System.Windows.Interop.WindowInteropHelper(window).EnsureHandle();
+            window.Show();
             editor.ApplyTemplate();
             editor.Measure(new Size(900, 600));
             editor.Arrange(new Rect(0, 0, 900, 600));
@@ -1158,13 +1466,25 @@ public sealed class EditorTests
             Assert.Equal(2, editor.SelectedConnections.Count);
             var menu = Assert.IsType<Menu>(window.FindName("MainMenu"));
             var edit = Assert.IsType<MenuItem>(menu.Items[1]);
-            var delete = Assert.Single(edit.Items.OfType<MenuItem>(), item => Equals(item.Tag, "Delete"));
-            delete.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Assert.DoesNotContain(edit.Items.OfType<MenuItem>(), item => Equals(item.Tag, "Delete"));
+            editor.Focus();
+            Assert.True(editor.IsKeyboardFocusWithin);
+            var delete = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(editor)!, 0, Key.Delete)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+            editor.RaiseEvent(delete);
+            Assert.True(delete.Handled);
             Assert.Equal(keep, graph.Links.ToArray());
             Assert.Equal(nodes, graph.Nodes.ToArray());
             Assert.Empty(editor.SelectedConnections);
+            ClickAction(window, "Undo");
+            Assert.Equal(4, Assert.IsType<WorkflowGraph>(window.DataContext).Links.Count);
         }
-        finally { window.Close(); }
+        finally
+        {
+            if (ActionItem(window, "Undo").IsEnabled)
+                ClickAction(window, "Undo");
+            window.Close();
+        }
     });
 
     [Fact]
@@ -1657,8 +1977,17 @@ public sealed class EditorTests
             complete.Execute(((object)source.Output, (object)range.Input));
             Assert.Contains(graph.Links, link => link.From == source.Output && link.To == range.Input);
             Assert.Equal(3, graph.Links.Count);
-            editor.DisconnectConnectorCommand!.Execute(range.Input);
-            Assert.DoesNotContain(graph.Links, link => link.To == range.Input);
+            ClickAction(window, "Undo");
+            var restored = Assert.IsType<WorkflowGraph>(window.DataContext);
+            Assert.Contains(restored.Links, link => link.From.Node == restored.Nodes[2] && link.To.Node == restored.Nodes[3]);
+            ClickAction(window, "Redo");
+            var replaced = Assert.IsType<WorkflowGraph>(window.DataContext);
+            Assert.Contains(replaced.Links, link => link.From.Node == replaced.Nodes[0] && link.To.Node == replaced.Nodes[3]);
+            editor.DisconnectConnectorCommand!.Execute(replaced.Nodes[3].Input);
+            Assert.DoesNotContain(replaced.Links, link => link.To == replaced.Nodes[3].Input);
+            ClickAction(window, "Undo");
+            var reconnected = Assert.IsType<WorkflowGraph>(window.DataContext);
+            Assert.Contains(reconnected.Links, link => link.From.Node == reconnected.Nodes[0] && link.To.Node == reconnected.Nodes[3]);
         }
         finally
         {
