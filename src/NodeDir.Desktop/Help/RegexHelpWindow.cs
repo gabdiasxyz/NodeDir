@@ -45,7 +45,7 @@ internal sealed class RegexHelpWindow : Window
             FontSize = 12
         };
         var codeFont = new FontFamily("Consolas");
-        var codeBackground = new SolidColorBrush(Color.FromRgb(45, 47, 51));
+        var codeBackground = new SolidColorBrush(Color.FromRgb(32, 32, 32));
         foreach (var section in Guide.ReplaceLineEndings("\n").Split("\n\n"))
         {
             var headingLevel = section.StartsWith("## ", StringComparison.Ordinal) ? 2

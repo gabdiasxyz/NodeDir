@@ -36,7 +36,7 @@ public partial class MainWindow
 
     private async void ExecuteAction(string action)
     {
-        if (_running || _dragEdit is not null)
+        if (_running || (_dragEdit is not null && action != "AddNode"))
             return;
         switch (action)
         {
@@ -62,7 +62,7 @@ public partial class MainWindow
             case "Hotkeys": ShowHotkeys(); break;
             case "PropertyReference": new PropertyReferenceWindow { Owner = this }.ShowDialog(); break;
             case "RegexHelp": new RegexHelpWindow { Owner = this }.ShowDialog(); break;
-            case "About": MessageBox.Show(this, "NodeDir version 0.0.015", "About NodeDir"); break;
+            case "About": MessageDialog.Inform(this, "About NodeDir", "NodeDir version 0.0.016"); break;
         }
     }
 
@@ -71,6 +71,12 @@ public partial class MainWindow
         if (_running || e.IsRepeat)
             return;
         var key = ReadKey(e);
+        if (key is { Key: Key.Escape, Modifiers: ModifierKeys.None } && !NodePalette.IsOpen &&
+            (CancelDeferredPalette() | CancelPendingWire()))
+        {
+            e.Handled = true;
+            return;
+        }
         if (key is { Key: Key.Escape, Modifiers: ModifierKeys.None } && !NodePalette.IsOpen && Editor.IsKeyboardFocusWithin &&
             e.OriginalSource is not (TextBoxBase or ComboBox) && !Editor.IsSelecting && !Editor.IsDragging &&
             _dragEdit is null && LeaveSubnet())
@@ -88,7 +94,7 @@ public partial class MainWindow
         var graphAction = action is "Cut" or "Copy" or "Paste" or "Delete" or "Collapse";
         var historyAction = action is "Undo" or "Redo";
         if ((action == "AddNode" && (_active is null || NodePalette.IsOpen || editing ||
-            MainMenu.IsKeyboardFocusWithin || !(Editor.IsKeyboardFocusWithin || Editor.IsMouseOver))) ||
+            MainMenu.IsKeyboardFocusWithin || TitleBar.IsKeyboardFocusWithin || !(Editor.IsKeyboardFocusWithin || Editor.IsMouseOver))) ||
             (graphAction && (editing || !Editor.IsKeyboardFocusWithin || Editor.IsDragging)) ||
             (historyAction && (editing || Editor.IsDragging || NodePalette.IsOpen)) ||
             (editing && key.Modifiers == ModifierKeys.None) ||
@@ -217,7 +223,7 @@ public partial class MainWindow
         panel.Children.Add(content);
         var dialog = new Window { Owner = this, Title = title, Content = panel, Width = width,
             SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = new SolidColorBrush(Color.FromRgb(32, 32, 32)),
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = (Brush)FindResource("Surface"),
             Foreground = Brushes.WhiteSmoke };
         apply.Click += (_, _) => { if (canApply?.Invoke() != false) dialog.DialogResult = true; };
         return dialog;

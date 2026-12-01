@@ -52,7 +52,6 @@ public partial class MainWindow
         _switching = true;
         try
         {
-            NodePalette.IsOpen = false;
             _selectionOrder.Clear();
             _selectedNodes.Clear();
             _selectedLinks.Clear();

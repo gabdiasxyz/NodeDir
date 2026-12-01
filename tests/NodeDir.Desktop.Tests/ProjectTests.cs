@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
+using System.Windows.Input;
 using System.Windows.Threading;
 using Nodify;
 
@@ -106,7 +107,7 @@ public sealed class ProjectTests
             Assert.Equal(Visibility.Collapsed, banner.Visibility);
             var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
             var branch = graph.Add("branch");
-            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
             editor.SelectedItems!.Add(branch);
             var expected = Assert.Throws<InvalidDataException>(() => graph.Collapse([branch])).Message;
             ClickMenu(window, "Collapse");
@@ -177,7 +178,7 @@ public sealed class ProjectTests
             window.Show();
             var banner = Assert.IsType<Border>(window.FindName("ErrorBanner"));
             var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
-            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
             editor.SelectedItems!.Add(graph.Add("branch"));
 
             ClickMenu(window, "Collapse");
@@ -210,7 +211,7 @@ public sealed class ProjectTests
             graph.Add("add");
             ProjectFile.Save(path, graph, new(AutomaticPreview: false));
             window.OpenProject(path);
-            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
             editor.SelectedItems!.Add(Current().Nodes[0]);
             Click("Copy");
             Click("Paste");
@@ -244,6 +245,136 @@ public sealed class ProjectTests
             void Click(string tag) => ClickMenu(window, tag);
         }
         finally { window.Close(); fixture.Delete(recursive: true); }
+    });
+
+    [Theory]
+    [InlineData("SaveAction", 2, true)]
+    [InlineData("Enter", 2, true)]
+    [InlineData("DiscardAction", 1, true)]
+    [InlineData("QuitDiscard", 1, true)]
+    [InlineData("CaptionQuitDiscard", 1, true)]
+    [InlineData("CaptionQuitCancel", 1, false)]
+    [InlineData("CancelAction", 1, false)]
+    [InlineData("Escape", 1, false)]
+    [InlineData("TitleClose", 1, false)]
+    [InlineData("WindowClose", 1, false)]
+    [InlineData("SaveFailed", 1, false)]
+    public Task DirtyProjectCloseRespectsTheDialogDecision(string action, int savedNodes, bool closes) => RunOnSta(() =>
+    {
+        var captionQuit = action.StartsWith("CaptionQuit", StringComparison.Ordinal);
+        var quitting = captionQuit || action == "QuitDiscard";
+        var fixture = Directory.CreateTempSubdirectory("nodedir-close-");
+        var window = new MainWindow
+        {
+            ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = -10000, Top = -10000
+        };
+        var quitCompleted = false;
+        try
+        {
+            if (quitting)
+            {
+                window.Closed += (_, _) => quitCompleted = true;
+                window.Show();
+            }
+            var path = Path.Combine(fixture.FullName, "Draft.ndir");
+            var graph = new WorkflowGraph();
+            graph.Add("add");
+            ProjectFile.Save(path, graph, new(AutomaticPreview: false));
+            window.OpenProject(path);
+            var edited = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            editor.SelectedItems!.Add(edited.Nodes[0]);
+            ClickMenu(window, "Copy");
+            ClickMenu(window, "Paste");
+            Assert.Equal(2, edited.Nodes.Count);
+            using var lockedFile = action == "SaveFailed" ? File.OpenRead(path) : null;
+
+            var ownerHandle = new System.Windows.Interop.WindowInteropHelper(window).EnsureHandle();
+            var inspect = window.Dispatcher.InvokeAsync(() =>
+            {
+                var dialog = ModalTestWindow.GetMessageDialog(window, ownerHandle);
+                var dismissed = false;
+                dialog.Closed += (_, _) => dismissed = true;
+                try
+                {
+                    Assert.Same(window, dialog.Owner);
+                    Assert.Equal(WindowStartupLocation.CenterOwner, dialog.WindowStartupLocation);
+                    Assert.False(dialog.ShowInTaskbar);
+                    Assert.Equal(quitting ? "Quit NodeDir" : "Close Project", dialog.Title);
+                    var prompt = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
+                    Assert.Equal("Save changes to Draft?", prompt.Text);
+                    Assert.Equal(FontWeights.Normal, prompt.FontWeight);
+                    var primary = Button("PrimaryAction");
+                    var secondary = Button("SecondaryAction");
+                    var cancel = Button("CancelAction");
+                    var close = Button("TitleClose");
+                    Assert.Equal(quitting ? "Save and Quit" : "Save and Close", primary.Content);
+                    Assert.Equal(quitting ? "Discard and Quit" : "Discard and Close", secondary.Content);
+                    Assert.Equal("Cancel", cancel.Content);
+                    Assert.True(primary.IsDefault);
+                    Assert.True(cancel.IsCancel);
+                    Assert.False(secondary.IsDefault);
+                    Assert.Equal("Close", System.Windows.Automation.AutomationProperties.GetName(close));
+                    var captionClose = Assert.IsType<Button>(window.FindName("CaptionClose"));
+                    Assert.Same(close.FindResource("WindowCloseButton"), close.Style);
+                    Assert.Equal(captionClose.Content.ToString(), close.Content.ToString());
+                    Assert.True(close.IsTabStop);
+                    Assert.NotNull(close.InputHitTest(new Point(close.ActualWidth / 2, close.ActualHeight / 2)));
+
+                    if (action is "Escape" or "Enter")
+                    {
+                        var key = action == "Escape" ? Key.Escape : Key.Enter;
+                        InputManager.Current.ProcessInput(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(dialog), 0, key)
+                        {
+                            RoutedEvent = Keyboard.KeyDownEvent,
+                            Source = primary
+                        });
+                    }
+                    else if (action == "WindowClose")
+                        SystemCommands.CloseWindow(dialog);
+                    else
+                    {
+                        var target = action switch
+                        {
+                            "SaveAction" or "SaveFailed" => primary,
+                            "DiscardAction" or "QuitDiscard" or "CaptionQuitDiscard" => secondary,
+                            "CancelAction" or "CaptionQuitCancel" => cancel,
+                            _ => close
+                        };
+                        // The automation peer executes the WPF button action, including IsCancel's command.
+                        ((System.Windows.Automation.Provider.IInvokeProvider)new System.Windows.Automation.Peers.ButtonAutomationPeer(target)).Invoke();
+                    }
+                    dialog.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                    Assert.True(dismissed);
+
+                    Button Button(string name) => Assert.IsType<Button>(dialog.FindName(name));
+                }
+                finally { if (!dismissed) dialog.Close(); }
+            }, DispatcherPriority.ApplicationIdle);
+            if (captionQuit)
+            {
+                var captionClose = Assert.IsType<Button>(window.FindName("CaptionClose"));
+                ((System.Windows.Automation.Provider.IInvokeProvider)new System.Windows.Automation.Peers.ButtonAutomationPeer(captionClose)).Invoke();
+                window.Dispatcher.Invoke(() => { }, DispatcherPriority.SystemIdle);
+            }
+            else
+                ClickMenu(window, quitting ? "Quit" : "Close");
+            Assert.True(inspect.Task.IsCompleted);
+            inspect.Task.GetAwaiter().GetResult();
+            Assert.Equal(closes, quitting ? quitCompleted : !ReferenceEquals(edited, window.DataContext));
+            Assert.Equal(savedNodes, ProjectFile.Load(path).Graph.Nodes.Count);
+        }
+        finally
+        {
+            if (!quitCompleted)
+            {
+                if (quitting)
+                    ClickMenu(window, "Save"); // Clean the fixture before closing the shown owner after a failed assertion.
+                window.Close();
+            }
+            fixture.Delete(recursive: true);
+        }
     });
 
     private static async Task RunOnSta(Action action)
@@ -303,7 +434,7 @@ public sealed class ProjectTests
             var current = Assert.IsType<WorkflowGraph>(window.DataContext);
             var results = current.Capture(source.FullName, pathBase: source.FullName)();
             Assert.Equal("source.txt", Path.GetFileName(Assert.Single(results[current.Nodes[1]].Files)));
-            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
             var selection = editor.SelectedItems;
             Assert.NotNull(selection);
             foreach (var card in current.Nodes)

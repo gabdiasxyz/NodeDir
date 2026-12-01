@@ -37,7 +37,7 @@ public partial class MainWindow
         };
         Closing += (_, e) =>
         {
-            if (_running || (IsLoaded && _projects.Any(tab => !ConfirmClose(tab))))
+            if (_running || (IsLoaded && _projects.Any(tab => !ConfirmClose(tab, quitting: true))))
                 e.Cancel = true;
         };
         Closed += (_, _) => _autosave.Stop();
@@ -70,7 +70,6 @@ public partial class MainWindow
         try
         {
             _active = ProjectTabs.SelectedItem as ProjectTab;
-            NodePalette.IsOpen = false;
             _selectionOrder.Clear();
             _selectedNodes.Clear();
             _selectedLinks.Clear();
@@ -204,13 +203,19 @@ public partial class MainWindow
         }
     }
 
-    private bool ConfirmClose(ProjectTab tab) => !tab.Dirty ||
-        MessageBox.Show(this, $"Save changes to {tab.Name}?", "NodeDir", MessageBoxButton.YesNoCancel, MessageBoxImage.Question) switch
+    private bool ConfirmClose(ProjectTab tab, bool quitting = false)
+    {
+        if (!tab.Dirty)
+            return true;
+        var action = quitting ? "Quit" : "Close";
+        return MessageDialog.Confirm(this, quitting ? "Quit NodeDir" : "Close Project",
+            $"Save changes to {tab.Name}?", $"Save and {action}", $"Discard and {action}") switch
         {
-            MessageBoxResult.Yes => SaveProject(tab),
-            MessageBoxResult.No => true,
+            MessageChoice.Primary => SaveProject(tab),
+            MessageChoice.Secondary => true,
             _ => false
         };
+    }
 
     private void CloseProjectTab(object sender, RoutedEventArgs e)
     {
@@ -282,17 +287,17 @@ public partial class MainWindow
 
     private void DeleteSelection()
     {
+        var nodes = SelectedNodes();
         var links = _selectedLinks.OfType<NodeLink>().Where(_graph.Links.Contains).ToArray();
-        if (links.Length == 0)
-        {
-            DeleteNodes(SelectedNodes());
+        if (nodes.Length == 0 && links.Length == 0)
             return;
-        }
 
         var before = CaptureEdit();
         Editor.UnselectAllConnections();
         foreach (var link in links)
             _graph.Remove(link);
+        foreach (var node in nodes)
+            _graph.Remove(node);
         CommitEdit(before);
     }
 

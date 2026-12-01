@@ -267,6 +267,17 @@
         </DrawingImage.Drawing>
     </DrawingImage>
 
+    <DrawingImage x:Key="NodeIcon.palette-folder">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,14 V3 H7 L9,5 H17 V14 Z" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.palette-back">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M17,8 H1 M1,8 L7,2 M1,8 L7,14" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+
     <Style x:Key="CenteredNodeIcon" TargetType="Image">
         <Setter Property="Width" Value="14" />
         <Setter Property="Height" Value="14" />
@@ -275,6 +286,8 @@
         <Setter Property="IsHitTestVisible" Value="False" />
         <Setter Property="Source" Value="{StaticResource NodeIcon.default}" />
         <Style.Triggers>
+            <Trigger Property="Tag" Value="palette-folder"><Setter Property="Source" Value="{StaticResource NodeIcon.palette-folder}" /></Trigger>
+            <Trigger Property="Tag" Value="palette-back"><Setter Property="Source" Value="{StaticResource NodeIcon.palette-back}" /></Trigger>
             <Trigger Property="Tag" Value="{x:Static local:NodeKind.GoTo}"><Setter Property="Source" Value="{StaticResource NodeIcon.goto}" /></Trigger>
             <Trigger Property="Tag" Value="{x:Static local:NodeKind.Scan}"><Setter Property="Source" Value="{StaticResource NodeIcon.scan}" /></Trigger>
             <Trigger Property="Tag" Value="{x:Static local:NodeKind.Sort}"><Setter Property="Source" Value="{StaticResource NodeIcon.sort}" /></Trigger>

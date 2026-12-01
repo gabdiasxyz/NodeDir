@@ -110,9 +110,9 @@ public sealed class NodeParameterTextBox : TextBox
             MaxHeight = 220,
             FontFamily = FontFamily,
             FontSize = FontSize,
-            Background = new SolidColorBrush(Color.FromRgb(37, 37, 37)),
+            Background = TryFindResource("SurfacePanel") as Brush ?? Background,
             Foreground = Foreground,
-            BorderBrush = new SolidColorBrush(Color.FromRgb(84, 84, 84)),
+            BorderBrush = TryFindResource("Frame") as Brush ?? BorderBrush,
             Focusable = false
         };
         list.PreviewMouseLeftButtonDown += (_, e) =>

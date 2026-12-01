@@ -1,9 +1,12 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -22,7 +25,7 @@ public sealed class EditorTests
             window.Show();
             window.UpdateLayout();
             var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
-            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
             Assert.Empty(graph.Nodes);
             Assert.Empty(graph.Links);
             Assert.Empty(editor.Items);
@@ -30,6 +33,138 @@ public sealed class EditorTests
         }
         finally { window.Close(); }
     });
+
+    [Fact]
+    public Task CaptionButtonsUseTheNativeWindowStatesAndKeepTheClientInsideTheWorkArea() => RunOnSta(() =>
+    {
+        const int clientHit = 1, captionHit = 2, topResizeHit = 12;
+        var workArea = SystemParameters.WorkArea;
+        var window = new MainWindow
+        {
+            ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = workArea.Left + 50, Top = workArea.Top + 50
+        };
+        var closed = false;
+        window.Closed += (_, _) => closed = true;
+        try
+        {
+            window.Show();
+            window.UpdateLayout();
+            var hwnd = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+            var region = CreateRectRgn(0, 0, 0, 0);
+            try
+            {
+                if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
+                    Assert.Equal(0, GetWindowRgn(hwnd, region)); // DWM owns the outline and clipping.
+                else
+                {
+                    Assert.NotEqual(0, GetWindowRgn(hwnd, region));
+                    var scale = VisualTreeHelper.GetDpi(window);
+                    Assert.False(PtInRegion(region, (int)scale.DpiScaleX, (int)(2 * scale.DpiScaleY)));
+                    Assert.True(PtInRegion(region, 0, (int)(16 * scale.DpiScaleY)));
+                }
+            }
+            finally { DeleteObject(region); }
+            var titleBar = Assert.IsAssignableFrom<FrameworkElement>(window.FindName("TitleBar"));
+            var menu = Assert.IsType<Menu>(window.FindName("MainMenu"));
+            Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(menu.Background).Color);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            var canvas = Assert.IsType<DrawingBrush>(Assert.IsType<Grid>(editor.Parent).Background);
+            var canvasFill = Assert.IsType<GeometryDrawing>(Assert.IsType<DrawingGroup>(canvas.Drawing).Children[0]);
+            Assert.Equal(Color.FromRgb(18, 18, 18), Assert.IsType<SolidColorBrush>(canvasFill.Brush).Color);
+            var minimize = Assert.IsType<Button>(window.FindName("CaptionMinimize"));
+            var toggle = Assert.IsType<Button>(window.FindName("CaptionMaximizeRestore"));
+            var close = Assert.IsType<Button>(window.FindName("CaptionClose"));
+            foreach (var button in new[] { minimize, toggle, close })
+            {
+                Assert.Same(Cursors.Hand, button.Cursor);
+                var plate = Assert.IsType<Border>(button.Template.FindName("Plate", button));
+                Assert.Equal(new Thickness(0.85), plate.BorderThickness);
+                Assert.False(plate.UseLayoutRounding);
+                var hover = Assert.Single(button.Template.Triggers.OfType<Trigger>(), trigger =>
+                    trigger.Property == UIElement.IsMouseOverProperty && Equals(trigger.Value, true));
+                var outline = Assert.Single(hover.Setters.OfType<Setter>(), setter => setter.Property == Border.BorderBrushProperty);
+                Assert.Equal(Color.FromRgb(190, 190, 190), Assert.IsType<SolidColorBrush>(outline.Value).Color);
+                Assert.DoesNotContain(button.Template.Triggers.OfType<Trigger>(), trigger =>
+                    trigger.Property == UIElement.IsKeyboardFocusedProperty &&
+                    trigger.Setters.OfType<Setter>().Any(setter => setter.Property == Border.BorderBrushProperty));
+                Assert.NotNull(button.FocusVisualStyle);
+            }
+            var glyph = toggle.Content;
+            Assert.NotNull(glyph);
+            Assert.Equal("Maximize", System.Windows.Automation.AutomationProperties.GetName(toggle));
+            Assert.All(new[] { minimize, toggle, close }, button =>
+            {
+                Assert.True(button.IsTabStop);
+                Assert.NotNull(button.InputHitTest(new Point(button.ActualWidth / 2, button.ActualHeight / 2)));
+                Assert.Equal(clientHit, HitTest(button, new Point(12, 12)));
+            });
+            Assert.Equal(topResizeHit, HitTest(titleBar, new Point(180, 2)));
+            Assert.Equal(captionHit, HitTest(titleBar, new Point(180, 16)));
+            Assert.Equal(clientHit, HitTest(menu, new Point(10, 12)));
+
+            Invoke(toggle);
+            PumpUntil(window.Dispatcher, () => window.WindowState == WindowState.Maximized);
+            Assert.Equal("Restore", System.Windows.Automation.AutomationProperties.GetName(toggle));
+            Assert.NotEqual(glyph, toggle.Content);
+            window.UpdateLayout();
+            var client = Assert.IsAssignableFrom<FrameworkElement>(window.Content);
+            var device = PresentationSource.FromVisual(window)!.CompositionTarget!.TransformFromDevice;
+            var topLeft = device.Transform(client.PointToScreen(new Point()));
+            var bottomRight = device.Transform(client.PointToScreen(new Point(client.ActualWidth, client.ActualHeight)));
+            Assert.InRange(topLeft.X, workArea.Left - 1, workArea.Left + 1);
+            Assert.InRange(topLeft.Y, workArea.Top - 1, workArea.Top + 1);
+            Assert.InRange(bottomRight.X, workArea.Right - 1, workArea.Right + 1);
+            Assert.InRange(bottomRight.Y, workArea.Bottom - 1, workArea.Bottom + 1);
+            Assert.Equal(captionHit, HitTest(titleBar, new Point(180, titleBar.ActualHeight - 2)));
+            Assert.Equal(clientHit, HitTest(toggle, new Point(12, 12)));
+            Assert.Equal(clientHit, HitTest(menu, new Point(10, 12)));
+
+            Invoke(toggle);
+            PumpUntil(window.Dispatcher, () => window.WindowState == WindowState.Normal);
+            Assert.Equal(glyph, toggle.Content);
+            Assert.Equal("Maximize", System.Windows.Automation.AutomationProperties.GetName(toggle));
+
+            // Let Windows handle the title-bar double-click rather than calling the caption click handler.
+            var captionPoint = PackPoint(titleBar.PointToScreen(new Point(180, 16)));
+            SendMessage(hwnd, 0x00A3 /* WM_NCLBUTTONDBLCLK */, captionHit, captionPoint);
+            PumpUntil(window.Dispatcher, () => window.WindowState == WindowState.Maximized);
+            Invoke(toggle);
+            PumpUntil(window.Dispatcher, () => window.WindowState == WindowState.Normal);
+
+            Invoke(minimize);
+            PumpUntil(window.Dispatcher, () => window.WindowState == WindowState.Minimized);
+            SystemCommands.RestoreWindow(window);
+            PumpUntil(window.Dispatcher, () => window.WindowState == WindowState.Normal);
+
+            Invoke(close);
+            PumpUntil(window.Dispatcher, () => closed);
+
+            int HitTest(Visual element, Point local) =>
+                (int)SendMessage(hwnd, 0x0084 /* WM_NCHITTEST */, 0, PackPoint(element.PointToScreen(local)));
+        }
+        finally { if (!closed) window.Close(); }
+
+        static void Invoke(Button button) =>
+            ((System.Windows.Automation.Provider.IInvokeProvider)new System.Windows.Automation.Peers.ButtonAutomationPeer(button)).Invoke();
+    });
+
+    private static nint PackPoint(Point point) => (ushort)Math.Round(point.X) | ((int)(short)Math.Round(point.Y) << 16);
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageW", ExactSpelling = true)]
+    private static extern nint SendMessage(nint window, uint message, nint wParam, nint lParam);
+
+    [DllImport("gdi32.dll", ExactSpelling = true)]
+    private static extern nint CreateRectRgn(int left, int top, int right, int bottom);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern int GetWindowRgn(nint window, nint region);
+
+    [DllImport("gdi32.dll", ExactSpelling = true)]
+    private static extern bool PtInRegion(nint region, int x, int y);
+
+    [DllImport("gdi32.dll", ExactSpelling = true)]
+    private static extern bool DeleteObject(nint handle);
 
     [Fact]
     public Task ReadPropertyPreviewShowsBlueFileSuffixAndPlainAttributeRows() => RunOnSta(() =>
@@ -49,7 +184,7 @@ public sealed class EditorTests
             ProjectFile.Save(project, graph, new(), folder.FullName);
             window.OpenProject(project);
             var active = Assert.IsType<WorkflowGraph>(window.DataContext);
-            Assert.IsType<NodifyEditor>(window.FindName("Editor")).SelectedItem = active.Nodes[1];
+            Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor")).SelectedItem = active.Nodes[1];
             Assert.IsType<MenuItem>(window.FindName("RunButton")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
             PumpUntil(window.Dispatcher, () => list.Items.Count > 0);
@@ -98,7 +233,7 @@ public sealed class EditorTests
             ProjectFile.Save(project, graph, new(), folder.FullName);
             window.OpenProject(project);
             var active = Assert.IsType<WorkflowGraph>(window.DataContext);
-            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
             PumpUntil(window.Dispatcher, () => editor.Items.Contains(active.Nodes[5]));
             editor.SelectedItem = active.Nodes[5];
             Assert.IsType<MenuItem>(window.FindName("RunButton")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
@@ -294,7 +429,7 @@ public sealed class EditorTests
             ProjectFile.Save(project, graph, new(), folder.FullName);
             window.OpenProject(project);
             var active = Assert.IsType<WorkflowGraph>(window.DataContext);
-            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
             PumpUntil(window.Dispatcher, () => editor.Items.Contains(active.Nodes[2]));
             editor.SelectedItem = active.Nodes[2];
             Assert.IsType<MenuItem>(window.FindName("RunButton")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
@@ -340,7 +475,7 @@ public sealed class EditorTests
             ProjectFile.Save(project, graph, new(), folder.FullName);
             window.OpenProject(project);
             var active = Assert.IsType<WorkflowGraph>(window.DataContext);
-            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
             editor.SelectedItem = active.Nodes[1];
             var preview = Assert.IsType<MenuItem>(window.FindName("RunButton"));
             preview.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
@@ -381,7 +516,7 @@ public sealed class EditorTests
             ProjectFile.Save(project, graph, new(), folder.FullName);
             window.OpenProject(project);
             var active = Assert.IsType<WorkflowGraph>(window.DataContext);
-            Assert.IsType<NodifyEditor>(window.FindName("Editor")).SelectedItem = active.Nodes[2];
+            Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor")).SelectedItem = active.Nodes[2];
             var preview = Assert.IsType<MenuItem>(window.FindName("RunButton"));
             preview.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             var status = Assert.IsType<TextBlock>(window.FindName("PreviewStatus"));
@@ -431,7 +566,7 @@ public sealed class EditorTests
             window.OpenProject(project);
             var active = Assert.IsType<WorkflowGraph>(window.DataContext);
             Assert.Equal(destination, active.Nodes[1].Value);
-            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
             editor.SelectedItem = active.Nodes[2];
             var toggle = Assert.IsType<ToggleButton>(window.FindName("AutomaticPreviewToggle"));
             var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
@@ -520,7 +655,7 @@ public sealed class EditorTests
             ProjectFile.Save(project, graph, new(AutomaticPreview: false), folder.FullName);
             window.OpenProject(project);
             var active = Assert.IsType<WorkflowGraph>(window.DataContext);
-            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
             var manual = Assert.IsType<MenuItem>(window.FindName("RunButton"));
             var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
             var message = Assert.IsType<TextBlock>(window.FindName("PreviewMessage"));
@@ -610,7 +745,7 @@ public sealed class EditorTests
         {
             var root = Assert.IsType<WorkflowGraph>(window.DataContext);
             var move = root.AddSaved(SubnetTemplate.Move(), default);
-            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
             window.Show();
             window.UpdateLayout();
             var container = Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(move));
@@ -625,6 +760,14 @@ public sealed class EditorTests
             Assert.Same(move.Network, window.DataContext);
             window.UpdateLayout();
             var child = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var search = Assert.IsType<TextBox>(window.FindName("NodeSearch"));
+            var matches = Assert.IsType<ListBox>(window.FindName("NodeMatches"));
+            window.OpenNodePalette(new Point(80, 100));
+            ClickPaletteRow(matches, "Subnet");
+            Assert.Equal(new[] { "Back to folders", "Input", "Output" }, PaletteLabels(matches));
+            search.Text = "containing graph";
+            Assert.Equal(new[] { "Input", "Output" }, PaletteLabels(matches));
+            Assert.IsType<Popup>(window.FindName("NodePalette")).IsOpen = false;
             var copy = child.Nodes.Single(n => n.Definition.Id == NodeKind.Copy);
             var copyCard = Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(copy));
             var connected = Assert.Single(VisualDescendants(copyCard).OfType<TextBlock>(), label => label.Name == "ParameterLabel");
@@ -667,12 +810,17 @@ public sealed class EditorTests
             var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
             var source = graph.Add(NodeKind.GoTo);
             source.Value = folder.FullName;
-            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
             var toggle = Assert.IsType<ToggleButton>(window.FindName("AutomaticPreviewToggle"));
             var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
             var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
             var status = Assert.IsType<TextBlock>(window.FindName("PreviewStatus"));
             var canvas = Assert.IsType<Grid>(editor.Parent);
+            var primary = Assert.IsType<SolidColorBrush>(window.FindResource("Surface")).Color;
+            Assert.Equal(primary, Assert.IsType<SolidColorBrush>(run.Background).Color);
+            var card = Assert.IsType<Border>(Assert.IsType<DataTemplate>(window.FindResource("GraphNode")).LoadContent());
+            Assert.Equal(primary, Assert.IsType<SolidColorBrush>(card.Background).Color);
+            Assert.Equal(new Thickness(1.125), card.BorderThickness);
             canvas.Measure(new Size(800, 500));
             canvas.Arrange(new Rect(0, 0, 800, 500));
             PumpUntil(window.Dispatcher, () => editor.Items.Contains(source));
@@ -686,7 +834,10 @@ public sealed class EditorTests
             Assert.Equal(FontWeights.Bold, label.FontWeight);
             Assert.True(play.ActualWidth > 0 && play.TranslatePoint(new Point(play.ActualWidth, 0), canvas).X < label.TranslatePoint(new Point(), canvas).X);
             Assert.Equal("Toggle Auto Preview", toggle.ToolTip);
+            Assert.Null(toggle.FocusVisualStyle);
+            Assert.Null(list.FocusVisualStyle);
             var chrome = Assert.IsType<Border>(toggle.Template.FindName("PreviewChrome", toggle));
+            Assert.Equal(primary, Assert.IsType<SolidColorBrush>(chrome.Background).Color);
             var slash = Assert.IsType<System.Windows.Shapes.Path>(toggle.Template.FindName("PreviewSlash", toggle));
 
             Assert.True(toggle.IsChecked);
@@ -723,7 +874,7 @@ public sealed class EditorTests
             var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
             var source = graph.Add(NodeKind.GoTo);
             source.Value = folder.FullName;
-            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
             editor.SelectedItem = source;
             var run = Assert.IsType<MenuItem>(window.FindName("RunButton"));
             var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
@@ -754,7 +905,7 @@ public sealed class EditorTests
         {
             var menu = Assert.IsType<Menu>(window.FindName("MainMenu"));
             var tabs = Assert.IsType<ListBox>(window.FindName("ProjectTabs"));
-            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
             var initial = Assert.IsType<WorkflowGraph>(window.DataContext);
             AddConnectedFileChain(initial);
             PumpUntil(window.Dispatcher, () => editor.Items.Count == 4);
@@ -800,7 +951,7 @@ public sealed class EditorTests
         {
             var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
             var node = graph.Add("add");
-            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
             editor.SelectedItems!.Add(node);
             var timer = Assert.IsType<DispatcherTimer>(typeof(MainWindow).GetField("_refresh",
                 System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(window));
@@ -823,7 +974,7 @@ public sealed class EditorTests
         {
             var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
             var node = graph.Add("add");
-            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
             editor.SelectedItems!.Add(node);
             var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
             var shortcuts = Assert.IsType<(string Id, string Name, Key Key, ModifierKeys Modifiers)[]>(
@@ -850,7 +1001,7 @@ public sealed class EditorTests
         try
         {
             WorkflowGraph Current() => Assert.IsType<WorkflowGraph>(window.DataContext);
-            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
             var node = Current().Add(NodeKind.Scan);
             editor.SelectedItems!.Add(node);
             ClickAction(window, "Copy");
@@ -889,7 +1040,7 @@ public sealed class EditorTests
         try
         {
             WorkflowGraph Current() => Assert.IsType<WorkflowGraph>(window.DataContext);
-            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
             var first = Current().Add(NodeKind.Scan, new Point(120, 120));
             var second = Current().Add(NodeKind.Sort, new Point(360, 120));
             var before = Current().Nodes.Select(node => node.Location).ToArray();
@@ -962,7 +1113,7 @@ public sealed class EditorTests
             graph.Add(NodeKind.Variable, new Point(120, 120)).Value = "start";
             ProjectFile.Save(path, graph, new(AutomaticPreview: false, FitOnOpen: false));
             window.OpenProject(path);
-            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
             var tabs = Assert.IsType<ListBox>(window.FindName("ProjectTabs"));
             var node = Assert.Single(Assert.IsType<WorkflowGraph>(window.DataContext).Nodes);
             window.Show();
@@ -1000,7 +1151,7 @@ public sealed class EditorTests
         var window = new MainWindow();
         try
         {
-            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
             var tabs = Assert.IsType<ListBox>(window.FindName("ProjectTabs"));
             var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
             editor.SelectedItems!.Add(graph.Add(NodeKind.Scan));
@@ -1048,7 +1199,7 @@ public sealed class EditorTests
         try
         {
             var root = Assert.IsType<WorkflowGraph>(window.DataContext);
-            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
             var move = root.AddSaved(SubnetTemplate.Move(), default);
             var child = Assert.IsType<WorkflowGraph>(move.Network);
             var sort = child.Add(NodeKind.Sort, new Point(500, 200));
@@ -1116,7 +1267,7 @@ public sealed class EditorTests
             window.OpenProject(path);
             var tabs = Assert.IsType<ListBox>(window.FindName("ProjectTabs"));
             Assert.Equal(2, tabs.Items.Count);
-            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
             var current = Assert.IsType<WorkflowGraph>(window.DataContext);
             editor.SelectedItem = current.Nodes[1];
             var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
@@ -1202,6 +1353,706 @@ public sealed class EditorTests
     });
 
     [Fact]
+    public Task PaletteConnectsPendingOutputToFirstCompatibleInputInOneUndoStep() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            window.Show();
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var first = graph.Add(NodeKind.GoTo, new Point(-900, 90));
+            var source = graph.Add("add", new Point(70, 90));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            var connector = BoundConnector(editor, source.Output);
+            editor.ViewportLocation = new Point(-1000, 0);
+            Assert.True(editor.MoveFocus(FocusNavigationDirection.Next));
+            Assert.Same(first, Assert.IsType<ItemContainer>(Keyboard.FocusedElement).Content);
+            var container = Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(source));
+            editor.SelectedItem = source;
+            Assert.True(container.Focus());
+            Assert.True(RaiseEditorKey(container, Key.Tab));
+            var search = Assert.IsType<TextBox>(window.FindName("NodeSearch"));
+            PumpUntil(window.Dispatcher, () => search.IsKeyboardFocused);
+            Assert.True(RaisePaletteKey(search, PresentationSource.FromVisual(search)!, Key.Escape));
+            ResetCanvasViewport(editor);
+            ClickCanvas(connector);
+            Assert.True(connector.IsPendingConnection);
+            var viewport = editor.ViewportLocation;
+            var popup = Assert.IsType<Popup>(window.FindName("NodePalette"));
+            var hwnd = ((HwndSource)PresentationSource.FromVisual(editor)!).Handle;
+            SendMessage(hwnd, 0x0100 /* WM_KEYDOWN */, 0x09 /* VK_TAB */, 0x000F0001);
+            SendMessage(hwnd, 0x0101 /* WM_KEYUP */, 0x09 /* VK_TAB */, unchecked((int)0xC00F0001));
+            Assert.True(popup.IsOpen);
+            Assert.True(connector.IsPendingConnection);
+            Assert.True(Assert.Single(VisualDescendants(editor).OfType<PendingConnection>()).IsVisible);
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.True(search.IsKeyboardFocused, $"Focused: {Keyboard.FocusedElement}; popup visible: {search.IsVisible}; editor active: {window.IsActive}");
+            Assert.Same(source, editor.SelectedItem);
+            Assert.Equal(viewport, editor.ViewportLocation);
+            var keyboardHwnd = GetFocus();
+            Assert.NotEqual(0, keyboardHwnd);
+            foreach (var letter in "multiply")
+                SendMessage(keyboardHwnd, 0x0102 /* WM_CHAR */, letter, 1);
+            Assert.Equal("multiply", search.Text);
+            Assert.True(RaisePaletteKey(search, PresentationSource.FromVisual(search)!, Key.Enter));
+
+            var inserted = Assert.Single(graph.Nodes, node => node.Definition.Id == "multiply");
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Same(inserted, editor.SelectedItem);
+            Assert.Same(inserted, Assert.IsType<ItemContainer>(Keyboard.FocusedElement).Content);
+            Assert.Equal(viewport, editor.ViewportLocation);
+            Assert.False(connector.IsPendingConnection);
+            var wire = Assert.Single(graph.Links);
+            Assert.Same(source.Output, wire.From);
+            Assert.Same(inserted.Inputs[0], wire.To);
+            ClickAction(window, "Undo");
+            var restored = Assert.IsType<WorkflowGraph>(window.DataContext);
+            Assert.Equal(new[] { "goto", "add" }, restored.Nodes.Select(node => node.Definition.Id));
+            Assert.Empty(restored.Links);
+            ClickAction(window, "Redo");
+            var redone = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var restoredNode = Assert.Single(redone.Nodes, node => node.Definition.Id == "multiply");
+            Assert.Same(restoredNode.Inputs[0], Assert.Single(redone.Links).To);
+        }
+        finally
+        {
+            ClickAction(window, "Undo");
+            window.Close();
+        }
+    });
+
+    [Fact]
+    public Task NativeTabFromSortCheckboxFocusesPaletteSearchWithoutMovingViewport() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            window.Show();
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var sort = graph.Add(NodeKind.Sort, new Point(110, 90));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            editor.SelectedItem = sort;
+            window.UpdateLayout();
+            var container = Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(sort));
+            var checkbox = Assert.Single(VisualDescendants(container).OfType<CheckBox>(), box => box.IsVisible);
+            var property = Assert.Single(VisualDescendants(container).OfType<NodeParameterTextBox>(), box => box.IsVisible);
+            var popup = Assert.IsType<Popup>(window.FindName("NodePalette"));
+            var search = Assert.IsType<TextBox>(window.FindName("NodeSearch"));
+            var hwnd = ((HwndSource)PresentationSource.FromVisual(editor)!).Handle;
+
+            Assert.True(property.Focus());
+            SendTab();
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.False(popup.IsOpen);
+
+            Assert.True(checkbox.Focus());
+            Assert.Same(checkbox, Keyboard.FocusedElement);
+            var viewport = (editor.ViewportLocation, editor.ViewportZoom);
+            SendTab();
+            Assert.True(popup.IsOpen);
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.True(search.IsKeyboardFocused, $"Focused: {Keyboard.FocusedElement}");
+            var keyboardHwnd = GetFocus();
+            Assert.NotEqual(0, keyboardHwnd);
+            foreach (var letter in "multiply")
+                SendMessage(keyboardHwnd, 0x0102 /* WM_CHAR */, letter, 1);
+            Assert.Equal("multiply", search.Text);
+            Assert.Equal(viewport, (editor.ViewportLocation, editor.ViewportZoom));
+
+            void SendTab()
+            {
+                SendMessage(hwnd, 0x0100 /* WM_KEYDOWN */, 0x09 /* VK_TAB */, 0x000F0001);
+                SendMessage(hwnd, 0x0101 /* WM_KEYUP */, 0x09 /* VK_TAB */, unchecked((int)0xC00F0001));
+            }
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public Task OutputClickArmsNativePendingWireAndInputClickCompletesIt() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            window.Show();
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            var a = graph.Add("add", new Point(70, 90));
+            var b = graph.Add("multiply", new Point(380, 90));
+            var invalid = graph.Add("sort", new Point(650, 90));
+            ResetCanvasViewport(editor);
+            var output = BoundConnector(editor, a.Output);
+            var input = BoundConnector(editor, b.Inputs[0]);
+            var wrongType = BoundConnector(editor, invalid.Input);
+            var pending = Assert.Single(VisualDescendants(editor).OfType<PendingConnection>());
+
+            MoveMouseTo(output);
+            MouseButtonInput(output, MouseButton.Left, pressed: true);
+            Assert.Equal(MouseButtonState.Pressed, Mouse.LeftButton);
+            Assert.True(output.IsPendingConnection);
+            Assert.True(output.IsMouseCaptured);
+            MouseButtonInput(output, MouseButton.Left, pressed: false);
+            Assert.True(output.IsPendingConnection);
+            Assert.True(pending.IsVisible);
+            Assert.False(editor.IsMouseCaptureWithin);
+            ClickCanvas(wrongType);
+            Assert.True(output.IsPendingConnection);
+            Assert.Empty(graph.Links);
+            ClickCanvas(input);
+            var wire = Assert.Single(graph.Links);
+            Assert.Same(a.Output, wire.From);
+            Assert.Same(b.Inputs[0], wire.To);
+            Assert.False(output.IsPendingConnection);
+            Assert.False(pending.IsVisible);
+        }
+        finally
+        {
+            ClickAction(window, "Undo");
+            window.Close();
+        }
+    });
+
+    [Fact]
+    public Task WireDragStillCompletesOnFirstRelease() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            window.Show();
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            var a = graph.Add("add", new Point(70, 90));
+            var b = graph.Add("multiply", new Point(380, 90));
+            ResetCanvasViewport(editor);
+            var output = BoundConnector(editor, a.Output);
+            var input = BoundConnector(editor, b.Inputs[1]);
+            MoveMouseTo(output);
+            MouseButtonInput(output, MouseButton.Left, pressed: true);
+            Assert.True(output.IsMouseCaptured);
+            MoveMouseTo(input);
+            MouseButtonInput(output, MouseButton.Left, pressed: false);
+
+            Assert.Same(b.Inputs[1], Assert.Single(graph.Links).To);
+            Assert.False(output.IsPendingConnection);
+            Assert.False(editor.IsMouseCaptureWithin);
+        }
+        finally
+        {
+            ClickAction(window, "Undo");
+            window.Close();
+        }
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task PaletteWaitsForLeftReleaseWithoutTakingCanvasCapture(bool onOutput) => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            window.Show();
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            var source = graph.Add("add", new Point(70, 90));
+            ResetCanvasViewport(editor);
+            var output = BoundConnector(editor, source.Output);
+            var origin = onOutput ? (FrameworkElement)output : editor;
+            MoveMouseTo(origin);
+            MouseButtonInput(origin, MouseButton.Left, pressed: true);
+            Assert.True(editor.IsMouseCaptureWithin);
+            Assert.Equal(onOutput, output.IsPendingConnection);
+
+            var popup = Assert.IsType<Popup>(window.FindName("NodePalette"));
+            Assert.True(RaiseEditorKey(origin, Key.Tab));
+            Assert.False(popup.IsOpen);
+            Assert.False(output.IsPendingConnection);
+            if (!onOutput)
+                Assert.True(editor.IsSelecting);
+
+            MouseButtonInput(origin, MouseButton.Left, pressed: false);
+            var search = Assert.IsType<TextBox>(window.FindName("NodeSearch"));
+            PumpUntil(window.Dispatcher, () => popup.IsOpen && search.IsKeyboardFocused);
+            Assert.Equal(onOutput, output.IsPendingConnection);
+            search.Text = "multiply";
+            Assert.True(RaisePaletteKey(search, PresentationSource.FromVisual(search)!, Key.Enter));
+            Assert.False(popup.IsOpen);
+            Assert.Contains(graph.Nodes, node => node.Definition.Id == "multiply");
+            if (onOutput)
+                Assert.Same(source.Output, Assert.Single(graph.Links).From);
+            else
+                Assert.Empty(graph.Links);
+            Assert.False(editor.IsSelecting);
+            Assert.False(editor.IsMouseCaptureWithin);
+        }
+        finally
+        {
+            ClickAction(window, "Undo");
+            window.Close();
+        }
+    });
+
+    [Fact]
+    public Task RightPressCancelsLooseWireAndStartsNativePan() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            window.Show();
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            var node = graph.Add("add", new Point(70, 90));
+            ResetCanvasViewport(editor);
+            var output = BoundConnector(editor, node.Output);
+            ClickCanvas(output);
+            Assert.True(output.IsPendingConnection);
+
+            MoveMouseTo(editor);
+            MouseButtonInput(editor, MouseButton.Right, pressed: true);
+            Assert.False(output.IsPendingConnection);
+            Assert.True(editor.IsPanning);
+            Assert.True(editor.IsMouseCaptureWithin);
+            var before = editor.ViewportLocation;
+            MoveMouseTo(editor, new Point(editor.ActualWidth / 2 + 60, editor.ActualHeight / 2 + 30));
+            Assert.NotEqual(before, editor.ViewportLocation);
+            MouseButtonInput(editor, MouseButton.Right, pressed: false);
+            Assert.False(editor.IsPanning);
+            Assert.False(editor.IsMouseCaptureWithin);
+            Assert.Empty(graph.Links);
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public Task PendingWireCancelsOnEscapeBackgroundAndSourceDeletion() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            window.Show();
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            var node = graph.Add("add", new Point(70, 90));
+            ResetCanvasViewport(editor);
+            var output = BoundConnector(editor, node.Output);
+            var pending = Assert.Single(VisualDescendants(editor).OfType<PendingConnection>());
+
+            ClickCanvas(output);
+            Assert.True(RaiseEditorKey(output, Key.Escape));
+            Assert.False(pending.IsVisible);
+            Assert.False(output.IsPendingConnection);
+
+            ClickCanvas(output);
+            ClickCanvas(editor);
+            Assert.False(pending.IsVisible);
+            Assert.False(output.IsPendingConnection);
+
+            ClickCanvas(output);
+            Assert.True(output.IsPendingConnection);
+            graph.Remove(node);
+            Assert.False(pending.IsVisible);
+            Assert.False(output.IsPendingConnection);
+            Assert.Empty(graph.Links);
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public Task StartingAnotherNativeWireReplacesTheLooseWire() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            window.Show();
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            var a = graph.Add("add", new Point(70, 90));
+            var b = graph.Add("add", new Point(380, 90));
+            ResetCanvasViewport(editor);
+            var first = BoundConnector(editor, a.Output);
+            var second = BoundConnector(editor, b.Output);
+            var pending = Assert.Single(VisualDescendants(editor).OfType<PendingConnection>());
+
+            ClickCanvas(first);
+            Assert.True(first.IsPendingConnection);
+            second.BeginConnecting(); // The same native entry point used by connection keyboard gestures.
+            Assert.False(first.IsPendingConnection);
+            Assert.True(second.IsPendingConnection);
+            Assert.True(pending.IsVisible);
+            Assert.Same(b.Output, pending.Source);
+            Assert.Empty(graph.Links);
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public Task IncompatiblePaletteNodeInsertsUnconnectedAndClearsPendingOutput() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            window.Show();
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            var node = graph.Add("add", new Point(70, 90));
+            var search = Assert.IsType<TextBox>(window.FindName("NodeSearch"));
+            ResetCanvasViewport(editor);
+            var output = BoundConnector(editor, node.Output);
+            ClickCanvas(output);
+            Assert.True(RaiseEditorKey(output, Key.Tab));
+            Choose("sort", "Sort");
+            Assert.False(output.IsPendingConnection);
+            Assert.Empty(graph.Links);
+            Assert.Contains(graph.Nodes, item => item.Definition.Id == "sort");
+
+            Assert.True(RaiseEditorKey(editor, Key.Tab));
+            Choose("multiply", "Multiply");
+            Assert.Contains(graph.Nodes, item => item.Definition.Id == "multiply");
+            Assert.Empty(graph.Links);
+
+            void Choose(string query, string label)
+            {
+                PumpUntil(window.Dispatcher, () => search.IsKeyboardFocused);
+                search.Text = query;
+                ClickPaletteRow(Assert.IsType<ListBox>(window.FindName("NodeMatches")), label);
+            }
+        }
+        finally
+        {
+            ClickAction(window, "Undo");
+            ClickAction(window, "Undo");
+            window.Close();
+        }
+    });
+
+    [Fact]
+    public Task PendingWireAndPaletteTransferDoNotCrossProjectOrSubnetNavigation() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            window.Show();
+            var root = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            var tabs = Assert.IsType<ListBox>(window.FindName("ProjectTabs"));
+            var rootTab = tabs.SelectedItem;
+            var popup = Assert.IsType<Popup>(window.FindName("NodePalette"));
+            var source = root.Add("add", new Point(70, 90));
+            var subnet = root.AddSaved(SubnetTemplate.Move(), new Vector(380, 90));
+            var child = Assert.IsType<WorkflowGraph>(subnet.Network);
+            var inner = child.Add("add", new Point(70, 420));
+            ResetCanvasViewport(editor);
+            var output = BoundConnector(editor, source.Output);
+
+            ClickCanvas(output);
+            var container = Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(subnet));
+            container.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                { RoutedEvent = Control.MouseDoubleClickEvent });
+            Assert.Same(child, window.DataContext);
+            Assert.False(output.IsPendingConnection);
+
+            var innerOutput = BoundConnector(editor, inner.Output);
+            innerOutput.BeginConnecting();
+            Assert.True(RaiseEditorKey(innerOutput, Key.Escape));
+            Assert.False(innerOutput.IsPendingConnection);
+            Assert.Same(child, window.DataContext); // Escape cancels before leaving the subnet.
+            innerOutput.BeginConnecting();
+            var back = Assert.IsType<Button>(window.FindName("SubnetBackButton"));
+            back.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.Same(root, window.DataContext);
+            Assert.False(innerOutput.IsPendingConnection);
+
+            output = BoundConnector(editor, source.Output);
+            output.BeginConnecting();
+            ClickAction(window, "New");
+            Assert.NotSame(root, window.DataContext);
+            Assert.False(output.IsPendingConnection);
+
+            var otherTab = tabs.SelectedItem;
+            tabs.SelectedItem = rootTab;
+            output = BoundConnector(editor, source.Output);
+            output.BeginConnecting();
+            window.OpenNodePalette(new Point(270, 200));
+            Assert.True(popup.IsOpen);
+            tabs.SelectedItem = otherTab;
+            Assert.False(popup.IsOpen);
+            tabs.SelectedItem = rootTab;
+            window.OpenNodePalette(new Point(270, 200));
+            var search = Assert.IsType<TextBox>(window.FindName("NodeSearch"));
+            PumpUntil(window.Dispatcher, () => search.IsKeyboardFocused);
+            search.Text = "multiply";
+            Assert.True(RaisePaletteKey(search, PresentationSource.FromVisual(search)!, Key.Enter));
+            Assert.Contains(root.Nodes, item => item.Definition.Id == "multiply");
+            Assert.Empty(root.Links);
+        }
+        finally
+        {
+            ClickAction(window, "Undo");
+            window.Close();
+        }
+    });
+
+    [Fact]
+    public Task CancellingPaletteDoesNotReuseTransferredWireOnNextInsertion() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            window.Show();
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            var source = graph.Add("add", new Point(70, 90));
+            var output = BoundConnector(editor, source.Output);
+            var search = Assert.IsType<TextBox>(window.FindName("NodeSearch"));
+            var popup = Assert.IsType<Popup>(window.FindName("NodePalette"));
+            output.BeginConnecting();
+            window.OpenNodePalette(new Point(270, 200));
+            PumpUntil(window.Dispatcher, () => search.IsKeyboardFocused);
+            search.Text = "multiply";
+            Assert.True(RaisePaletteKey(search, PresentationSource.FromVisual(search)!, Key.Escape));
+            Assert.True(popup.IsOpen); // Keep existing Escape behavior while a query is present.
+            Assert.Empty(search.Text);
+            Assert.True(RaisePaletteKey(search, PresentationSource.FromVisual(search)!, Key.Escape));
+            Assert.False(popup.IsOpen);
+            Assert.False(output.IsPendingConnection);
+            Assert.Single(graph.Nodes);
+
+            window.OpenNodePalette(new Point(270, 200));
+            PumpUntil(window.Dispatcher, () => search.IsKeyboardFocused);
+            search.Text = "multiply";
+            Assert.True(RaisePaletteKey(search, PresentationSource.FromVisual(search)!, Key.Enter));
+            Assert.Contains(graph.Nodes, item => item.Definition.Id == "multiply");
+            Assert.Empty(graph.Links);
+        }
+        finally
+        {
+            ClickAction(window, "Undo");
+            window.Close();
+        }
+    });
+
+    private static void ResetCanvasViewport(NodifyEditor editor)
+    {
+        editor.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        editor.ViewportZoom = 1;
+        editor.ViewportLocation = default;
+        editor.UpdateLayout();
+    }
+
+    private static void ClickCanvas(FrameworkElement target)
+    {
+        MoveMouseTo(target);
+        MouseButtonInput(target, MouseButton.Left, pressed: true);
+        MouseButtonInput(target, MouseButton.Left, pressed: false);
+    }
+
+    private static void MoveMouseTo(FrameworkElement target) => MoveMouseTo(target, new(target.ActualWidth / 2, target.ActualHeight / 2));
+
+    private static void MoveMouseTo(FrameworkElement target, Point point)
+    {
+        // Use an HWND mouse move so Nodify's real mouse device sees graph-space coordinates.
+        // Temporary native capture activates WPF input without moving the desktop cursor.
+        var source = (HwndSource)PresentationSource.FromVisual(target)!;
+        if (Mouse.PrimaryDevice.ActiveSource != source)
+            SetCapture(source.Handle);
+        var device = source.CompositionTarget!.TransformToDevice.Transform(target.TranslatePoint(point, (UIElement)source.RootVisual));
+        SendMessage(source.Handle, 0x0200 /* WM_MOUSEMOVE */, 0, PackPoint(device));
+    }
+
+    private static void MouseButtonInput(FrameworkElement target, MouseButton button, bool pressed)
+    {
+        var key = button switch
+        {
+            MouseButton.Left => 1,
+            MouseButton.Right => 2,
+            _ => throw new ArgumentOutOfRangeException(nameof(button))
+        };
+        var keys = new byte[256];
+        Assert.True(GetKeyboardState(keys));
+        keys[key] = pressed ? (byte)0x80 : (byte)0;
+        Assert.True(SetKeyboardState(keys));
+        var args = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, button)
+            { RoutedEvent = pressed ? Mouse.PreviewMouseDownEvent : Mouse.PreviewMouseUpEvent };
+        Assert.Equal(pressed ? MouseButtonState.Pressed : MouseButtonState.Released, args.ButtonState);
+        target.RaiseEvent(args);
+        if (!args.Handled)
+        {
+            args.RoutedEvent = pressed ? Mouse.MouseDownEvent : Mouse.MouseUpEvent;
+            target.RaiseEvent(args);
+        }
+        if (Mouse.Captured is null)
+            ReleaseCapture();
+    }
+
+
+    [DllImport("user32.dll")]
+    private static extern nint SetCapture(nint window);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern nint GetFocus();
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ReleaseCapture();
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetKeyboardState(byte[] keys);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetKeyboardState(byte[] keys);
+
+    private static Connector BoundConnector(NodifyEditor editor, NodePort port)
+    {
+        editor.UpdateLayout();
+        var container = Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(port.Node));
+        return Assert.Single(VisualDescendants(container).OfType<Connector>(), connector => ReferenceEquals(connector.DataContext, port));
+    }
+
+    private static bool RaiseEditorKey(UIElement origin, Key key)
+    {
+        var args = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(origin)!, 0, key)
+            { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+        origin.RaiseEvent(args);
+        return args.Handled;
+    }
+
+    [Fact]
+    public Task PaletteBrowsesFoldersWithoutEditingUntilANodeIsChosen() => RunOnSta(() =>
+    {
+        var window = new MainWindow { ShowActivated = false, Left = -10000, Top = -10000 };
+        try
+        {
+            window.Show();
+            window.UpdateLayout();
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var search = Assert.IsType<TextBox>(window.FindName("NodeSearch"));
+            var matches = Assert.IsType<ListBox>(window.FindName("NodeMatches"));
+            var popup = Assert.IsType<Popup>(window.FindName("NodePalette"));
+            var undo = Assert.IsType<MenuItem>(window.FindName("UndoMenu"));
+            window.OpenNodePalette(new Point(80, 100));
+            PumpUntil(window.Dispatcher, () => PresentationSource.FromVisual(search) is not null);
+            var source = PresentationSource.FromVisual(search)!;
+
+            ClickPaletteRow(matches, "Logic");
+            Assert.True(popup.IsOpen);
+            Assert.Empty(graph.Nodes);
+            Assert.False(undo.IsEnabled);
+            Assert.Contains("Multiply", PaletteLabels(matches));
+            Assert.DoesNotContain("Compare", PaletteLabels(matches));
+
+            Press(Key.Back);
+            Assert.Contains("Conditional", PaletteLabels(matches));
+            Press(Key.Enter); // Return selects the folder just left.
+            Assert.Contains("Max", PaletteLabels(matches));
+            search.Text = "compare";
+            Press(Key.Escape);
+            Assert.Equal("", search.Text);
+            Assert.Contains("Max", PaletteLabels(matches));
+            Press(Key.Escape);
+            Assert.Contains("Logic", PaletteLabels(matches));
+            Press(Key.Escape);
+            Assert.False(popup.IsOpen);
+            Assert.False(undo.IsEnabled);
+
+            window.OpenNodePalette(new Point(80, 100));
+            ClickPaletteRow(matches, "Logic");
+            Press(Key.Down);
+            Press(Key.Up);
+            Assert.Equal("Add", PaletteLabels(matches)[matches.SelectedIndex]);
+            Press(Key.Enter);
+            Assert.Equal("add", Assert.Single(graph.Nodes).Definition.Id);
+            Assert.True(undo.IsEnabled);
+            Assert.False(popup.IsOpen);
+            window.OpenNodePalette(new Point(80, 100));
+            Assert.Contains("Logic", PaletteLabels(matches));
+            Assert.DoesNotContain("Add", PaletteLabels(matches));
+            ClickPaletteRow(matches, "Conditional");
+            Assert.Contains("Is String", PaletteLabels(matches));
+            ClickPaletteRow(matches, "Back to folders");
+            Assert.Contains("Logic", PaletteLabels(matches));
+
+            void Press(Key key) => Assert.True(RaisePaletteKey(search, PresentationSource.FromVisual(search) ?? source, key));
+        }
+        finally
+        {
+            ClickAction(window, "Undo");
+            window.Close();
+        }
+    });
+
+    private static bool RaisePaletteKey(TextBox search, PresentationSource source, Key key)
+    {
+        var args = new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, key) { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+        search.RaiseEvent(args);
+        return args.Handled;
+    }
+
+    private static string[] PaletteLabels(ListBox matches) => matches.Items.Cast<object>().Select(item =>
+    {
+        var presenter = new ContentPresenter { Content = item, ContentTemplate = matches.ItemTemplate };
+        Arrange(presenter);
+        return AutomationName(Assert.Single(VisualDescendants(presenter).OfType<Button>()));
+    }).ToArray();
+
+    private static string AutomationName(Button button) => System.Windows.Automation.AutomationProperties.GetName(button);
+
+    private static void ClickPaletteRow(ListBox matches, string label)
+    {
+        var index = Array.IndexOf(PaletteLabels(matches), label);
+        Assert.True(index >= 0, $"Missing palette row: {label}");
+        matches.ScrollIntoView(matches.Items[index]);
+        Arrange(matches);
+        var container = Assert.IsType<ListBoxItem>(matches.ItemContainerGenerator.ContainerFromIndex(index));
+        var button = Assert.Single(VisualDescendants(container).OfType<Button>());
+        Assert.Equal(label, AutomationName(button));
+        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    }
+
+    [Fact]
+    public void PaletteFoldersAssignEachNodeAndBuiltInTemplateExactlyOnce()
+    {
+        var expected = NodeRegistry.All.Append(SubnetTemplate.MovePaletteEntry).Append(SubnetTemplate.HasFilesPaletteEntry);
+        var folders = NodePaletteCatalog.Folders;
+        Assert.Equal(expected.Select(node => node.Id).Order(StringComparer.Ordinal),
+            folders.SelectMany(folder => folder.Nodes).Select(node => node.Id).Order(StringComparer.Ordinal));
+        Assert.Equal(new[] { GraphPorts.Input, GraphPorts.Output }, Assert.Single(folders, folder => folder.Name == "Subnet").Nodes.Select(node => node.Id));
+    }
+
+    [Fact]
+    public Task PaletteSearchIsGlobalFromAFolderAndMatchesOnlyNameOrDescription() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var search = Assert.IsType<TextBox>(window.FindName("NodeSearch"));
+            var matches = Assert.IsType<ListBox>(window.FindName("NodeMatches"));
+            window.OpenNodePalette(new Point(80, 100));
+            Assert.DoesNotContain("Subnet", PaletteLabels(matches));
+            ClickPaletteRow(matches, "Conditional");
+
+            search.Text = "mAX";
+            Assert.Contains("Max", PaletteLabels(matches));
+            search.Text = "logic max";
+            Assert.Empty(matches.Items);
+            search.Text = "logic";
+            Assert.DoesNotContain("Max", PaletteLabels(matches));
+            search.Text = "containing graph";
+            Assert.Empty(matches.Items); // Boundary nodes are not searchable at the root.
+            search.Clear();
+            Assert.Contains("Compare", PaletteLabels(matches));
+            Assert.DoesNotContain("Max", PaletteLabels(matches));
+
+            search.Text = "regular expression";
+            ClickPaletteRow(matches, "Rename"); // Only its description mentions the query.
+            Assert.Equal("rename", Assert.Single(graph.Nodes).Definition.Id);
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
     public Task PaletteSearchAddsAVariableToTheActiveCanvas() => RunOnSta(() =>
     {
         var window = new MainWindow();
@@ -1227,9 +2078,7 @@ public sealed class EditorTests
             Assert.Equal(Visibility.Collapsed, hint.Visibility);
             var definition = Assert.IsType<NodeDefinition>(Assert.Single(matches.Items.Cast<object>()));
             Assert.Equal(NodeKind.Variable, definition.Id);
-            var button = Assert.IsType<Button>(matches.ItemTemplate.LoadContent());
-            button.DataContext = definition;
-            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ClickPaletteRow(matches, definition.Name);
             Assert.Equal(new Point(80, 100), graph.Nodes.Last().Location);
             Assert.Equal(NodeKind.Variable, graph.Nodes.Last().Definition.Id);
         }
@@ -1247,9 +2096,7 @@ public sealed class EditorTests
             Assert.IsType<TextBox>(window.FindName("NodeSearch")).Text = "has files";
             var matches = Assert.IsType<ListBox>(window.FindName("NodeMatches"));
             var definition = Assert.Single(matches.Items.Cast<NodeDefinition>(), entry => entry.Name == "Has Files");
-            var button = Assert.IsType<Button>(matches.ItemTemplate.LoadContent());
-            button.DataContext = definition;
-            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ClickPaletteRow(matches, definition.Name);
             var node = Assert.Single(graph.Nodes);
             Assert.NotNull(node.Network);
             Assert.Equal(PortType.Files, node.InputPort("files")!.Type);
@@ -1280,9 +2127,7 @@ public sealed class EditorTests
             var paletteIcon = Assert.Single(VisualDescendants(palette).OfType<Image>());
             Assert.NotSame(window.FindResource("NodeIcon.default"), paletteIcon.Source);
             Assert.False(Assert.IsType<DrawingImage>(paletteIcon.Source).Drawing.Bounds.IsEmpty);
-            var button = Assert.IsType<Button>(matches.ItemTemplate.LoadContent());
-            button.DataContext = definition;
-            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ClickPaletteRow(matches, definition.Name);
 
             var marker = graph.Nodes.Last();
             Assert.Equal("run-queue", marker.Definition.Id);
@@ -1318,13 +2163,16 @@ public sealed class EditorTests
         }
     });
 
-    [Fact]
-    public Task PaletteHoverMovesTheOnlyWhiteOutlineWithoutChangingTheFill() => RunOnSta(() =>
+    [Theory]
+    [InlineData("")]
+    [InlineData("file")]
+    public Task PaletteHoverMovesTheOnlyRoundedHighlight(string query) => RunOnSta(() =>
     {
         var window = new MainWindow();
         try
         {
             window.OpenNodePalette(new Point(80, 100));
+            Assert.IsType<TextBox>(window.FindName("NodeSearch")).Text = query;
             var matches = Assert.IsType<ListBox>(window.FindName("NodeMatches"));
             Arrange(matches);
             var first = Assert.IsType<ListBoxItem>(matches.ItemContainerGenerator.ContainerFromIndex(0));
@@ -1336,19 +2184,25 @@ public sealed class EditorTests
             });
 
             Assert.Equal(3, matches.SelectedIndex);
+            var mutedOutline = Color.FromRgb(100, 100, 100);
             AssertOutline(first, Colors.Transparent);
-            AssertOutline(hovered, Colors.White);
+            AssertOutline(hovered, mutedOutline);
             matches.SelectedIndex = 1;
             AssertOutline(hovered, Colors.Transparent);
-            AssertOutline(Assert.IsType<ListBoxItem>(matches.ItemContainerGenerator.ContainerFromIndex(1)), Colors.White);
+            AssertOutline(Assert.IsType<ListBoxItem>(matches.ItemContainerGenerator.ContainerFromIndex(1)), mutedOutline);
         }
         finally { window.Close(); }
 
         static void AssertOutline(ListBoxItem item, Color expected)
         {
             var frame = Assert.IsType<Border>(item.Template.FindName("PaletteRowFrame", item));
+            Assert.Equal(new Thickness(1), frame.BorderThickness);
+            Assert.Equal(new CornerRadius(4), frame.CornerRadius);
+            Assert.True(frame.UseLayoutRounding);
+            Assert.True(frame.SnapsToDevicePixels);
             Assert.Equal(expected, Assert.IsType<SolidColorBrush>(frame.BorderBrush).Color);
-            Assert.Equal(Colors.Transparent, Assert.IsType<SolidColorBrush>(frame.Background).Color);
+            var fill = expected == Colors.Transparent ? Colors.Transparent : Color.FromRgb(44, 44, 44);
+            Assert.Equal(fill, Assert.IsType<SolidColorBrush>(frame.Background).Color);
         }
     });
 
@@ -1359,7 +2213,7 @@ public sealed class EditorTests
         try
         {
             var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
-            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
             var title = Assert.IsType<TextBlock>(window.FindName("PreviewTitle"));
             AddConnectedFileChain(graph);
             PumpUntil(window.Dispatcher, () => editor.Items.Count == 4);
@@ -1433,10 +2287,15 @@ public sealed class EditorTests
 
             var splitter = Assert.IsType<GridSplitter>(window.FindName("PreviewDivider"));
             var grid = Assert.IsType<Grid>(splitter.Parent);
+            var previewPanel = Assert.Single(grid.Children.OfType<Border>());
+            Assert.Equal(Color.FromRgb(18, 18, 18), Assert.IsType<SolidColorBrush>(previewPanel.Background).Color);
             var preview = grid.ColumnDefinitions[Grid.GetColumn(splitter) + 1];
             var viewport = new Size(1100, 500);
             grid.Measure(viewport);
             grid.Arrange(new Rect(viewport));
+            var handle = Assert.IsType<Border>(splitter.Template.FindName("Handle", splitter));
+            Assert.Equal(1.6, handle.ActualWidth, 4);
+            Assert.True(splitter.ActualWidth > handle.ActualWidth);
             var initial = preview.ActualWidth;
             splitter.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
             splitter.RaiseEvent(new DragDeltaEventArgs(-100, 0) { RoutedEvent = Thumb.DragDeltaEvent });
@@ -1448,13 +2307,15 @@ public sealed class EditorTests
         finally { window.Close(); }
     });
 
-    [Fact]
-    public Task SelectedConnectionsCanBeDeletedWithoutDeletingTheirNodes() => RunOnSta(() =>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task DeleteRemovesSelectedWiresAndNodesTogether(bool includeNodes) => RunOnSta(() =>
     {
         var window = new MainWindow();
         try
         {
-            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
             var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
             AddConnectedFileChain(graph);
             var links = graph.Links.Take(2).ToArray();
@@ -1474,7 +2335,9 @@ public sealed class EditorTests
             host.Arrange(new Rect(0, 0, 900, 600));
             var wires = VisualDescendants(host).OfType<ConnectionContainer>().ToArray();
             Assert.Equal(graph.Links.Count, wires.Length);
-            editor.SelectedItems!.Add(nodes[0]);
+            var removedNodes = includeNodes ? new[] { links[0].From.Node, links[0].To.Node } : [];
+            foreach (var node in removedNodes)
+                editor.SelectedItems!.Add(node);
             foreach (var link in links)
             {
                 var wire = Assert.Single(wires, candidate => ReferenceEquals(candidate.Content, link));
@@ -1489,17 +2352,20 @@ public sealed class EditorTests
             var menu = Assert.IsType<Menu>(window.FindName("MainMenu"));
             var edit = Assert.IsType<MenuItem>(menu.Items[1]);
             Assert.DoesNotContain(edit.Items.OfType<MenuItem>(), item => Equals(item.Tag, "Delete"));
+            Assert.Null(editor.FocusVisualStyle);
             editor.Focus();
             Assert.True(editor.IsKeyboardFocusWithin);
             var delete = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(editor)!, 0, Key.Delete)
                 { RoutedEvent = Keyboard.PreviewKeyDownEvent };
             editor.RaiseEvent(delete);
             Assert.True(delete.Handled);
-            Assert.Equal(keep, graph.Links.ToArray());
-            Assert.Equal(nodes, graph.Nodes.ToArray());
+            Assert.Equal(keep.Where(link => !removedNodes.Contains(link.From.Node) && !removedNodes.Contains(link.To.Node)), graph.Links.ToArray());
+            Assert.Equal(nodes.Except(removedNodes), graph.Nodes.ToArray());
             Assert.Empty(editor.SelectedConnections);
             ClickAction(window, "Undo");
-            Assert.Equal(4, Assert.IsType<WorkflowGraph>(window.DataContext).Links.Count);
+            var restored = Assert.IsType<WorkflowGraph>(window.DataContext);
+            Assert.Equal(4, restored.Links.Count);
+            Assert.Equal(nodes.Length, restored.Nodes.Count);
         }
         finally
         {
@@ -1510,12 +2376,47 @@ public sealed class EditorTests
     });
 
     [Fact]
+    public Task SelectedNodeKeepsKeyboardFocusWithoutAnExtraFocusOutline() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var node = graph.Add(NodeKind.GoTo);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            window.Show();
+            PumpUntil(window.Dispatcher, () => editor.ItemContainerGenerator.ContainerFromItem(node) is ItemContainer);
+            var container = Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(node));
+            editor.SelectedItem = node;
+            container.Focus();
+            Assert.True(container.IsKeyboardFocused);
+
+            // Exercise WPF's focus-adorner path without sending a system-wide Alt+Tab.
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+            var navigation = typeof(KeyboardNavigation);
+            var showAlways = navigation.GetProperty("AlwaysShowFocusVisual", flags)!;
+            var previous = showAlways.GetValue(null);
+            try
+            {
+                showAlways.SetValue(null, true);
+                navigation.GetMethod("ShowFocusVisual", flags)!.Invoke(null, null);
+                var layer = AdornerLayer.GetAdornerLayer(container);
+                Assert.NotNull(layer);
+                Assert.Empty(layer.GetAdorners(container) ?? []);
+                Assert.True(container.IsSelected);
+            }
+            finally { showAlways.SetValue(null, previous); }
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
     public Task DragSelectionCrossingAWireSelectsItWithoutSelectingItsEndpoints() => RunOnSta(() =>
     {
         var window = new MainWindow();
         try
         {
-            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
             var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
             AddConnectedFileChain(graph);
             var links = graph.Links.ToArray();
@@ -1609,6 +2510,72 @@ public sealed class EditorTests
                 if (type != PortType.Files)
                     Assert.Equal(color, Assert.IsType<SolidColorBrush>(variableDot.Stroke).Color);
             }
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public Task AboutMenuOpensTheOwnedNodeDirInformationDialog() => RunOnSta(() =>
+    {
+        var window = new MainWindow
+        {
+            ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = -10000, Top = -10000
+        };
+        try
+        {
+            window.Show();
+            var ownerHandle = new System.Windows.Interop.WindowInteropHelper(window).EnsureHandle();
+            var inspect = window.Dispatcher.InvokeAsync(() =>
+            {
+                var dialog = ModalTestWindow.GetMessageDialog(window, ownerHandle);
+                var dismissed = false;
+                dialog.Closed += (_, _) => dismissed = true;
+                try
+                {
+                    Assert.Same(window, dialog.Owner);
+                    Assert.False(ModalTestWindow.IsWindowEnabled(ownerHandle));
+                    Assert.Equal("About NodeDir", dialog.Title);
+                    var surface = Assert.IsType<Border>(dialog.Content);
+                    Assert.Equal(new Thickness(0.85), surface.BorderThickness);
+                    Assert.False(surface.UseLayoutRounding);
+                    Assert.Equal(Color.FromRgb(85, 85, 85), Assert.IsType<SolidColorBrush>(surface.BorderBrush).Color);
+                    Assert.True(surface.CornerRadius.TopLeft >= 6);
+                    Assert.Equal(Colors.Transparent, Assert.IsType<SolidColorBrush>(dialog.Background).Color);
+                    Assert.Equal(Color.FromRgb(28, 28, 28), Assert.IsType<SolidColorBrush>(surface.Background).Color);
+                    Assert.NotNull(Assert.IsType<Image>(dialog.FindName("ApplicationIcon")).Source);
+                    Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(dialog.FindName("TitleText")).FontWeight);
+                    var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
+                    Assert.Equal("NodeDir version 0.0.016", message.Text);
+                    Assert.Equal(FontWeights.Normal, message.FontWeight);
+                    var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
+                    Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);
+                    var ok = Assert.IsType<Button>(dialog.FindName("PrimaryAction"));
+                    Assert.Equal("OK", ok.Content);
+                    Assert.True(ok.IsDefault);
+                    Assert.True(ok.IsCancel);
+                    ok.ApplyTemplate();
+                    var plate = Assert.IsType<Border>(VisualTreeHelper.GetChild(ok, 0));
+                    var fill = Assert.IsType<SolidColorBrush>(plate.Background).Color;
+                    Assert.InRange(fill.R, 30, 65);
+                    Assert.Equal(fill.R, fill.G);
+                    Assert.Equal(fill.R, fill.B);
+                    Assert.False(Assert.IsType<Button>(dialog.FindName("SecondaryAction")).IsVisible);
+                    Assert.False(Assert.IsType<Button>(dialog.FindName("CancelAction")).IsVisible);
+                    var close = Assert.IsType<Button>(dialog.FindName("TitleClose"));
+                    var captionClose = Assert.IsType<Button>(window.FindName("CaptionClose"));
+                    Assert.Same(close.FindResource("WindowCloseButton"), close.Style);
+                    Assert.Equal(captionClose.Content.ToString(), close.Content.ToString());
+                    ((System.Windows.Automation.Provider.IInvokeProvider)new System.Windows.Automation.Peers.ButtonAutomationPeer(close)).Invoke();
+                    dialog.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                    Assert.True(dismissed);
+                }
+                finally { if (!dismissed) dialog.Close(); }
+            }, DispatcherPriority.ApplicationIdle);
+            ClickAction(window, "About");
+            Assert.True(inspect.Task.IsCompleted);
+            inspect.Task.GetAwaiter().GetResult();
+            Assert.True(ModalTestWindow.IsWindowEnabled(ownerHandle));
         }
         finally { window.Close(); }
     });
@@ -1775,7 +2742,7 @@ public sealed class EditorTests
             ProjectFile.Save(project, graph, new(AutomaticPreview: false), folder.FullName);
             window.OpenProject(project);
             var active = Assert.IsType<WorkflowGraph>(window.DataContext);
-            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
             var status = Assert.IsType<TextBlock>(window.FindName("PreviewStatus"));
             var message = Assert.IsType<TextBlock>(window.FindName("PreviewMessage"));
             var rows = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
@@ -1969,7 +2936,7 @@ public sealed class EditorTests
             var check = graph.Nodes[0];
             var source = graph.Nodes[1];
             var target = Assert.Single(check.Inputs);
-            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
             window.Show();
             PumpUntil(window.Dispatcher, () => editor.ConnectionCompletedCommand is not null);
             var command = Assert.IsAssignableFrom<ICommand>(editor.ConnectionCompletedCommand);
@@ -2222,7 +3189,7 @@ public sealed class EditorTests
         try
         {
             window.Dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
-            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
             var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
             AddConnectedFileChain(graph);
             var source = graph.Nodes[0];

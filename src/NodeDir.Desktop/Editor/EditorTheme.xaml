@@ -4,8 +4,13 @@
     <ResourceDictionary.MergedDictionaries>
         <ResourceDictionary Source="NodeIcons.xaml" />
     </ResourceDictionary.MergedDictionaries>
-    <SolidColorBrush x:Key="Surface" Color="#202020" />
-    <SolidColorBrush x:Key="Line" Color="#333333" />
+    <SolidColorBrush x:Key="Surface" Color="#161616" />
+    <SolidColorBrush x:Key="SurfaceRecessed" Color="#121212" />
+    <SolidColorBrush x:Key="SurfacePanel" Color="#1C1C1C" />
+    <SolidColorBrush x:Key="SurfaceControl" Color="#252525" />
+    <SolidColorBrush x:Key="SurfaceHover" Color="#2C2C2C" />
+    <SolidColorBrush x:Key="Line" Color="#454545" />
+    <SolidColorBrush x:Key="Frame" Color="#555555" />
     <SolidColorBrush x:Key="Muted" Color="#AAAAAA" />
     <BooleanToVisibilityConverter x:Key="ShowWhenTrue" />
     <local:PortBrushConverter x:Key="PortBrush" />
@@ -13,8 +18,8 @@
     <DrawingBrush x:Key="CanvasDots" TileMode="Tile" Viewport="0,0,20,20" ViewportUnits="Absolute" Stretch="None">
         <DrawingBrush.Drawing>
             <DrawingGroup>
-                <GeometryDrawing Brush="#141414" Geometry="M0,0 H20 V20 H0 Z" />
-                <GeometryDrawing Brush="#262626">
+                <GeometryDrawing Brush="{StaticResource SurfaceRecessed}" Geometry="M0,0 H20 V20 H0 Z" />
+                <GeometryDrawing Brush="#282828">
                     <GeometryDrawing.Geometry>
                         <EllipseGeometry Center="1,1" RadiusX="0.8" RadiusY="0.8" />
                     </GeometryDrawing.Geometry>
@@ -38,7 +43,7 @@
                 <ControlTemplate TargetType="CheckBox">
                     <StackPanel x:Name="CheckContent" Orientation="Horizontal" Background="Transparent">
                         <Border x:Name="CheckFrame" Width="12" Height="12" VerticalAlignment="Center" Margin="0,0,6,0"
-                                CornerRadius="2" BorderThickness="1" BorderBrush="#BEBEBE" Background="#1D1D1D">
+                                CornerRadius="2" BorderThickness="1" BorderBrush="#BEBEBE" Background="{StaticResource SurfaceRecessed}">
                             <Path x:Name="CheckMark" Data="M 0,3 L 2.5,5.5 L 7,0" Stroke="#F0F0F0" StrokeThickness="1.3"
                                   StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
                                   HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
@@ -57,8 +62,8 @@
     </Style>
     <Style TargetType="Button">
         <Setter Property="Foreground" Value="#F0F0F0" />
-        <Setter Property="Background" Value="#282828" />
-        <Setter Property="BorderBrush" Value="#3C3C3C" />
+        <Setter Property="Background" Value="{StaticResource SurfaceControl}" />
+        <Setter Property="BorderBrush" Value="{StaticResource Frame}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="Padding" Value="12,7" />
         <Setter Property="Cursor" Value="Hand" />
@@ -82,10 +87,11 @@
     </Style>
     <Style x:Key="AutoPreviewButton" TargetType="ToggleButton">
         <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ToggleButton">
-                    <Border x:Name="PreviewChrome" Background="#282828" BorderBrush="#E47C7C" BorderThickness="1.5" CornerRadius="5">
+                    <Border x:Name="PreviewChrome" Background="{StaticResource Surface}" BorderBrush="#E47C7C" BorderThickness="1.5" CornerRadius="5">
                         <Viewbox Width="17" Height="17" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
                             <Canvas Width="24" Height="24">
                                 <Path Stroke="#F0F0F0" StrokeThickness="1.8" StrokeLineJoin="Round"
@@ -100,8 +106,8 @@
                             <Setter TargetName="PreviewChrome" Property="BorderBrush" Value="#78D69B" />
                             <Setter TargetName="PreviewSlash" Property="Visibility" Value="Collapsed" />
                         </Trigger>
-                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="PreviewChrome" Property="Background" Value="#373737" /></Trigger>
-                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="PreviewChrome" Property="Background" Value="#454545" /></Trigger>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="PreviewChrome" Property="Background" Value="{StaticResource SurfaceHover}" /></Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="PreviewChrome" Property="Background" Value="#393939" /></Trigger>
                         <Trigger Property="IsPressed" Value="True"><Setter TargetName="PreviewChrome" Property="Opacity" Value="0.75" /></Trigger>
                         <Trigger Property="IsEnabled" Value="False"><Setter TargetName="PreviewChrome" Property="Opacity" Value="0.5" /></Trigger>
                     </ControlTemplate.Triggers>
@@ -111,8 +117,8 @@
     </Style>
     <Style x:Key="NodeField" TargetType="TextBox">
         <Setter Property="Foreground" Value="#F0F0F0" />
-        <Setter Property="Background" Value="#1D1D1D" />
-        <Setter Property="BorderBrush" Value="#444444" />
+        <Setter Property="Background" Value="{StaticResource SurfaceRecessed}" />
+        <Setter Property="BorderBrush" Value="{StaticResource Frame}" />
         <Setter Property="FontFamily" Value="Consolas" />
         <Setter Property="FontSize" Value="12" />
         <Setter Property="MinHeight" Value="27" />
@@ -128,7 +134,7 @@
             <Setter.Value>
                 <ControlTemplate TargetType="nodify:Connector">
                     <Grid Background="Transparent">
-                        <Ellipse x:Name="PART_Connector" Width="13" Height="13" Fill="#181818" Stroke="{Binding DisplayType, Converter={StaticResource PortBrush}}" StrokeThickness="2" />
+                        <Ellipse x:Name="PART_Connector" Width="13" Height="13" Fill="{StaticResource SurfaceRecessed}" Stroke="{Binding DisplayType, Converter={StaticResource PortBrush}}" StrokeThickness="2" />
                     </Grid>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="PART_Connector" Property="Fill" Value="{Binding DisplayType, Converter={StaticResource PortBrush}}" /></Trigger>

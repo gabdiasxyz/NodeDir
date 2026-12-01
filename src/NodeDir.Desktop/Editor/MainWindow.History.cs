@@ -1,3 +1,4 @@
+using System.Collections.Specialized;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -141,10 +142,16 @@ public partial class MainWindow
 
     private void BindCanvas()
     {
+        CloseNodePalette();
+        CancelPendingWire();
         if (_boundCanvas is not null)
+        {
             _boundCanvas.SettingChanging -= BeforeSettingEdit;
+            ((INotifyCollectionChanged)_boundCanvas.Nodes).CollectionChanged -= CheckPendingOutput;
+        }
         _boundCanvas = _graph;
         _boundCanvas.SettingChanging += BeforeSettingEdit;
+        ((INotifyCollectionChanged)_boundCanvas.Nodes).CollectionChanged += CheckPendingOutput;
         DataContext = _boundCanvas;
         UpdateHistoryMenu();
     }

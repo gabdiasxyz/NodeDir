@@ -56,7 +56,13 @@ public partial class MainWindow : Window
         StartDragCommand = new EditorCommand(_ => StartDrag());
         FinishDragCommand = new EditorCommand(_ => FinishDrag());
         InitializeComponent();
+        CaptionIcon.SetBinding(Image.SourceProperty, new Binding(nameof(Icon))
+        {
+            Source = this, TargetNullValue = WindowIcons.DefaultApplication
+        });
         Editor.AddHandler(LostKeyboardFocusEvent, new KeyboardFocusChangedEventHandler(EndTextEdit), handledEventsToo: true);
+        ConfigurePendingWires();
+        ConfigureNodePalette();
         ConfigureWorkspace();
         _refresh.Tick += async (_, _) => await RefreshPreview();
         Closed += (_, _) =>
@@ -69,7 +75,11 @@ public partial class MainWindow : Window
         ShowPreview();
     }
 
-    private void WindowLoaded(object sender, RoutedEventArgs e) => FitOnOpen();
+    private void WindowLoaded(object sender, RoutedEventArgs e)
+    {
+        UpdateMaximizedContentBounds();
+        FitOnOpen();
+    }
 
     private void ConnectPorts(object? parameter)
     {
@@ -167,7 +177,8 @@ public partial class MainWindow : Window
         if (runProject)
         {
             _running = true;
-            NodePalette.IsOpen = false;
+            CloseNodePalette();
+            CancelPendingWire();
             Editor.IsEnabled = MainMenu.IsEnabled = ProjectTabs.IsEnabled = SubnetNavigation.IsEnabled = false;
         }
         ShowPreview();
