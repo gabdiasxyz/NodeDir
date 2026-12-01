@@ -8,6 +8,69 @@ public sealed class ValueTests
 {
     private static string Folder => Path.GetTempPath();
 
+    [Theory]
+    [InlineData("is-string", PortType.String, "123", "true")]
+    [InlineData("is-string", PortType.Number, "123", "false")]
+    [InlineData("is-string", PortType.Boolean, "true", "false")]
+    [InlineData("is-number", PortType.String, "123", "false")]
+    [InlineData("is-number", PortType.Number, "123", "true")]
+    [InlineData("is-number", PortType.Boolean, "true", "false")]
+    [InlineData("is-bool", PortType.String, "true", "false")]
+    [InlineData("is-bool", PortType.Number, "1", "false")]
+    [InlineData("is-bool", PortType.Boolean, "true", "true")]
+    public void TypeChecksUseTheConnectedPortRatherThanParsingText(string kind, PortType type, string value, string expected)
+    {
+        var graph = new GraphData([
+            new("variable", 0, 0, new() { ["value"] = value }, type),
+            new(kind, 0, 0, new() { ["value"] = "literal" }),
+            new("not", 0, 0, new() { ["value"] = "false" })
+        ], [new(0, 1, "value", "value"), new(1, 2, "value", "value")]);
+        graph.Validate();
+        foreach (var results in new[] { WorkflowRunner.Preview(graph, Folder, Folder), WorkflowRunner.Run(graph, Folder, Folder) })
+        {
+            Assert.Null(results[1].Error);
+            Assert.Equal(expected, results[1].Scalar);
+            Assert.Equal(expected == "true" ? "false" : "true", results[2].Scalar);
+        }
+    }
+
+    [Fact]
+    public void TypeCheckUsesTheConcreteSubnetPortWithoutParsingItsScalar()
+    {
+        var parameter = new NodeParameter("setting", "Setting", PortType.Number, "");
+        var graph = new GraphData([
+            new(GraphPorts.Subnet, 0, 0, new() { ["setting"] = "" }, Name: "Typed Boundary", Network: new([
+                new(GraphPorts.Input, 0, 0, new(), Port: new("setting", "Setting", PortType.Number, parameter)),
+                new("is-number", 0, 0, new() { ["value"] = "" }),
+                new(GraphPorts.Output, 0, 0, new(), Port: new("result", "Result", PortType.Boolean))
+            ], [new(0, 1, GraphPorts.Boundary, "value"), new(1, 2, "value", GraphPorts.Boundary)]))
+        ], []);
+        Assert.Equal("true", WorkflowRunner.Preview(graph, Folder, Folder)[0].Scalar);
+    }
+
+    [Theory]
+    [InlineData("is-string", "true")]
+    [InlineData("is-number", "false")]
+    [InlineData("is-bool", "false")]
+    public void TypeChecksTreatAnUnwiredLiteralAsString(string kind, string expected)
+    {
+        var graph = new GraphData([new(kind, 0, 0, new() { ["value"] = "true" })], []);
+        Assert.Equal(expected, WorkflowRunner.Preview(graph, Folder, Folder)[0].Scalar);
+    }
+
+    [Theory]
+    [InlineData("goto", "files", "is-string", "path")]
+    [InlineData("group", "groups", "is-bool", "name")]
+    public void TypeCheckRejectsFileFlowsDuringGraphValidation(string source, string output, string target, string value)
+    {
+        var graph = new GraphData([
+            new(source, 0, 0, new() { ["value"] = value }),
+            new(target, 0, 0, new() { ["value"] = "" })
+        ], [new(0, 1, output, "value")]);
+        (graph with { Links = [] }).Validate();
+        Assert.Equal("The project contains an invalid connection.", Assert.Throws<InvalidDataException>(graph.Validate).Message);
+    }
+
     [Fact]
     public void AddUsesInvariantDecimalNumberAcrossAWire()
     {
@@ -156,6 +219,66 @@ public sealed class ValueTests
             Assert.Equal(new ValueRow(leftFile, true), Assert.Single(result.Series!.Rows));
         }
         finally { folder.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("0", "AbC", "abc")]
+    [InlineData("1", "AbC", "ABC")]
+    [InlineData("2", "shot12_take003 -4.5 ９", "12 003 4 5")]
+    [InlineData("2", "no digits", "")]
+    [InlineData("3", "  A\t B\u000d\nC\u00a0 ", "A B C")]
+    public void FormatStringUsesTheWiredIndexBeforeTheLocalChoice(string index, string text, string expected)
+    {
+        var graph = new GraphData([
+            new("variable", 0, 0, new() { ["value"] = index }, PortType.Number),
+            new("format-string", 0, 0, new() { ["value"] = text, ["operation"] = "0" })
+        ], [new(0, 1, "value", "operation")]);
+        Assert.Equal(expected, WorkflowRunner.Run(graph, Folder, Folder)[1].Scalar);
+        Assert.Equal(text.ToLowerInvariant(), WorkflowRunner.Preview(graph with { Links = [] }, Folder, Folder)[1].Scalar);
+    }
+
+    [Theory]
+    [InlineData("4")]
+    [InlineData("-1")]
+    [InlineData("1.5")]
+    public void FormatStringRejectsAnInvalidWiredOperation(string index)
+    {
+        var graph = new GraphData([
+            new("variable", 0, 0, new() { ["value"] = index }, PortType.Number),
+            new("format-string", 0, 0, new() { ["value"] = "example", ["operation"] = "0" })
+        ], [new(0, 1, "value", "operation")]);
+        Assert.Equal("OPERATION requires a whole-number index from 0 to 3.", WorkflowRunner.Preview(graph, Folder, Folder)[1].Error);
+    }
+
+    [Theory]
+    [InlineData("abcdef", "1", "3", "bcd")]
+    [InlineData("abcdef", "0", "5", "abcdef")]
+    [InlineData("abcdef", "5", "5", "f")]
+    [InlineData("a😀z", "1", "1", "😀")]
+    public void TrimStringUsesInclusiveCharacterIndices(string text, string start, string end, string expected)
+    {
+        var graph = new GraphData([
+            new("variable", 0, 0, new() { ["value"] = start }, PortType.Number),
+            new("trim-string", 0, 0, new() { ["value"] = text, ["start"] = "0", ["end"] = end })
+        ], [new(0, 1, "value", "start")]);
+        var result = WorkflowRunner.Preview(graph, Folder, Folder)[1];
+        Assert.Null(result.Error);
+        Assert.Equal(expected, result.Scalar);
+    }
+
+    [Theory]
+    [InlineData("abcdef", "-1", "3")]
+    [InlineData("abcdef", "1.5", "3")]
+    [InlineData("abcdef", "3", "1")]
+    [InlineData("abcdef", "0", "6")]
+    [InlineData("", "0", "0")]
+    public void TrimStringRejectsInvalidRanges(string text, string start, string end)
+    {
+        var graph = new GraphData([new("trim-string", 0, 0, new()
+            { ["value"] = text, ["start"] = start, ["end"] = end })], []);
+        var result = WorkflowRunner.Run(graph, Folder, Folder)[0];
+        Assert.Contains("index", result.Error);
+        Assert.Null(result.Scalar);
     }
 
     [Fact]

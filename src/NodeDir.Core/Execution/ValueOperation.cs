@@ -15,6 +15,27 @@ internal static class ValueOperation
         new(id, name, description, null, type, [Operand(Left, "VALUE", type)],
             context => Apply(context, [Left], values => operation(values[0])));
 
+    public static NodeDefinition TypeCheck(string id, string name, PortType expected) =>
+        new(id, name, $"Check whether the input is {expected}. Unconnected text literals are String.", null, PortType.Boolean,
+            [Operand(Left, "VALUE", PortType.String) with { AcceptsAnyValueType = true }],
+            context => CheckType(context, expected)) { ReadsInputTypesOnly = true };
+
+    private static NodeResult CheckType(NodeContext context, PortType expected)
+    {
+        var matches = context.ValueTypes[Left] == expected;
+        if (context.ReadSeries(Left) is not { } series)
+            return new([], Scalar: TypedValue.Format(matches));
+
+        var rows = new ValueRow[series.Rows.Count];
+        for (var i = 0; i < rows.Length; i++)
+        {
+            context.CancellationToken.ThrowIfCancellationRequested();
+            var row = series.Rows[i];
+            rows[i] = row with { Value = row.Value is null ? null : matches };
+        }
+        return new([]) { Series = series with { Rows = rows } };
+    }
+
     public static NodeParameter Operand(string id, string label, PortType type) =>
         new(id, label, type, type switch { PortType.Number => "0", PortType.Boolean => "false", _ => "" }, AcceptsSeries: true);
 

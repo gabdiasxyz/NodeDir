@@ -84,6 +84,8 @@ public sealed partial class WorkflowGraph
             target.Node.Fields.FirstOrDefault(f => f.Port == target) is not { Definition.Connectable: true } field ||
             !target.IsEditable)
             throw new InvalidDataException("Choose an unconnected, wireable parameter to promote.");
+        if (field.Definition.AcceptsAnyValueType)
+            throw new InvalidDataException("Cannot promote a polymorphic input to a subnet parameter.");
         var parameter = field.Definition with { Id = NewPortId(), Label = name ?? field.Definition.Label, DefaultValue = field.Value, TypeSelector = null };
         var input = child.AddBoundary(GraphPorts.Input, parameter.Label, parameter.Type,
             target.Node.Location - new Vector(240, 0), parameter);
@@ -133,6 +135,8 @@ public sealed partial class WorkflowGraph
             else if (toInside)
             {
                 var target = GraphPorts.Inputs(original.Nodes[link.To]).Single(p => p.Id == link.Target);
+                if (target.Parameter?.AcceptsAnyValueType == true)
+                    throw new InvalidDataException("Cannot create a subnet boundary for a polymorphic input. Select its source node too.");
                 var id = $"in-{++inputCount}";
                 NodeParameter? parameter = null;
                 if (target.Parameter is { } setting)

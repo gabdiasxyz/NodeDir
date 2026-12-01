@@ -359,7 +359,7 @@ internal sealed partial class WorkflowEvaluation
             Complete(live with { Result = live.Result.AsSelection() });
         }
         else
-            Complete(EvaluateOperator(data, inputs));
+            Complete(EvaluateOperator(scope.Plan, index, inputs));
 
         void Complete(Signal signal)
         {

@@ -8,6 +8,10 @@ public static class GraphPorts
 {
     public const string Subnet = "subnet", Input = "input", Output = "output", Boundary = "port";
 
+    // Type remains the concrete literal/default type; only the destination can opt into accepting other value types.
+    public static bool AcceptsSource(PortType source, PortType target, bool acceptsAnyValueType) => acceptsAnyValueType
+        ? source is PortType.String or PortType.Number or PortType.Boolean : source == target;
+
     public static NodeDefinition Describe(SavedNode node)
     {
         if (node.Kind == Subnet)

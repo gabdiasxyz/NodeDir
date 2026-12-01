@@ -10,6 +10,7 @@
     <InternalsVisibleTo Include="NodeDir.Tests" />
     <InternalsVisibleTo Include="NodeDir.Desktop" />
     <EmbeddedResource Include="Templates/Move.ndir" LogicalName="NodeDir.Move.ndir" />
+    <EmbeddedResource Include="Templates/HasFiles.ndir" LogicalName="NodeDir.HasFiles.ndir" />
   </ItemGroup>
 
 </Project>

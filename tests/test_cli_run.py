@@ -42,6 +42,20 @@ class ProjectRunTests(unittest.TestCase):
     def copy_graph(self):
         return [node('goto', './input'), node('copy', './output')], [link(0, 1)]
 
+    def test_format_string_then_type_check_routes_files_in_a_saved_project(self):
+        nodes = [node('goto', 'input'), node('format-string', 'shot12_take003', operation='2'),
+                 node('regex', '', pattern=r'^12 (003)$', group='1'),
+                 node('convert', '', **{'input-type': 'String', 'output-type': 'Number'}), node('is-number', ''),
+                 {'kind': 'branch', 'parameters': {'condition': 'false'}}, node('copy', 'output')]
+        before = self.save(nodes, [link(1, 2, 'value', 'value'), link(2, 3, 'value', 'value'),
+                                   link(3, 4, 'value', 'value'), link(4, 5, 'value', 'condition'),
+                                   link(0, 5), link(5, 6, 'true')])
+        result = self.run_cli('run', self.project)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Copy (node 7): 1 copied.', result.stdout)
+        self.assertEqual((self.output / self.original.name).read_bytes(), self.original.read_bytes())
+        self.assertEqual(self.project.read_bytes(), before)
+
     def test_saved_distinct_numeric_attribute_workflow_creates_folder_for_copy(self):
         nodes = [node('goto', 'input'), {'kind': 'file-set-operations', 'parameters': {}},
                  {'kind': 'distinct-files', 'parameters': {}},

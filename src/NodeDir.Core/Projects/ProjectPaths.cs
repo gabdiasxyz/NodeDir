@@ -91,7 +91,7 @@ internal sealed class ProjectPaths
                 : inputs.GetValueOrDefault(parameter.Id) ?? new();
             if (parameter.IsFolder)
                 Mark(slot, Use.Folder);
-            else if (node.Network is null && !definition.HasVariableOutput)
+            else if (node.Network is null && !definition.HasVariableOutput && !definition.ReadsInputTypesOnly)
                 Mark(slot, Use.Text);
             if (node.EncodedFolderPath && definition.HasVariableOutput && node.VariableType == PortType.String)
                 Mark(slot, Use.Folder);

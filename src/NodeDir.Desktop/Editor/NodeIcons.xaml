@@ -236,6 +236,37 @@
         </DrawingImage.Drawing>
     </DrawingImage>
 
+    <DrawingImage x:Key="NodeIcon.is-string">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,12 L5,3 L9,12 M2.5,9 H7.5 M9,12 L11,14 L15,8" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.is-number">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M3,2 L1,10 M7,2 L5,10 M1,5 H9 M1,8 H8 M8,12 L10,14 L15,8" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.is-bool">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,4 H7 A4,4 0 0 1 7,12 H1 Z M4,6 A2,2 0 1 1 4,10 A2,2 0 1 1 4,6 M10,12 L12,14 L16,8" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.trim-string">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Brush="{StaticResource NodeIcon}" Geometry="M2,3 H6 V5 H4 V15 H6 V17 H2 Z M14,3 H18 V17 H14 V15 H16 V5 H14 Z M6,9 H14 V11 H6 Z" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.has-files">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,2 H9 L12,5 V9 M9,2 V5 H12 M2,2 V15 H6 M8,12 L11,15 L17,8" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.format-string">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,3 H9 M5,3 V13 M2,13 H8 M11,9 L15,5 M11,5 L15,9 M13,3 V11" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+
     <Style x:Key="CenteredNodeIcon" TargetType="Image">
         <Setter Property="Width" Value="14" />
         <Setter Property="Height" Value="14" />
@@ -270,6 +301,7 @@
             <Trigger Property="Tag" Value="rename-group"><Setter Property="Source" Value="{StaticResource NodeIcon.rename-group}" /></Trigger>
             <Trigger Property="Tag" Value="read-property"><Setter Property="Source" Value="{StaticResource NodeIcon.read-property}" /></Trigger>
             <Trigger Property="Tag" Value="{x:Static core:SubnetTemplate.MovePaletteId}"><Setter Property="Source" Value="{StaticResource NodeIcon.move}" /></Trigger>
+            <Trigger Property="Tag" Value="{x:Static core:SubnetTemplate.HasFilesPaletteId}"><Setter Property="Source" Value="{StaticResource NodeIcon.has-files}" /></Trigger>
             <Trigger Property="Tag" Value="add"><Setter Property="Source" Value="{StaticResource NodeIcon.add}" /></Trigger>
             <Trigger Property="Tag" Value="subtract"><Setter Property="Source" Value="{StaticResource NodeIcon.subtract}" /></Trigger>
             <Trigger Property="Tag" Value="multiply"><Setter Property="Source" Value="{StaticResource NodeIcon.multiply}" /></Trigger>
@@ -281,6 +313,11 @@
             <Trigger Property="Tag" Value="abs"><Setter Property="Source" Value="{StaticResource NodeIcon.abs}" /></Trigger>
             <Trigger Property="Tag" Value="concat"><Setter Property="Source" Value="{StaticResource NodeIcon.concat}" /></Trigger>
             <Trigger Property="Tag" Value="regex"><Setter Property="Source" Value="{StaticResource NodeIcon.regex}" /></Trigger>
+            <Trigger Property="Tag" Value="is-string"><Setter Property="Source" Value="{StaticResource NodeIcon.is-string}" /></Trigger>
+            <Trigger Property="Tag" Value="is-number"><Setter Property="Source" Value="{StaticResource NodeIcon.is-number}" /></Trigger>
+            <Trigger Property="Tag" Value="is-bool"><Setter Property="Source" Value="{StaticResource NodeIcon.is-bool}" /></Trigger>
+            <Trigger Property="Tag" Value="format-string"><Setter Property="Source" Value="{StaticResource NodeIcon.format-string}" /></Trigger>
+            <Trigger Property="Tag" Value="trim-string"><Setter Property="Source" Value="{StaticResource NodeIcon.trim-string}" /></Trigger>
             <Trigger Property="Tag" Value="and"><Setter Property="Source" Value="{StaticResource NodeIcon.and}" /></Trigger>
             <Trigger Property="Tag" Value="or"><Setter Property="Source" Value="{StaticResource NodeIcon.or}" /></Trigger>
             <Trigger Property="Tag" Value="not"><Setter Property="Source" Value="{StaticResource NodeIcon.not}" /></Trigger>

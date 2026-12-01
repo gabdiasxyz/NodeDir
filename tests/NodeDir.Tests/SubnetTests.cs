@@ -4,6 +4,36 @@ namespace NodeDir.Tests;
 
 public sealed class SubnetTests
 {
+    [Theory]
+    [InlineData(false, "false")]
+    [InlineData(true, "true")]
+    public void HasFilesReturnsABooleanFromAnEditableSubnet(bool present, string expected)
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-has-files-");
+        try
+        {
+            var input = folder.CreateSubdirectory("input");
+            if (present)
+                File.WriteAllText(Path.Combine(input.FullName, "sample.txt"), "sample");
+            var template = SubnetTemplate.HasFiles();
+            Assert.Equal(new[] { "input", "count-files", "compare", "output" }, template.Network!.Nodes.Select(n => n.Kind));
+            Assert.Equal(PortType.Boolean, Assert.Single(GraphPorts.Outputs(template)).Type);
+            var graph = new GraphData([new("goto", 0, 0, new() { ["value"] = "input" }), template,
+                new("not", 0, 0, new() { ["value"] = "false" })],
+                [new(0, 1, "files", "files"), new(1, 2, "has-files", "value")]);
+            var path = Path.Combine(folder.FullName, "recipe.ndir");
+            ProjectFile.Save(path, graph, new(), folder.FullName);
+            var loaded = ProjectFile.Load(path);
+            foreach (var result in new[] { WorkflowRunner.Preview(loaded.Graph, loaded.Folder, loaded.Folder),
+                WorkflowRunner.Run(loaded.Graph, loaded.Folder, loaded.Folder) })
+            {
+                Assert.Equal(expected, result[1].Ports["has-files"].Scalar);
+                Assert.Equal(present ? "false" : "true", result[2].Scalar);
+            }
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
     [Fact]
     public void BranchInsideTwoSubnetsExportsAnInactivePortWithoutResolvingTheOtherInputOfItsConsumer()
     {

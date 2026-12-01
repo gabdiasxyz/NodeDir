@@ -220,7 +220,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                 return;
             }
 
-            var evaluated = EvaluateOperator(data, frame.Inputs);
+            var evaluated = EvaluateOperator(plan, frame.Node, frame.Inputs);
             Complete(data, evaluated.Result, evaluated.Epoch);
         }
     }
@@ -235,8 +235,9 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             Ports = exports.ToDictionary(pair => pair.Key, pair => pair.Value.Result)
         };
 
-    private Signal EvaluateOperator(Settings data, IReadOnlyDictionary<string, Signal> inputs)
+    private Signal EvaluateOperator(Plan plan, int index, IReadOnlyDictionary<string, Signal> inputs)
     {
+        var data = plan.Nodes[index];
         var node = data.Node;
         var file = inputs.GetValueOrDefault(data.Definition.InputId);
         var isQueue = node.Kind == RunQueueNode.Id;
@@ -274,7 +275,9 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             var result = data.Definition.Evaluate(new(defaultFolder, pathBase, parameters, file?.Result, _preview, token,
                 file is null ? null : path => IsCurrent(path, file.Epoch), node.VariableType, execute ? null : ReadPreviewFolder)
             {
-                ValueTypes = data.Definition.Parameters.ToDictionary(p => p.Id, p => p.Type),
+                ValueTypes = data.Definition.Parameters.ToDictionary(p => p.Id, p =>
+                    p.AcceptsAnyValueType && inputs.ContainsKey(p.Id) && plan.Links.TryGetValue((index, p.Id), out var link)
+                        ? plan.Nodes[link.From].Outputs.Single(port => port.Id == link.Source).Type : p.Type),
                 SeriesInputs = seriesInputs,
                 FileSelectionEpoch = file?.Epoch ?? _epoch,
                 CurrentEpoch = _epoch,

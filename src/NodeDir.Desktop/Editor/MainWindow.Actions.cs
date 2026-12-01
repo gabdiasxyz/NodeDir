@@ -62,7 +62,7 @@ public partial class MainWindow
             case "Hotkeys": ShowHotkeys(); break;
             case "PropertyReference": new PropertyReferenceWindow { Owner = this }.ShowDialog(); break;
             case "RegexHelp": new RegexHelpWindow { Owner = this }.ShowDialog(); break;
-            case "About": MessageBox.Show(this, "NodeDir version 0.0.012", "About NodeDir"); break;
+            case "About": MessageBox.Show(this, "NodeDir version 0.0.015", "About NodeDir"); break;
         }
     }
 

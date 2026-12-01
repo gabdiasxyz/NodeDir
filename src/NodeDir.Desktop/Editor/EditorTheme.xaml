@@ -128,10 +128,10 @@
             <Setter.Value>
                 <ControlTemplate TargetType="nodify:Connector">
                     <Grid Background="Transparent">
-                        <Ellipse x:Name="PART_Connector" Width="13" Height="13" Fill="#181818" Stroke="{Binding Type, Converter={StaticResource PortBrush}}" StrokeThickness="2" />
+                        <Ellipse x:Name="PART_Connector" Width="13" Height="13" Fill="#181818" Stroke="{Binding DisplayType, Converter={StaticResource PortBrush}}" StrokeThickness="2" />
                     </Grid>
                     <ControlTemplate.Triggers>
-                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="PART_Connector" Property="Fill" Value="{Binding Type, Converter={StaticResource PortBrush}}" /></Trigger>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="PART_Connector" Property="Fill" Value="{Binding DisplayType, Converter={StaticResource PortBrush}}" /></Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
@@ -145,7 +145,7 @@
     </Style>
     <DataTemplate x:Key="PendingGraphLink">
         <nodify:PendingConnection IsHitTestVisible="False"
-                                  Stroke="{Binding Source.Type, RelativeSource={RelativeSource Self}, Converter={StaticResource PortBrush}, FallbackValue=#BEBEBE}" />
+                                  Stroke="{Binding Source.DisplayType, RelativeSource={RelativeSource Self}, Converter={StaticResource PortBrush}, FallbackValue=#BEBEBE}" />
     </DataTemplate>
     <DataTemplate x:Key="GraphLink">
         <nodify:Connection Source="{Binding From.Anchor}" Target="{Binding To.Anchor}" nodify:BaseConnection.IsSelectable="True"

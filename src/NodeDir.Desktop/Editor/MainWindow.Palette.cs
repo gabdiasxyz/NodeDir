@@ -38,7 +38,7 @@ public partial class MainWindow
         if (NodeMatches is null || NodeSearch is null)
             return;
         var terms = NodeSearch.Text.Split(' ', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        NodeMatches.ItemsSource = NodeRegistry.All.Append(SubnetTemplate.MovePaletteEntry)
+        NodeMatches.ItemsSource = NodeRegistry.All.Append(SubnetTemplate.MovePaletteEntry).Append(SubnetTemplate.HasFilesPaletteEntry)
             .Where(node => (_graph.Depth > 0 || node.Id is not (GraphPorts.Input or GraphPorts.Output)) && terms.All(term =>
             node.Name.Contains(term, StringComparison.OrdinalIgnoreCase) ||
             node.Description.Contains(term, StringComparison.OrdinalIgnoreCase))).ToArray();
@@ -85,11 +85,12 @@ public partial class MainWindow
         NodePalette.IsOpen = false;
         var before = CaptureEdit();
         NodeCard? selected;
-        if (definition.Id == SubnetTemplate.MovePaletteId)
+        if (definition.Id is SubnetTemplate.MovePaletteId or SubnetTemplate.HasFilesPaletteId)
         {
             if (_graph.Depth >= GraphData.MaxSubnetDepth)
                 return;
-            selected = _graph.AddSaved(SubnetTemplate.Move(), (Vector)_paletteLocation);
+            var template = definition.Id == SubnetTemplate.MovePaletteId ? SubnetTemplate.Move() : SubnetTemplate.HasFiles();
+            selected = _graph.AddSaved(template, (Vector)_paletteLocation);
         }
         else if (definition.Id is GraphPorts.Input or GraphPorts.Output)
             selected = CreateBoundary(definition.Id, _paletteLocation);

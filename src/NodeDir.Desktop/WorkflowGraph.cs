@@ -28,7 +28,7 @@ public sealed partial class WorkflowGraph
         if (first is null || second is null)
             return false;
         var (from, to) = first.IsOutput ? (first, second) : (second, first);
-        if (!from.IsOutput || from != from.Node.OutputPort(from.Id) || to.IsOutput || from.Type != to.Type || to.Node.InputPort(to.Id) != to ||
+        if (!from.IsOutput || from != from.Node.OutputPort(from.Id) || to.IsOutput || !to.AcceptsSource(from) || to.Node.InputPort(to.Id) != to ||
             !_nodes.Contains(from.Node) || !_nodes.Contains(to.Node))
             return false;
 
@@ -103,7 +103,7 @@ public sealed partial class WorkflowGraph
     private void NodeTypesChanged(object? sender, EventArgs e)
     {
         if (sender is NodeCard node)
-            RemoveLinks(link => (link.From.Node == node || link.To.Node == node) && link.From.Type != link.To.Type);
+            RemoveLinks(link => (link.From.Node == node || link.To.Node == node) && !link.To.AcceptsSource(link.From));
     }
 
     public void Remove(NodeCard node)

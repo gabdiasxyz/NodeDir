@@ -1237,6 +1237,28 @@ public sealed class EditorTests
     });
 
     [Fact]
+    public Task PaletteInsertsHasFilesAsAnEditableSubnet() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            window.OpenNodePalette(new Point(80, 100));
+            Assert.IsType<TextBox>(window.FindName("NodeSearch")).Text = "has files";
+            var matches = Assert.IsType<ListBox>(window.FindName("NodeMatches"));
+            var definition = Assert.Single(matches.Items.Cast<NodeDefinition>(), entry => entry.Name == "Has Files");
+            var button = Assert.IsType<Button>(matches.ItemTemplate.LoadContent());
+            button.DataContext = definition;
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var node = Assert.Single(graph.Nodes);
+            Assert.NotNull(node.Network);
+            Assert.Equal(PortType.Files, node.InputPort("files")!.Type);
+            Assert.Equal(PortType.Boolean, node.OutputPort("has-files")!.Type);
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
     public Task RunQueuePaletteInsertsAnIconAndAnEditableLiteralThatRoundTrips() => RunOnSta(() =>
     {
         var folder = Directory.CreateTempSubdirectory("nodedir-queue-palette-");
@@ -1898,7 +1920,8 @@ public sealed class EditorTests
                 .Select(kind => (kind, graph.Add(kind), NodeRegistry.Get(kind)))
                 .Concat(new[] { GraphPorts.Input, GraphPorts.Output }.Select(kind =>
                     (kind, move.Network!.Nodes.First(node => node.Definition.Id == kind), NodeRegistry.Get(kind))))
-                .Append(("move", move, SubnetTemplate.MovePaletteEntry)))
+                .Append(("move", move, SubnetTemplate.MovePaletteEntry))
+                .Append(("has-files", graph.AddSaved(SubnetTemplate.HasFiles(), default), SubnetTemplate.HasFilesPaletteEntry)))
             {
                 var title = new ContentPresenter { Content = node, ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
                 var palette = new ContentPresenter { Content = entry, ContentTemplate = matches.ItemTemplate };
@@ -1930,24 +1953,89 @@ public sealed class EditorTests
     });
 
     [Fact]
-    public Task AggregateUsesAnEditableNumericOperationDropdownAndTypedConnectors() => RunOnSta(() =>
+    public Task TypeCheckKeepsTheBoundConnectionAcrossScalarTypes() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        var window = new MainWindow();
+        try
+        {
+            var project = Path.Combine(folder.FullName, "types.ndir");
+            var initial = new WorkflowGraph();
+            initial.Add("is-number");
+            initial.Add("variable");
+            ProjectFile.Save(project, initial, new(AutomaticPreview: false), folder.FullName);
+            window.OpenProject(project);
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var check = graph.Nodes[0];
+            var source = graph.Nodes[1];
+            var target = Assert.Single(check.Inputs);
+            var editor = Assert.IsType<NodifyEditor>(window.FindName("Editor"));
+            window.Show();
+            PumpUntil(window.Dispatcher, () => editor.ConnectionCompletedCommand is not null);
+            var command = Assert.IsAssignableFrom<ICommand>(editor.ConnectionCompletedCommand);
+            (object, object?) connection = (target, source.Output);
+            Assert.True(command.CanExecute(connection));
+            command.Execute(connection);
+            var wire = Assert.Single(graph.Links);
+            source.VariableType = PortType.Number;
+            source.Value = "123";
+            Assert.Same(wire, Assert.Single(graph.Links));
+            Assert.Equal("true", graph.Capture(Path.GetTempPath())()[check].Scalar);
+            source.VariableType = PortType.Boolean;
+            source.Value = "true";
+            Assert.Same(wire, Assert.Single(graph.Links));
+            Assert.Equal("false", graph.Capture(Path.GetTempPath())()[check].Scalar);
+            Assert.False(graph.CanConnect(graph.Add("goto").Output, target));
+            Assert.False(graph.CanConnect(graph.Add("group").Output, target));
+            Assert.False(graph.CanConnect(source.Output, graph.Add("format-string").ValuePort));
+            Assert.False(graph.CanConnect(check.Output, graph.Add("add").ValuePort));
+
+            var presenter = new ContentPresenter { Content = check,
+                ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
+            Arrange(presenter);
+            var connector = Assert.Single(VisualDescendants(presenter).OfType<Connector>(), item => ReferenceEquals(item.DataContext, target));
+            connector.ApplyTemplate();
+            var ring = Assert.IsType<System.Windows.Shapes.Ellipse>(connector.Template.FindName("PART_Connector", connector));
+            Assert.Equal(Colors.LightGray, Assert.IsType<SolidColorBrush>(ring.Stroke).Color);
+
+            ClickAction(window, "Save");
+            var reloaded = ProjectFile.Load(project).Graph;
+            var reloadedWire = Assert.Single(reloaded.Links);
+            Assert.Equal(PortType.Boolean, reloadedWire.From.Type);
+            Assert.Same(reloaded.Nodes[0].ValuePort, reloadedWire.To);
+            Assert.Equal("false", reloaded.Capture(folder.FullName)()[reloaded.Nodes[0]].Scalar);
+        }
+        finally
+        {
+            ClickAction(window, "Save");
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Theory]
+    [InlineData("aggregate", PortType.Number, "Sum|Min|Max|Average|Median")]
+    [InlineData("format-string", PortType.String, "To Lowercase|To Uppercase|Extract Numbers|Normalize Whitespace")]
+    public Task ValueNodeUsesAnEditableNumericOperationDropdownAndTypedConnectors(string kind, PortType type, string choices) => RunOnSta(() =>
     {
         var window = new MainWindow();
         try
         {
             var graph = new WorkflowGraph();
-            var node = graph.Add("aggregate");
+            var node = graph.Add(kind);
             var presenter = new ContentPresenter { Content = node,
                 ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
             Arrange(presenter);
             var choice = Assert.Single(VisualDescendants(presenter).OfType<ComboBox>(), box => box.Visibility == Visibility.Visible);
-            Assert.Equal(new[] { "Sum", "Min", "Max", "Average", "Median" }, choice.Items.Cast<string>());
+            Assert.Equal(choices.Split('|'), choice.Items.Cast<string>());
             Assert.Equal(0, choice.SelectedIndex);
-            choice.SelectedIndex = 4;
-            Assert.Equal("4", Assert.Single(node.Fields, field => field.Definition.Id == "operation").Value);
+            var last = choice.Items.Count - 1;
+            choice.SelectedIndex = last;
+            Assert.Equal(last.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                Assert.Single(node.Fields, field => field.Definition.Id == "operation").Value);
             Assert.Equal(PortType.Number, node.InputPort("operation")!.Type);
-            Assert.Equal(PortType.Number, node.InputPort("value")!.Type);
-            Assert.Equal(PortType.Number, node.Output.Type);
+            Assert.Equal(type, node.InputPort("value")!.Type);
+            Assert.Equal(type, node.Output.Type);
         }
         finally { window.Close(); }
     });

@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace NodeDir.Core;
 
 public enum PortType { Files, String, Number, Boolean, FileGroups }
@@ -9,7 +11,9 @@ internal static class PortTypes
 
 public sealed record NodeParameter(string Id, string Label, PortType Type, string DefaultValue,
     bool IsFolder = false, bool Connectable = true, string? SuggestionSourceId = null,
-    bool AcceptsSeries = false, IReadOnlyList<string>? Choices = null, string? TypeSelector = null, bool Optional = false)
+    bool AcceptsSeries = false, IReadOnlyList<string>? Choices = null, string? TypeSelector = null, bool Optional = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    bool AcceptsAnyValueType = false)
 {
     public bool AcceptsChoiceValue(string value) => Choices is null || ChoiceIndex(value) >= 0;
 
@@ -37,6 +41,7 @@ public sealed record NodeDefinition(string Id, string Name, string Description,
 {
     internal Func<IReadOnlyDictionary<string, string>, string[]>? ReferencedInputs { get; init; }
     internal bool PrimaryOutputIsAbsolutePath { get; init; }
+    internal bool ReadsInputTypesOnly { get; init; }
 
     public const string FilesPort = "files";
     public const string FileGroupsPort = "groups";

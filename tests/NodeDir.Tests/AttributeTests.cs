@@ -78,6 +78,39 @@ public sealed class AttributeTests : IDisposable
         Assert.Equal(literal, Assert.Single(results[2].Ports["attribute"].Series!.Rows).DisplayValue);
     }
 
+    [Theory]
+    [InlineData("is-string", "String", "true")]
+    [InlineData("is-number", "Number", "true")]
+    [InlineData("is-bool", "Boolean", "true")]
+    [InlineData("is-string", "Number", "false")]
+    [InlineData("format-string", "String", "003")]
+    public void UnaryValueNodesKeepMissingRowsAndTheOriginalSourceEpoch(string kind, string type, string expected)
+    {
+        FileIn("earlier", "old.txt");
+        var present = FileIn("input", type == "Boolean" ? "atrue.txt" : "a003.txt");
+        var missing = FileIn("input", "b.txt");
+        var target = Node(kind, ("value", ""));
+        if (kind == "format-string")
+            target.Parameters["operation"] = "2";
+        var graph = new GraphData([
+            Source("earlier"), Rename("^old$", "new"), Source("input"), Sort(), ReadProperty("System.FileName", "Name"),
+            Node("regex", ("value", ""), ("pattern", @"^a([^.]+)\."), ("group", "1")),
+            Node("convert", ("value", ""), ("input-type", "String"), ("output-type", type)), target
+        ], [FileLink(0, 1), FileLink(2, 3), FileLink(3, 4), new(4, 5, "attribute", "value"),
+            new(5, 6, "value", "value"), new(6, 7, "value", "value")]);
+        foreach (var results in new[] { WorkflowRunner.Preview(graph, Folder, Folder), WorkflowRunner.Run(graph, Folder, Folder) })
+        {
+            Assert.Null(results[7].Error);
+            var operand = Assert.IsType<ValueSeries>(results[6].Series);
+            var output = Assert.IsType<ValueSeries>(results[7].Series);
+            Assert.True(operand.SourceEpoch > 0);
+            Assert.Equal(operand.SourceEpoch, output.SourceEpoch);
+            Assert.Equal(operand.Name, output.Name);
+            Assert.Equal([new ValueRow(present, kind == "format-string" ? expected : (IComparable)bool.Parse(expected)),
+                new ValueRow(missing, null)], output.Rows);
+        }
+    }
+
     [Fact]
     public void OrdinaryFieldsDoNotAcceptEvenASingleValueSeries()
     {

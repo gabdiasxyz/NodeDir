@@ -343,6 +343,40 @@ public sealed class SubnetEditorTests
     }
 
     [Fact]
+    public void CollapseRejectsAnIncomingPolymorphicBoundaryWithoutChangingTheGraph()
+    {
+        var graph = new WorkflowGraph();
+        var source = graph.Add("variable");
+        var check = graph.Add("is-string");
+        Assert.True(graph.Connect(source.Output, check.ValuePort));
+        var wire = Assert.Single(graph.Links);
+
+        var error = Assert.Throws<InvalidDataException>(() => graph.Collapse([check]));
+        Assert.Contains("polymorphic", error.Message);
+        Assert.Equal(new[] { source, check }, graph.Nodes);
+        Assert.Same(wire, Assert.Single(graph.Links));
+
+        var consumer = graph.Add("not");
+        Assert.True(graph.Connect(check.Output, consumer.ValuePort));
+        var subnet = graph.Collapse([source, check]);
+        Assert.Equal(PortType.Boolean, Assert.Single(subnet.Outputs).Type);
+        Assert.Equal("false", graph.Capture(Path.GetTempPath())()[consumer].Scalar);
+    }
+
+    [Fact]
+    public void PromotionRejectsAPolymorphicInputWithoutAddingABoundary()
+    {
+        var graph = new WorkflowGraph();
+        var subnet = graph.Collapse([graph.Add("is-bool")]);
+        var check = Assert.Single(subnet.Network!.Nodes);
+        var error = Assert.Throws<InvalidDataException>(() => graph.Promote(subnet, check.ValuePort));
+        Assert.Contains("polymorphic", error.Message);
+        Assert.Same(check, Assert.Single(subnet.Network.Nodes));
+        Assert.Empty(subnet.Inputs);
+        Assert.True(check.ValuePort.IsEditable);
+    }
+
+    [Fact]
     public void CollapsePreservesTypedInputsAndOutputFanoutAcrossNestedGraphs()
     {
         var graph = new WorkflowGraph();

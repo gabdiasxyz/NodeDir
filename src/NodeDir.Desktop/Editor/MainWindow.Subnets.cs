@@ -92,7 +92,7 @@ public partial class MainWindow
     }
 
     private bool CanPromote(NodeField field) => !_running && _active?.Subnets.Count is > 0 &&
-        field.Definition.Connectable && field.Port.IsEditable;
+        field.Definition.Connectable && !field.Definition.AcceptsAnyValueType && field.Port.IsEditable;
 
     private void ParameterMenuOpening(object sender, ContextMenuEventArgs e)
     {

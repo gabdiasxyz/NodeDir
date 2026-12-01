@@ -37,7 +37,12 @@ public sealed class NodeCard : INotifyPropertyChanged
     public NodeDefinition Definition { get; }
     public WorkflowGraph? Network { get; }
     public string? TemplateId { get; }
-    public string IconId => TemplateId == SubnetTemplate.MoveTemplateId ? SubnetTemplate.MovePaletteId : Definition.Id;
+    public string IconId => TemplateId switch
+    {
+        SubnetTemplate.MoveTemplateId => SubnetTemplate.MovePaletteId,
+        SubnetTemplate.HasFilesTemplateId => SubnetTemplate.HasFilesPaletteId,
+        _ => Definition.Id
+    };
     public BoundaryPort? Boundary { get; }
     internal bool EncodedFolderPath { get; set; }
     public bool IsVariable => Definition.HasVariableOutput;
@@ -148,7 +153,8 @@ public sealed class NodeField(NodeCard node, NodeParameter definition) : INotify
     public bool HasChoices => Definition.Choices is not null;
     public string DisplayLabel => Definition.Label.ToUpperInvariant();
     public Func<string, Task<IReadOnlyList<string>>>? SuggestionSource { get; } = ParameterSuggestionSources.Resolve(definition.SuggestionSourceId);
-    public NodePort Port { get; } = new(node, definition.Id, definition.Type, Label: definition.Label);
+    public NodePort Port { get; } = new(node, definition.Id, definition.Type, Label: definition.Label,
+        acceptsAnyValueType: definition.AcceptsAnyValueType);
     public bool IsBoolean => Definition.Type == PortType.Boolean;
     public bool CommitOnLostFocus => Definition.Id == "value" && node.UsesAutomaticPropertyType;
     public string Value
@@ -205,7 +211,8 @@ public sealed class NodeField(NodeCard node, NodeParameter definition) : INotify
     public event PropertyChangedEventHandler? PropertyChanged;
 }
 
-public sealed class NodePort(NodeCard node, string id, PortType type, bool IsOutput = false, string Label = "") : INotifyPropertyChanged
+public sealed class NodePort(NodeCard node, string id, PortType type, bool IsOutput = false, string Label = "",
+    bool acceptsAnyValueType = false) : INotifyPropertyChanged
 {
     private Point _anchor;
     public NodeCard Node { get; } = node;
@@ -213,6 +220,8 @@ public sealed class NodePort(NodeCard node, string id, PortType type, bool IsOut
     public bool IsOutput { get; } = IsOutput;
     public string Label { get; } = Label;
     public PortType Type => type;
+    public PortType? DisplayType => acceptsAnyValueType ? null : type;
+    internal bool AcceptsSource(NodePort source) => GraphPorts.AcceptsSource(source.Type, Type, acceptsAnyValueType);
     public bool IsEditable { get; private set; } = true;
 
     internal bool SetType(PortType value)
@@ -221,6 +230,7 @@ public sealed class NodePort(NodeCard node, string id, PortType type, bool IsOut
             return false;
         type = value;
         PropertyChanged?.Invoke(this, new(nameof(Type)));
+        PropertyChanged?.Invoke(this, new(nameof(DisplayType)));
         return true;
     }
 

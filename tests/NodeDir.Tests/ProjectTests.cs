@@ -38,6 +38,74 @@ public sealed class ProjectTests
     }
 
     [Fact]
+    public void ValueNodesRoundTripTheirCanonicalIdsAndTypedConnections()
+    {
+        using var fixture = new ProjectDirectory();
+        var folder = fixture.Folder.FullName;
+        var path = Path.Combine(folder, "value-nodes.ndir");
+        var graph = new GraphData([
+            new("variable", 0, 0, new() { ["value"] = "2" }, PortType.Number),
+            new("format-string", 0, 0, new() { ["value"] = "shot12_take003", ["operation"] = "0" }),
+            new("is-string", 0, 0, new() { ["value"] = "" }),
+            new("is-number", 0, 0, new() { ["value"] = "" }),
+            new("is-bool", 0, 0, new() { ["value"] = "" })
+        ], [new(0, 1, "value", "operation"), new(1, 2, "value", "value"), new(0, 3, "value", "value"), new(3, 4, "value", "value")]);
+        ProjectFile.Save(path, graph, new(), folder);
+        var (loaded, _, _) = ProjectFile.Load(path);
+        Assert.Equal(graph.Nodes.Select(node => node.Kind), loaded.Nodes.Select(node => node.Kind));
+        Assert.Equal("Format String", NodeRegistry.Get("format-string").Name);
+        Assert.False(NodeRegistry.Contains("format"));
+        Assert.Equal(graph.Links, loaded.Links);
+        Assert.Equal("0", loaded.Nodes[1].Parameters["operation"]);
+        Assert.DoesNotContain("acceptsAnyValueType", File.ReadAllText(path));
+        var result = WorkflowRunner.Preview(loaded, folder, folder);
+        Assert.Equal("12 003", result[1].Scalar);
+        Assert.All(new[] { 2, 3, 4 }, i => Assert.Equal("true", result[i].Scalar));
+        loaded.Nodes[1].Parameters["operation"] = "5";
+        Assert.Throws<InvalidDataException>(loaded.Validate);
+    }
+
+    [Fact]
+    public void LoadRejectsPolymorphicSubnetParameters()
+    {
+        using var fixture = new ProjectDirectory();
+        var path = Path.Combine(fixture.Folder.FullName, "polymorphic.ndir");
+        File.WriteAllText(path, """
+            {
+              "version": 4, "options": {}, "graph": {
+                "nodes": [{"kind": "subnet", "name": "Example", "parameters": {"setting": "text"}, "network": {
+                  "nodes": [{"kind": "input", "parameters": {}, "port": {
+                    "id": "setting", "label": "Setting", "type": "String", "parameter": {
+                      "id": "setting", "label": "Setting", "type": "String", "defaultValue": "text", "acceptsAnyValueType": true
+                    }
+                  }}], "links": []
+                }}], "links": []
+              }
+            }
+            """);
+        Assert.Throws<InvalidDataException>(() => ProjectFile.Load(path));
+    }
+
+    [Fact]
+    public void SaveAsRebasesAPathAlsoConnectedToATypeCheck()
+    {
+        using var fixture = new ProjectDirectory();
+        var folder = fixture.Folder;
+        var input = folder.CreateSubdirectory("input");
+        var projects = folder.CreateSubdirectory("projects");
+        var path = Path.Combine(projects.FullName, "type-check.ndir");
+        var graph = new GraphData([
+            new("variable", 0, 0, new() { ["value"] = "input" }),
+            new("goto", 0, 0, new() { ["value"] = "." }),
+            new("is-string", 0, 0, new() { ["value"] = "" })
+        ], [new(0, 1, "value", "value"), new(0, 2, "value", "value")]);
+        ProjectFile.Save(path, graph, new(), folder.FullName);
+        var (loaded, _, _) = ProjectFile.Load(path);
+        Assert.Equal(input.FullName, loaded.Nodes[0].Parameters["value"]);
+        Assert.Equal("true", WorkflowRunner.Preview(loaded, projects.FullName, projects.FullName)[2].Scalar);
+    }
+
+    [Fact]
     public void SavePinsTheTypeOfAConnectedAutomaticPropertyOutput()
     {
         if (!OperatingSystem.IsWindows())

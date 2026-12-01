@@ -1,0 +1,25 @@
+{
+  "version": 4,
+  "options": {},
+  "graph": {
+    "nodes": [
+      {
+        "kind": "subnet", "name": "Has Files", "templateId": "has-files", "parameters": {},
+        "network": {
+          "nodes": [
+            { "kind": "input", "x": 0, "y": 0, "parameters": {}, "port": { "id": "files", "label": "Files", "type": "Files" } },
+            { "kind": "count-files", "x": 240, "y": 0, "parameters": {} },
+            { "kind": "compare", "x": 480, "y": 0, "parameters": { "type": "Number", "value": "0", "right": "0", "condition": "InputA > 0" } },
+            { "kind": "output", "x": 800, "y": 0, "parameters": {}, "port": { "id": "has-files", "label": "Has files", "type": "Boolean" } }
+          ],
+          "links": [
+            { "from": 0, "to": 1, "source": "port", "target": "files" },
+            { "from": 1, "to": 2, "source": "value", "target": "value" },
+            { "from": 2, "to": 3, "source": "value", "target": "port" }
+          ]
+        }
+      }
+    ],
+    "links": []
+  }
+}

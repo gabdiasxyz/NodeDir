@@ -29,7 +29,8 @@ public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
         {
             if (link is not { Source: not null, Target: not null } || (uint)link.From >= Nodes.Length ||
                 (uint)link.To >= Nodes.Length || !outputs[link.From].TryGetValue(link.Source, out var source) ||
-                !inputs[link.To].TryGetValue(link.Target, out var target) || source.Type != target.Type ||
+                !inputs[link.To].TryGetValue(link.Target, out var target) ||
+                !GraphPorts.AcceptsSource(source.Type, target.Type, target.Parameter?.AcceptsAnyValueType == true) ||
                 !targets.Add((link.To, link.Target)))
                 throw new InvalidDataException("The project contains an invalid connection.");
             dependents[link.From].Add(link.To);
@@ -73,7 +74,7 @@ public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
                     if (depth == 0 || node.Network is not null || node.Name is not null || node.Port is not { } port ||
                         string.IsNullOrWhiteSpace(port.Id) || string.IsNullOrWhiteSpace(port.Label) || !Enum.IsDefined(port.Type) ||
                         !boundaries.Add((node.Kind, port.Id)) || (port.Parameter is { } p &&
-                        (node.Kind != GraphPorts.Input || port.Type.IsFileFlow() || p.Id != port.Id || p.Type != port.Type ||
+                        (node.Kind != GraphPorts.Input || port.Type.IsFileFlow() || p.Id != port.Id || p.Type != port.Type || p.AcceptsAnyValueType ||
                          string.IsNullOrWhiteSpace(p.Label) || p.DefaultValue is null || !p.AcceptsChoiceValue(p.DefaultValue) || !p.Connectable ||
                          (p.IsFolder && p.Type != PortType.String) || (p.Type == PortType.Boolean && p.DefaultValue is not ("true" or "false")))))
                         throw InvalidNode();
