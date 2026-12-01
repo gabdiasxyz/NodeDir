@@ -36,6 +36,7 @@ public sealed record NodeDefinition(string Id, string Name, string Description,
     GraphPort? PrimaryInput = null, bool MergeInactiveSelections = false)
 {
     internal Func<IReadOnlyDictionary<string, string>, string[]>? ReferencedInputs { get; init; }
+    internal bool PrimaryOutputIsAbsolutePath { get; init; }
 
     public const string FilesPort = "files";
     public const string FileGroupsPort = "groups";

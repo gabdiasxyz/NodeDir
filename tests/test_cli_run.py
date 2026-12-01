@@ -42,6 +42,26 @@ class ProjectRunTests(unittest.TestCase):
     def copy_graph(self):
         return [node('goto', './input'), node('copy', './output')], [link(0, 1)]
 
+    def test_saved_distinct_numeric_attribute_workflow_creates_folder_for_copy(self):
+        nodes = [node('goto', 'input'), {'kind': 'file-set-operations', 'parameters': {}},
+                 {'kind': 'distinct-files', 'parameters': {}},
+                 node('set-attribute', '3', attribute='Score', type='Number'),
+                 {'kind': 'read-attribute', 'parameters': {'attribute': 'Score', 'type': 'Number'}},
+                 node('aggregate', '0', operation='0'),
+                 node('compare', '0', right='3', type='Number', condition='InputA == InputB'),
+                 {'kind': 'branch', 'parameters': {'condition': 'false'}},
+                 node('create-folder', 'output/nested'), node('copy', '')]
+        before = self.save(nodes, [link(0, 1), link(0, 1, 'files', 'files-b'), link(1, 2), link(2, 3), link(3, 4),
+                                   link(4, 5, 'attribute', 'value'), link(5, 6, 'value', 'value'), link(3, 7),
+                                   link(6, 7, 'value', 'condition'), link(7, 9, 'true'), link(8, 9, 'value', 'value')])
+        result = self.run_cli('run', self.project)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, '')
+        self.assertIn('Create Folder (node 9): 1 created.', result.stdout)
+        self.assertIn('Copy (node 10): 1 copied.', result.stdout)
+        self.assertEqual((self.output / 'nested' / self.original.name).read_bytes(), self.original.read_bytes())
+        self.assertEqual(self.project.read_bytes(), before)
+
     def test_branch_only_runs_effects_selected_by_compare_in_a_saved_project(self):
         for condition in ('true', 'false'):
             with self.subTest(condition=condition):

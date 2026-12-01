@@ -104,7 +104,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         // Caching a read on the other side of an intervening write can change later effects.
         bool IsOrderSensitive(Settings data) => data.Child is { } child
             ? child.Nodes.Any(IsOrderSensitive)
-            : data.Definition.HasEffects || (hasWrites && data.Node.Kind is "goto" or "scan" or "sort" or "select-range" or "read-property" or "file-set-operations" or "group-set-operations" or "select-group");
+            : data.Definition.HasEffects || (hasWrites && data.Node.Kind is "goto" or "scan" or "sort" or "select-range" or "distinct-files" or "read-property" or "file-set-operations" or "group-set-operations" or "select-group");
     }
 
     // Follow the same roots and port-ordered DFS as Run, without evaluating any nodes.
@@ -240,7 +240,8 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         var node = data.Node;
         var file = inputs.GetValueOrDefault(data.Definition.InputId);
         var isQueue = node.Kind == RunQueueNode.Id;
-        if (!isQueue && node.Kind != BranchNode.Id && _deferredMutation && inputs.Values.Any(signal => signal.Result.Files.Count > 0))
+        if (_deferredMutation && (node.Kind == CreateFolderNode.Id ||
+            (!isQueue && node.Kind != BranchNode.Id && inputs.Values.Any(signal => signal.Result.Files.Count > 0))))
         {
             return new(Defer(data, AfterDeferred), _epoch);
         }
@@ -327,8 +328,15 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
     {
         if (_deferredMutation)
             throw new PreviewDeferredException(AfterDeferred);
-        if (_changedFolders.Count > 0 && _changedFolders.Contains(_keys.GetFolderKey(folder)))
-            throw new PreviewDeferredException("An earlier node plans changes in this folder. Use Run to see the updated files.");
+        var preview = _preview!;
+        if (_changedFolders.Count > 0 || preview.HasPlannedFolders)
+        {
+            var key = _keys.GetFolderKey(folder);
+            if (_changedFolders.Contains(key))
+                throw new PreviewDeferredException("An earlier node plans changes in this folder. Use Run to see the updated files.");
+            if (preview.IsPlannedFolder(key) && (preview.IsResolvedVacated(key) || FileSafety.ReadAttributes(key) is null))
+                return [];
+        }
         return FileNodes.ListFolder(folder);
     }
 

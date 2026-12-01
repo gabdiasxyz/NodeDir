@@ -224,6 +224,115 @@ public sealed class ValueTests
         finally { folder.Delete(recursive: true); }
     }
 
+    [Theory]
+    [InlineData("0", "2", "4", "8", "14")]
+    [InlineData("1", "2", "4", "8", "2")]
+    [InlineData("2", "2", "4", "8", "8")]
+    [InlineData("3", "-4", "2", "8", "2")]
+    [InlineData("4", "8", "2", "4", "4")]
+    [InlineData("4", "2", "", "5", "3.5")]
+    [InlineData("4", "79228162514264337593543950335", "", "79228162514264337593543950335", "79228162514264337593543950335")]
+    [InlineData("3", "79228162514264337593543950335", "", "79228162514264337593543950335", "79228162514264337593543950335")]
+    [InlineData("4", "-79228162514264337593543950335", "", "79228162514264337593543950335", "0")]
+    [InlineData("4", "1e-28", "", "1e-28", "1e-28")]
+    [InlineData("0", "79228162514264337593543950335", "1", "-1", "79228162514264337593543950335")]
+    [InlineData("0", "79228162514264337593543950335", "", "1", null)]
+    [InlineData("0", "", "", "", null)]
+    public void AggregateReducesARealNumericAttributeSeriesToAScalar(string operation, string a, string b, string c, string? expected)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var scores = new[] { a, b, c };
+            var nodes = new List<SavedNode>();
+            var links = new List<SavedLink>();
+            var selections = new List<int>();
+            for (var i = 0; i < scores.Length; i++)
+            {
+                var name = $"source{i}";
+                File.WriteAllText(Path.Combine(folder.CreateSubdirectory(name).FullName, "file.txt"), "test");
+                nodes.Add(Operator("goto", name, null));
+                if (scores[i].Length > 0)
+                {
+                    links.Add(new(nodes.Count - 1, nodes.Count, "files", "files"));
+                    nodes.Add(new("set-attribute", 0, 0, new() { ["attribute"] = "Score", ["type"] = "Number", ["value"] = scores[i] }));
+                }
+                selections.Add(nodes.Count - 1);
+            }
+            var last = selections[0];
+            foreach (var next in selections.Skip(1))
+            {
+                links.Add(new(last, nodes.Count, "files", "files"));
+                links.Add(new(next, nodes.Count, "files", "files-b"));
+                last = nodes.Count;
+                nodes.Add(new("file-set-operations", 0, 0, new()));
+            }
+            var read = nodes.Count;
+            nodes.Add(new("read-attribute", 0, 0, new() { ["attribute"] = "Score", ["type"] = "Number" }));
+            nodes.Add(new("aggregate", 0, 0, new() { ["operation"] = operation, ["value"] = "0" }));
+            nodes.Add(Operator("multiply", "0", "-1"));
+            links.AddRange([new(last, read, "files", "files"), new(read, read + 1, "attribute", "value"),
+                new(read + 1, read + 2, "value", "value")]);
+            var graph = new GraphData(nodes.ToArray(), links.ToArray());
+            foreach (var results in new[] { WorkflowRunner.Preview(graph, folder.FullName, folder.FullName),
+                WorkflowRunner.Run(graph, folder.FullName, folder.FullName) })
+            {
+                Assert.Equal(3, results[read].Ports["attribute"].Series!.Rows.Count);
+                var result = results[read + 1];
+                Assert.Null(result.Series);
+                if (expected is null)
+                {
+                    Assert.Null(result.Scalar);
+                    Assert.Contains(a.Length == 0 ? "no numeric values" : "outside the supported Number range", result.Error);
+                }
+                else
+                {
+                    Assert.Null(result.Error);
+                    Assert.Equal(decimal.Parse(expected, NumberStyles.Float, CultureInfo.InvariantCulture),
+                        decimal.Parse(result.Scalar!, NumberStyles.Float, CultureInfo.InvariantCulture));
+                    Assert.Equal(-decimal.Parse(expected, NumberStyles.Float, CultureInfo.InvariantCulture),
+                        decimal.Parse(results[read + 2].Scalar!, NumberStyles.Float, CultureInfo.InvariantCulture));
+                }
+            }
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void AggregateDistinguishesAnEmptyNumberSeriesFromAnInactiveOne()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var graph = new GraphData([Operator("goto", ".", null), new("branch", 0, 0, new() { ["condition"] = "true" }),
+                Read(), Read(), Aggregate(), Aggregate()], [new(0, 1, "files", "files"), new(1, 2, "true", "files"),
+                new(1, 3, "false", "files"), new(2, 4, "attribute", "value"), new(3, 5, "attribute", "value")]);
+            var result = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName);
+            Assert.False(result[4].IsInactive);
+            Assert.Equal("Aggregate has no numeric values.", result[4].Error);
+            Assert.True(result[5].IsInactive);
+            Assert.Null(result[5].Error);
+        }
+        finally { folder.Delete(); }
+
+        static SavedNode Read() => new("read-attribute", 0, 0, new() { ["attribute"] = "Score", ["type"] = "Number" });
+        static SavedNode Aggregate() => new("aggregate", 0, 0, new() { ["value"] = "0", ["operation"] = "0" });
+    }
+
+    [Theory]
+    [InlineData("4", "7.5")]
+    [InlineData("5", null)]
+    [InlineData("1.5", null)]
+    public void AggregateAcceptsOnlyAValidConnectedOperationIndex(string operation, string? expected)
+    {
+        var graph = new GraphData([new("variable", 0, 0, new() { ["value"] = operation }, PortType.Number),
+            new("aggregate", 0, 0, new() { ["value"] = "7.5", ["operation"] = "0" })], [new(0, 1, "value", "operation")]);
+        var result = WorkflowRunner.Preview(graph, Folder, Folder)[1];
+        Assert.Equal(expected, result.Scalar);
+        Assert.Equal(expected is null ? "OPERATION requires a whole-number index from 0 to 4." : null, result.Error);
+        Assert.Equal("0", graph.Nodes[1].Parameters["operation"]);
+    }
+
     private static SavedNode Operator(string id, string value, string? right)
     {
         var parameters = new Dictionary<string, string> { ["value"] = value };

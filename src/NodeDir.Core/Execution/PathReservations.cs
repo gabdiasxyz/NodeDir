@@ -8,6 +8,26 @@ public sealed class PathReservations(FileEntryKeys? pathKeys = null)
     private readonly HashSet<string> _vacated = new(StringComparer.OrdinalIgnoreCase);
 
     internal bool ContainsResolvedFile(string path) => _files.ContainsKey(path);
+    internal bool HasPlannedFolders => _folders.Count > 0;
+    internal bool IsPlannedFolder(string path) => _folders.Contains(path);
+
+    internal bool PlanFolder(string folderKey)
+    {
+        for (var current = folderKey; current is not null; current = Path.GetDirectoryName(current))
+        {
+            var attributes = IsResolvedVacated(current) ? null : FileSafety.ReadAttributes(current);
+            if (ContainsResolvedFile(current) || (attributes is { } present && !present.HasFlag(FileAttributes.Directory)))
+                throw new IOException($"A file occupies the destination folder path: {current}");
+            if (IsPlannedFolder(current) || attributes is not null)
+            {
+                if (current == folderKey)
+                    return false;
+                break;
+            }
+        }
+        ReserveFolders(folderKey);
+        return true;
+    }
     internal FileAttributes? GetPlannedAttributes(string key) => _files.GetValueOrDefault(key);
     internal bool IsResolvedVacated(string path) => _vacated.Contains(path);
     internal bool IsVacated(string path) => _vacated.Count > 0 && _vacated.Contains(_pathKeys.GetKey(path));
@@ -31,8 +51,13 @@ public sealed class PathReservations(FileEntryKeys? pathKeys = null)
             return false;
         _files.Add(key, attributes);
         _vacated.Remove(key);
+        ReserveFolders(folderKey);
+        return true;
+    }
+
+    private void ReserveFolders(string folderKey)
+    {
         for (var current = folderKey; current is not null && _folders.Add(current);
             current = Path.GetDirectoryName(current)) { }
-        return true;
     }
 }

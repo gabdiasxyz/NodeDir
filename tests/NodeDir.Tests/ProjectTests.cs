@@ -1,3 +1,6 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
 using NodeDir.Core;
 using Xunit;
 
@@ -69,6 +72,92 @@ public sealed class ProjectTests
         Assert.False(File.Exists(path));
         Assert.True(actual.Exists);
     }
+
+    [Fact]
+    public void SaveAsRebasesPromotedCreateFolderInputWithoutRebasingItsAbsoluteOutput()
+    {
+        using var fixture = new ProjectDirectory();
+        var root = fixture.Folder.FullName;
+        var projectPath = Path.Combine(fixture.Folder.CreateSubdirectory("projects").FullName, "flow.ndir");
+        var expected = Path.Combine(root, "out", "nested");
+        var create = new SavedNode("create-folder", 0, 0, new() { ["value"] = "unused" });
+        var field = Assert.Single(GraphPorts.Describe(create).Parameters);
+        Assert.True(field.IsFolder);
+        Assert.True(field.Connectable);
+        var subnet = new SavedNode("subnet", 0, 0, new() { ["folder"] = "out/nested" }, Name: "Make output", Network: new([
+            new("input", 0, 0, new(), Port: new("folder", "Folder", PortType.String, Parameter: field with { Id = "folder" })),
+            create, new("output", 0, 0, new(), Port: new("path", "Path", PortType.String))
+        ], [new(0, 1, "port", "value"), new(1, 2, "value", "port")]));
+        var graph = new GraphData([subnet, new("goto", 0, 0, new() { ["value"] = "unused" })], [new(0, 1, "path", "value")]);
+        ProjectFile.Save(projectPath, graph, new(), root);
+        Assert.Contains("../out/nested", File.ReadAllText(projectPath));
+        var (loaded, _, projectFolder) = ProjectFile.Load(projectPath);
+        Assert.Equal(expected, loaded.Nodes[0].Parameters["folder"]);
+        var preview = WorkflowRunner.Preview(loaded, projectFolder, projectFolder);
+        Assert.Equal(expected, preview[0].Ports["path"].Scalar);
+        Assert.Null(preview[1].Error);
+        Assert.False(Directory.Exists(expected));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CreateFolderProjectPathsDoNotExpandShortNamesBehindAJunction(bool saveAs)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        using var fixture = new ProjectDirectory();
+        var root = fixture.Folder.FullName;
+        var target = fixture.Folder.CreateSubdirectory("target");
+        var longDirectory = target.CreateSubdirectory("Long Directory Name");
+        var shortPath = new StringBuilder(32768);
+        Assert.NotEqual(0u, GetShortPathName(longDirectory.FullName, shortPath, (uint)shortPath.Capacity));
+        var shortName = Path.GetFileName(shortPath.ToString());
+        if (shortName == longDirectory.Name) // Short-name generation can be disabled on the temp volume.
+            return;
+
+        var alias = Path.Combine(root, "alias");
+        using var mklink = Process.Start(new ProcessStartInfo("cmd.exe", $"/d /c mklink /J \"{alias}\" \"{target.FullName}\"")
+            { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true })!;
+        mklink.WaitForExit();
+        Assert.True(mklink.ExitCode == 0, mklink.StandardError.ReadToEnd());
+        try
+        {
+            var operand = $"alias/{shortName}/out";
+            var expected = Path.Combine(alias, shortName, "out");
+            var path = Path.Combine(root, "flow.ndir");
+            GraphData loaded;
+            if (saveAs)
+            {
+                var other = fixture.Folder.CreateSubdirectory("projects");
+                path = Path.Combine(other.FullName, "flow.ndir");
+                var graph = new GraphData([new("create-folder", 0, 0, new() { ["value"] = operand })], []);
+                var working = ProjectFile.Save(path, graph, new(), root);
+                Assert.Equal(expected, working.Nodes[0].Parameters["value"]);
+                Assert.Contains($"../{operand}", File.ReadAllText(path));
+                (loaded, _, _) = ProjectFile.Load(path);
+            }
+            else
+            {
+                File.WriteAllText(path, $$$"""
+                    {"version": 3, "options": {}, "graph": {"nodes": [
+                      {"kind": "create-folder", "parameters": {"value": "{{{operand}}}"}}
+                    ], "links": []}}
+                    """);
+                (loaded, _, _) = ProjectFile.Load(path);
+            }
+
+            Assert.Equal(expected, loaded.Nodes[0].Parameters["value"]);
+            Assert.True(WorkflowRunner.Preview(loaded, root, root)[0].PreviewDeferred);
+            Assert.Equal("Create Folder requires a verified local destination. Choose a local folder.",
+                WorkflowRunner.Run(loaded, root, root)[0].Error);
+            Assert.Empty(longDirectory.EnumerateFileSystemInfos());
+        }
+        finally { Directory.Delete(alias); }
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetShortPathNameW", ExactSpelling = true)]
+    private static extern uint GetShortPathName(string path, StringBuilder shortPath, uint capacity);
 
     private sealed class ProjectDirectory : IDisposable
     {

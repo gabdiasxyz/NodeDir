@@ -514,6 +514,44 @@ public sealed class GraphTests : IDisposable
         Assert.False(Directory.Exists(target));
     }
 
+    [Fact]
+    public void FolderReservationsAndDistinctFileIdentityRecognizeDirectoryAliases()
+    {
+        var real = Directory.CreateDirectory(Path.Combine(_folder, "real")).FullName;
+        var alias = CreateJunction(real);
+        var file = Path.Combine(real, "note.txt");
+        File.WriteAllText(file, "original");
+        var planned = Path.Combine(real, "note.txt-folder");
+        var aliasPlanned = Path.Combine(alias, "note.txt-folder");
+        var graph = new GraphData([
+            PathNode("create-folder", planned), PathNode("create-folder", aliasPlanned),
+            PathNode("goto", alias), PathNode("goto", real), new("file-set-operations", 0, 0, new()),
+            new("distinct-files", 0, 0, new()), PathNode("goto", aliasPlanned), PathNode("create-folder", Path.Combine(planned, "note.txt")),
+            PathNode("copy", planned)
+        ], [new(2, 4, "files", "files"), new(3, 4, "files", "files-b"), new(4, 5, "files", "files"), new(5, 8, "files", "files")]);
+        var preview = WorkflowRunner.Preview(graph, _folder, _folder);
+        Assert.Equal("Folder is already planned.", Assert.Single(preview[1].Effect!.Diagnostics).Reason);
+        Verify(preview);
+        Assert.False(Directory.Exists(planned));
+        var run = WorkflowRunner.Run(graph, _folder, _folder);
+        Assert.Equal("Folder already exists.", Assert.Single(run[1].Effect!.Diagnostics).Reason);
+        Verify(run);
+        Assert.True(Directory.Exists(Path.Combine(planned, "note.txt")));
+        Assert.Equal("original", File.ReadAllText(file));
+
+        void Verify(IReadOnlyDictionary<int, NodeResult> results)
+        {
+            Assert.Equal(planned, results[0].Scalar);
+            Assert.Equal(aliasPlanned, results[1].Scalar);
+            Assert.Equal(Path.Combine(alias, "note.txt"), Assert.Single(results[5].Files));
+            Assert.Null(results[6].Error);
+            Assert.Empty(results[6].Files);
+            Assert.Empty(results[8].Files);
+            Assert.True(Assert.Single(results[8].Effect!.Diagnostics).Skipped);
+        }
+        static SavedNode PathNode(string kind, string value) => new(kind, 0, 0, new() { ["value"] = value });
+    }
+
     private string CreateJunction(string target)
     {
         var alias = Path.Combine(_folder, "alias");

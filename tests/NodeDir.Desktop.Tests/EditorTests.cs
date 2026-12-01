@@ -1929,6 +1929,29 @@ public sealed class EditorTests
         finally { window.Close(); }
     });
 
+    [Fact]
+    public Task AggregateUsesAnEditableNumericOperationDropdownAndTypedConnectors() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var graph = new WorkflowGraph();
+            var node = graph.Add("aggregate");
+            var presenter = new ContentPresenter { Content = node,
+                ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
+            Arrange(presenter);
+            var choice = Assert.Single(VisualDescendants(presenter).OfType<ComboBox>(), box => box.Visibility == Visibility.Visible);
+            Assert.Equal(new[] { "Sum", "Min", "Max", "Average", "Median" }, choice.Items.Cast<string>());
+            Assert.Equal(0, choice.SelectedIndex);
+            choice.SelectedIndex = 4;
+            Assert.Equal("4", Assert.Single(node.Fields, field => field.Definition.Id == "operation").Value);
+            Assert.Equal(PortType.Number, node.InputPort("operation")!.Type);
+            Assert.Equal(PortType.Number, node.InputPort("value")!.Type);
+            Assert.Equal(PortType.Number, node.Output.Type);
+        }
+        finally { window.Close(); }
+    });
+
     private static void Arrange(FrameworkElement element)
     {
         element.Measure(new Size(320, 420));

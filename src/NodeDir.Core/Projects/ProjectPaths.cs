@@ -47,12 +47,12 @@ internal sealed class ProjectPaths
         {
             if (!use.HasFlag(Use.Folder) && !node.EncodedFolderPath)
                 return (value, false);
-            var resolved = Path.GetFullPath(FileEntryKeys.TrimFolderOperand(value), source);
+            var resolved = LexicalPath(FileEntryKeys.TrimFolderOperand(value), source, Path.GetFullPath);
             if (use.HasFlag(Use.Text))
             {
                 var literal = FileEntryKeys.TrimFolderOperand(value);
                 if (!Path.IsPathFullyQualified(literal) &&
-                    !string.Equals(resolved, Path.GetFullPath(literal, target), StringComparison.OrdinalIgnoreCase))
+                    !string.Equals(resolved, LexicalPath(literal, target, Path.GetFullPath), StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Use separate variables for folder paths and text before moving the graph to a different folder.");
                 // Preserve the verbatim string, including separators and whitespace.
                 return (value, node.Kind == "variable" && string.Equals(value, resolved, StringComparison.Ordinal));
@@ -80,10 +80,11 @@ internal sealed class ProjectPaths
     {
         var inputs = GraphPorts.Inputs(node).Where(p => p.Type == PortType.String).ToDictionary(p => p.Id, _ => new Slot());
         var outputs = GraphPorts.Outputs(node).Where(p => p.Type == PortType.String).ToDictionary(p => p.Id, _ => new Slot());
-        if (node.Kind is not ("variable" or GraphPorts.Subnet or GraphPorts.Input or GraphPorts.Output))
-            _computedTexts.AddRange(outputs.Values);
-        var literals = new Dictionary<string, Slot>();
         var definition = GraphPorts.Describe(node);
+        if (node.Kind is not ("variable" or GraphPorts.Subnet or GraphPorts.Input or GraphPorts.Output))
+            _computedTexts.AddRange(outputs.Where(pair => !definition.PrimaryOutputIsAbsolutePath || pair.Key != definition.OutputId)
+                .Select(pair => pair.Value));
+        var literals = new Dictionary<string, Slot>();
         foreach (var parameter in definition.Parameters.Where(p => p.Type == PortType.String && p.Choices is null))
         {
             var slot = definition.HasVariableOutput && parameter.Id == "value" ? outputs.GetValueOrDefault("value") ?? new()
@@ -144,13 +145,26 @@ internal sealed class ProjectPaths
     }
 
     private static string ResolveStored(string value, string folder) => Path.IsPathRooted(value)
-        ? throw new InvalidDataException("Project paths must be relative.") : Path.GetFullPath(value, folder);
+        ? throw new InvalidDataException("Project paths must be relative.") : LexicalPath(value, folder, Path.GetFullPath);
 
     private static string Relative(string path, string folder)
     {
-        var relative = Path.GetRelativePath(folder, path);
+        var relative = LexicalPath(folder, path, Path.GetRelativePath);
         if (Path.IsPathRooted(relative))
             throw new InvalidDataException("Source folders and the project file must be on the same drive.");
         return relative.Replace('\\', '/');
+    }
+
+    private static string LexicalPath(string first, string second, Func<string, string, string> transform)
+    {
+        if (!OperatingSystem.IsWindows() || (!first.Contains('~') && !second.Contains('~')))
+            return transform(first, second);
+
+        // Windows Path methods can expand DOS short names, following junctions before execution.
+        // Mask tildes in both operands with an unused, case-invariant path character for lexical rebasing.
+        for (var marker = '\uE000'; marker <= '\uF8FF'; marker++)
+            if (!first.Contains(marker) && !second.Contains(marker))
+                return transform(first.Replace('~', marker), second.Replace('~', marker)).Replace(marker, '~');
+        throw new InvalidDataException("The project folder path cannot be normalized safely.");
     }
 }

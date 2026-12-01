@@ -11,6 +11,21 @@
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M8,1 L15,5 V13 L8,17 L1,13 V5 Z M1,5 L8,9 L15,5 M8,9 V17" />
         </DrawingImage.Drawing>
     </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.create-folder">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,5 V3 H6 L8,5 H15 V14 H1 Z M5.5,9.5 H10.5 M8,7 V12" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.distinct-files">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M10,14 H2 V3 H7 L10,6 V8 M7,3 V6 H10 M7,10 L10,13 L15,7" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.aggregate">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M14,2 H3 L8,8 L3,14 H14" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
     <DrawingImage x:Key="NodeIcon.goto">
         <DrawingImage.Drawing>
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,5 V3 H6 L8,5 H15 V14 H1 Z" />
@@ -239,6 +254,9 @@
             <Trigger Property="Tag" Value="{x:Static local:NodeKind.RunQueue}"><Setter Property="Source" Value="{StaticResource NodeIcon.run-queue}" /></Trigger>
             <Trigger Property="Tag" Value="{x:Static core:GraphPorts.Input}"><Setter Property="Source" Value="{StaticResource NodeIcon.input}" /></Trigger>
             <Trigger Property="Tag" Value="{x:Static core:GraphPorts.Output}"><Setter Property="Source" Value="{StaticResource NodeIcon.output}" /></Trigger>
+            <Trigger Property="Tag" Value="create-folder"><Setter Property="Source" Value="{StaticResource NodeIcon.create-folder}" /></Trigger>
+            <Trigger Property="Tag" Value="distinct-files"><Setter Property="Source" Value="{StaticResource NodeIcon.distinct-files}" /></Trigger>
+            <Trigger Property="Tag" Value="aggregate"><Setter Property="Source" Value="{StaticResource NodeIcon.aggregate}" /></Trigger>
             <Trigger Property="Tag" Value="remove"><Setter Property="Source" Value="{StaticResource NodeIcon.remove}" /></Trigger>
             <Trigger Property="Tag" Value="count-files"><Setter Property="Source" Value="{StaticResource NodeIcon.count-files}" /></Trigger>
             <Trigger Property="Tag" Value="compare"><Setter Property="Source" Value="{StaticResource NodeIcon.compare}" /></Trigger>

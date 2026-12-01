@@ -3,9 +3,9 @@ namespace NodeDir.Core;
 public static class NodeRegistry
 {
     public static IReadOnlyList<NodeDefinition> All { get; } =
-    [GoToNode.Definition, ScanNode.Definition, SortNode.Definition, SelectRangeNode.Definition, CountFilesNode.Definition,
-        VariableNode.Definition, CopyNode.Definition, RenameNode.Definition, RunQueueNode.Definition, RemoveNode.Definition,
-        InputNode.Definition, OutputNode.Definition, SplitNode.Definition, FileSetOperationsNode.Definition, ReadPropertyNode.Definition, AddNode.Definition,
+    [GoToNode.Definition, ScanNode.Definition, SortNode.Definition, SelectRangeNode.Definition, CountFilesNode.Definition, DistinctFilesNode.Definition,
+        VariableNode.Definition, CreateFolderNode.Definition, CopyNode.Definition, RenameNode.Definition, RunQueueNode.Definition, RemoveNode.Definition,
+        InputNode.Definition, OutputNode.Definition, SplitNode.Definition, FileSetOperationsNode.Definition, ReadPropertyNode.Definition, AddNode.Definition, AggregateNode.Definition,
         ReadAttributeNode.Definition, SetAttributeNode.Definition, RemoveAttributeNode.Definition, ConcatNode.Definition,
         MultiplyNode.Definition, DivideNode.Definition, SubtractNode.Definition, FloorNode.Definition,
         MinNode.Definition, MaxNode.Definition, ModuloNode.Definition, AbsNode.Definition, RegexNode.Definition,

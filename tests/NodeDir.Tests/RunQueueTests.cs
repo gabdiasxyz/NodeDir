@@ -290,6 +290,29 @@ public sealed class RunQueueTests
     }
 
     [Fact]
+    public void CreateFolderCannotPlanOverAFileFromAnEarlierDeferredCopy()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var source = folder.CreateSubdirectory("in").FullName;
+            File.WriteAllText(Path.Combine(source, "a.txt"), "original");
+            var graph = new GraphData([Node("goto", "in"), Rename("^a$", "moved"), Node("run-queue", "-1"),
+                Node("goto", "in"), Node("copy", "out"), Node("run-queue", "0"), Node("create-folder", "out/moved.txt")],
+                [Files(0, 1), Files(1, 2), Files(3, 4), Files(4, 5)]);
+            var preview = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName);
+            Assert.True(preview[4].PreviewDeferred);
+            Assert.True(preview[6].PreviewDeferred);
+            Assert.Null(preview[6].Scalar);
+            Assert.False(Directory.Exists(Path.Combine(folder.FullName, "out")));
+            var run = WorkflowRunner.Run(graph, folder.FullName, folder.FullName);
+            Assert.Contains("A file occupies", run[6].Error);
+            Assert.Equal("original", File.ReadAllText(Path.Combine(folder.FullName, "out", "moved.txt")));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
     public void StandaloneQueueReportsMissingInputWithoutReadingTheDefaultFolder()
     {
         var folder = Directory.CreateTempSubdirectory("nodedir-queue-standalone-");

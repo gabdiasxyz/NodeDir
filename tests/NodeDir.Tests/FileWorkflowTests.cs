@@ -4,6 +4,204 @@ namespace NodeDir.Tests;
 
 public class FileWorkflowTests
 {
+    [Fact]
+    public void CreateFolderPreviewsAndCreatesTheDestinationBeforeCopy()
+    {
+        using var fixture = new FolderFixture();
+        var source = fixture.File("source", "notes.txt");
+        var destination = Path.Combine(fixture.Root, "new", "nested");
+        var copied = Path.Combine(destination, "notes.txt");
+        var graph = new GraphData([Node("create-folder", "new/nested"), Node("goto", "source"), Node("copy", "unused"),
+            Node("goto", "unused")], [new(0, 2, "value", "value"), new(1, 2, "files", "files"), new(0, 3, "value", "value")]);
+
+        var preview = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root);
+        Assert.Null(preview[0].Error);
+        Assert.Equal(destination, preview[0].Scalar);
+        Assert.Equal(1, preview[0].Effect!.Succeeded);
+        Assert.Equal([copied], preview[2].Files);
+        Assert.True(preview[3].PreviewDeferred); // Copy has already changed the planned listing.
+        Assert.False(Directory.Exists(destination));
+
+        var run = WorkflowRunner.Run(graph, fixture.Root, fixture.Root);
+        Assert.Equal(destination, run[0].Scalar);
+        Assert.Equal(File.ReadAllText(source), File.ReadAllText(copied));
+        Assert.Equal([copied], run[2].Files);
+        var again = WorkflowRunner.Run(graph, fixture.Root, fixture.Root);
+        Assert.Null(again[0].Error);
+        Assert.Equal(destination, again[0].Scalar);
+        Assert.Equal(0, again[0].Effect!.Succeeded);
+        Assert.True(Assert.Single(again[0].Effect!.Diagnostics).Skipped);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CreateFolderRejectsAnOverlongComponentBeforePlanningOrCreatingAnyDirectories(bool preview)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        using var fixture = new FolderFixture();
+        var source = fixture.File("source", "notes.txt");
+        var graph = new GraphData([Node("create-folder", "new/" + new string('a', 256)), Node("goto", "source"),
+            Node("copy", "unused")], [new(0, 2, "value", "value"), new(1, 2, "files", "files")]);
+
+        var results = preview ? WorkflowRunner.Preview(graph, fixture.Root, fixture.Root)
+            : WorkflowRunner.Run(graph, fixture.Root, fixture.Root);
+
+        Assert.Equal([Path.GetDirectoryName(source)], Directory.EnumerateDirectories(fixture.Root, "*", SearchOption.AllDirectories));
+        Assert.Equal([source], Directory.EnumerateFiles(fixture.Root, "*", SearchOption.AllDirectories));
+        Assert.Equal("A folder name cannot exceed 255 characters.", results[0].Error);
+        Assert.False(results[0].PreviewDeferred);
+        Assert.Null(results[0].Scalar);
+        Assert.Null(results[0].Effect);
+        Assert.Empty(results[2].Files);
+        Assert.Null(results[2].Effect);
+    }
+
+    [Fact]
+    public void CreateFolderPreviewMakesThePlannedEmptyFolderReadable()
+    {
+        using var fixture = new FolderFixture();
+        var graph = new GraphData([Node("create-folder", "new/nested"), Node("goto", "unused"),
+            Node("create-folder", "new"), Node("create-folder", "new/nested")], [new(0, 1, "value", "value"), new(0, 3, "value", "value")]);
+        var preview = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root);
+        Assert.Null(preview[1].Error);
+        Assert.Empty(preview[1].Files);
+        Assert.Equal("Folder is already planned.", Assert.Single(preview[2].Effect!.Diagnostics).Reason);
+        Assert.Equal("Folder is already planned.", Assert.Single(preview[3].Effect!.Diagnostics).Reason);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(fixture.Root));
+    }
+
+    [Theory]
+    [InlineData("  ", "Enter a folder path.")]
+    [InlineData("source/item.txt", "A file occupies")]
+    [InlineData("source/item.txt/child", null)]
+    [InlineData("bad\0path", null)]
+    [InlineData("//test.invalid/share/folder", "Create Folder does not support network destinations.")]
+    public void CreateFolderRejectsUnusableDestinations(string operand, string? message)
+    {
+        if (operand.StartsWith("//", StringComparison.Ordinal) && !OperatingSystem.IsWindows())
+            return;
+        using var fixture = new FolderFixture();
+        var file = fixture.File("source", "item.txt");
+        var graph = new GraphData([new("variable", 0, 0, new() { ["value"] = operand }, PortType.String),
+            Node("create-folder", "unused")], [new(0, 1, "value", "value")]);
+        foreach (var result in new[] { WorkflowRunner.Preview(graph, fixture.Root, fixture.Root)[1],
+            WorkflowRunner.Run(graph, fixture.Root, fixture.Root)[1] })
+        {
+            Assert.NotNull(result.Error);
+            if (message is not null)
+                Assert.StartsWith(message, result.Error);
+            Assert.Null(result.Scalar);
+            Assert.Null(result.Effect);
+        }
+        Assert.Equal(file, Assert.Single(Directory.EnumerateFiles(fixture.Root, "*", SearchOption.AllDirectories)));
+        Assert.Single(Directory.EnumerateDirectories(fixture.Root, "*", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public void DistinctFilesKeepsFirstRowsInOrderWithTheirAttributes()
+    {
+        using var fixture = new FolderFixture();
+        var first = fixture.File("source", "a.txt");
+        var second = fixture.File("source", "b.txt");
+        var graph = new GraphData([Node("goto", "source"), Set("first"), Set("second"),
+            new("file-set-operations", 0, 0, new()), new("distinct-files", 0, 0, new()), new("distinct-files", 0, 0, new())],
+            [new(0, 1, "files", "files"), new(0, 2, "files", "files"), new(1, 3, "files", "files"),
+                new(2, 3, "files", "files-b"), new(3, 4, "files", "files"), new(0, 5, "files", "files")]);
+        var results = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root);
+        Assert.Equal([first, second], results[4].Files);
+        foreach (var row in Enumerable.Range(0, 2))
+            Assert.Contains(KeyValuePair.Create("Tag", "first"), results[4].AttributesAt(row));
+        Assert.Empty(results[5].AttributesAt(0));
+
+        static SavedNode Set(string value) => new("set-attribute", 0, 0,
+            new() { ["attribute"] = "Tag", ["type"] = "String", ["value"] = value });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BranchDemandsCreateFolderThroughNestedSubnetsOnlyOnTheActiveArm(bool active)
+    {
+        using var fixture = new FolderFixture();
+        var source = fixture.File("source", "notes.txt");
+        var destination = Path.Combine(fixture.Root, "new", "nested");
+        var inner = new SavedNode("subnet", 0, 0, new(), Name: "Inner", Network: new([
+            Node("create-folder", "new/nested"), PathOutput()
+        ], [new(0, 1, "value", "port")]));
+        var outer = new SavedNode("subnet", 0, 0, new(), Name: "Outer", Network: new([inner, PathOutput()],
+            [new(0, 1, "path", "port")]));
+        var graph = new GraphData([outer, Node("goto", "source"), new("branch", 0, 0, new() { ["condition"] = active ? "true" : "false" }),
+            Node("copy", "unused")], [new(1, 2, "files", "files"), new(2, 3, "true", "files"), new(0, 3, "path", "value")]);
+        var preview = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root);
+        Verify(preview);
+        Assert.False(Directory.Exists(destination));
+        Verify(WorkflowRunner.Run(graph, fixture.Root, fixture.Root));
+        Assert.Equal(active, Directory.Exists(destination));
+        if (active)
+            Assert.Equal(File.ReadAllText(source), File.ReadAllText(Path.Combine(destination, "notes.txt")));
+
+        void Verify(IReadOnlyDictionary<int, NodeResult> results)
+        {
+            Assert.Equal(!active, results[3].IsInactive);
+            Assert.Equal(active, results.ContainsKey(0));
+            if (active)
+            {
+                var create = results[0].Children![0].Children![0];
+                Assert.Equal(destination, create.Scalar);
+                Assert.Equal(1, create.Effect!.Succeeded);
+            }
+        }
+        static SavedNode PathOutput() => new("output", 0, 0, new(), Port: new("path", "Path", PortType.String));
+    }
+
+    [Fact]
+    public void DistinctFilesPreservesCopyProvenanceAndTheEmptyActiveArm()
+    {
+        using var fixture = new FolderFixture();
+        var source = fixture.File("source", "notes.txt");
+        var destination = Path.Combine(fixture.Root, "out", "notes.txt");
+        var graph = new GraphData([Node("goto", "source"), Node("copy", "out"), new("distinct-files", 0, 0, new()),
+            new("remove", 0, 0, new()), Node("scan", ".csv"), new("branch", 0, 0, new() { ["condition"] = "true" }),
+            new("distinct-files", 0, 0, new()), new("distinct-files", 0, 0, new())], [new(0, 1, "files", "files"),
+                new(1, 2, "copied-sources", "files"), new(2, 3, "files", "files"), new(0, 4, "files", "files"),
+                new(4, 5, "files", "files"), new(5, 6, "true", "files"), new(5, 7, "false", "files")]);
+        var preview = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root);
+        Assert.Equal([source], preview[3].PlannedRemovals);
+        Assert.Contains(destination, preview[3].PlannedFiles!);
+        Assert.True(File.Exists(source));
+        Assert.False(File.Exists(destination));
+        Verify(preview);
+        Verify(WorkflowRunner.Run(graph, fixture.Root, fixture.Root));
+        Assert.False(File.Exists(source));
+        Assert.Equal("notes.txt", File.ReadAllText(destination));
+
+        void Verify(IReadOnlyDictionary<int, NodeResult> results)
+        {
+            Assert.Equal([destination], results[3].Files);
+            Assert.Null(results[6].Error);
+            Assert.False(results[6].IsInactive);
+            Assert.Empty(results[6].Files);
+            Assert.True(results[7].IsInactive);
+        }
+    }
+
+    private static SavedNode Node(string kind, string value) => new(kind, 0, 0, new() { ["value"] = value });
+
+    private sealed class FolderFixture : IDisposable
+    {
+        private readonly DirectoryInfo _folder = Directory.CreateTempSubdirectory();
+        public string Root => _folder.FullName;
+        public string File(string folder, string name)
+        {
+            var path = Path.Combine(_folder.CreateSubdirectory(folder).FullName, name);
+            System.IO.File.WriteAllText(path, name);
+            return path;
+        }
+        public void Dispose() => _folder.Delete(recursive: true);
+    }
+
     [Theory]
     [InlineData(".txt", true)]
     [InlineData(".jpg", false)]

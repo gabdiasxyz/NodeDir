@@ -21,22 +21,24 @@ public sealed class FileEntryKeys
     }
 
     internal const string UnverifiedDestination = "The destination is not a verified local path. Use Run to check it.";
-    private const string NetworkCopyDestination = "Copy does not support network destinations. Choose a local folder.";
-    private const string LocalCopyDestination = "Copy requires a verified local destination. Choose a local folder.";
 
     internal sealed record FolderProbe(Func<string, string?> DriveMapping, Func<string, FileAttributes?> Attributes,
         Func<string, string?> LinkTarget);
     private static readonly FolderProbe RealFolderProbe = new(ReadDriveMapping, FileSafety.ReadAttributes,
         folder => new DirectoryInfo(folder).LinkTarget);
 
-    internal static (string Destination, string FolderKey) GetCopyFolder(string folder, string pathBase, bool preview, FolderProbe? probe = null)
+    internal static (string Destination, string FolderKey) GetCopyFolder(string folder, string pathBase, bool preview, FolderProbe? probe = null) =>
+        GetLocalDestination(folder, pathBase, preview, "Copy", probe);
+
+    internal static (string Destination, string FolderKey) GetLocalDestination(string folder, string pathBase, bool preview,
+        string operation, FolderProbe? probe = null)
     {
         probe ??= RealFolderProbe;
         try
         {
-            var destination = NormalizeCopyFolder(folder, pathBase, probe);
+            var destination = NormalizeDestination(folder, pathBase, probe, operation);
             var ordinary = NormalDriveSpelling(destination);
-            var key = ResolveLocalPath(ordinary, probe, forCopy: true) ?? throw new PreviewDeferredException(UnverifiedDestination);
+            var key = ResolveLocalPath(ordinary, probe, operation: operation) ?? throw new PreviewDeferredException(UnverifiedDestination);
             if (preview && destination != ordinary)
                 throw new PreviewDeferredException(UnverifiedDestination);
             // Preserve the extended spelling for Run and for reporting its outputs.
@@ -44,15 +46,17 @@ public sealed class FileEntryKeys
         }
         catch (PreviewDeferredException) when (!preview)
         {
-            throw new IOException(LocalCopyDestination);
+            throw new IOException(LocalDestination(operation));
         }
     }
 
-    private static string NormalizeCopyFolder(string folder, string pathBase, FolderProbe probe)
+    private static string LocalDestination(string operation) => $"{operation} requires a verified local destination. Choose a local folder.";
+
+    private static string NormalizeDestination(string folder, string pathBase, FolderProbe probe, string operation)
     {
         var usesBase = !Path.IsPathFullyQualified(folder);
         if (OperatingSystem.IsWindows() && (IsUnc(folder) || (usesBase && IsUnc(pathBase))))
-            throw new IOException(NetworkCopyDestination);
+            throw new IOException($"{operation} does not support network destinations. Choose a local folder.");
         var ordinary = NormalDriveSpelling(folder);
         var ordinaryBase = usesBase ? NormalDriveSpelling(pathBase) : pathBase;
         if (OperatingSystem.IsWindows() && (ordinary.Contains('~') || (usesBase && ordinaryBase.Contains('~'))))
@@ -61,7 +65,7 @@ public sealed class FileEntryKeys
             var root = Path.GetPathRoot(ordinary);
             root = root is { Length: >= 2 } && root[1] == ':' ? root[..2] : Path.GetPathRoot(ordinaryBase);
             if (root is { Length: >= 2 } && root[1] == ':')
-                _ = IsVerifiedLocalRoot(root[..2] + "\\", probe, forCopy: true);
+                _ = IsVerifiedLocalRoot(root[..2] + "\\", probe, operation: operation);
         }
         var normalized = NormalizePreviewFolder(ordinary, ordinaryBase);
         return ordinary == folder && ordinaryBase == pathBase ? normalized
@@ -125,7 +129,7 @@ public sealed class FileEntryKeys
         static bool IsSeparator(char c) => c is '\\' or '/';
     }
 
-    private static string? ResolveLocalPath(string path, FolderProbe probe, int links = 0, bool forCopy = false)
+    private static string? ResolveLocalPath(string path, FolderProbe probe, int links = 0, string? operation = null)
     {
         if (links >= 40)
             return null;
@@ -135,12 +139,18 @@ public sealed class FileEntryKeys
             names.Push(Path.GetFileName(path));
             path = parent;
         }
-        if (!IsVerifiedLocalRoot(path, probe, forCopy))
-            return forCopy ? throw new IOException(LocalCopyDestination) : null;
+        if (!IsVerifiedLocalRoot(path, probe, operation))
+            return operation is not null ? throw new IOException(LocalDestination(operation)) : null;
         foreach (var name in names)
         {
+            if (operation == "Create Folder" && OperatingSystem.IsWindows() && name.Length > 255)
+                throw new IOException("A folder name cannot exceed 255 characters.");
             if (!FileSafety.IsValidFilename(name))
+            {
+                if (operation == "Create Folder")
+                    throw new IOException($"Invalid folder name: {name}");
                 return null;
+            }
             var folder = Path.Combine(path, name);
             // Check just this entry, never a descendant of an unresolved reparse point.
             if (probe.Attributes(folder) is { } attributes && attributes.HasFlag(FileAttributes.ReparsePoint))
@@ -148,8 +158,8 @@ public sealed class FileEntryKeys
                 // Use the raw target: constructing a DirectoryInfo for it can normalize an unsafe path.
                 if (!attributes.HasFlag(FileAttributes.Directory) || probe.LinkTarget(folder) is not { } target)
                     return null;
-                var targetPath = forCopy ? NormalDriveSpelling(NormalizeCopyFolder(target, path, probe)) : NormalizePreviewFolder(target, path);
-                var resolved = ResolveLocalPath(targetPath, probe, links + 1, forCopy);
+                var targetPath = operation is not null ? NormalDriveSpelling(NormalizeDestination(target, path, probe, operation)) : NormalizePreviewFolder(target, path);
+                var resolved = ResolveLocalPath(targetPath, probe, links + 1, operation);
                 if (resolved is null || probe.Attributes(resolved) is not { } targetAttributes || !targetAttributes.HasFlag(FileAttributes.Directory))
                     return null;
                 folder = resolved;
@@ -159,7 +169,7 @@ public sealed class FileEntryKeys
         return path;
     }
 
-    private static bool IsVerifiedLocalRoot(string path, FolderProbe probe, bool forCopy)
+    private static bool IsVerifiedLocalRoot(string path, FolderProbe probe, string? operation)
     {
         if (!OperatingSystem.IsWindows())
             return true;
@@ -168,11 +178,11 @@ public sealed class FileEntryKeys
         const string volumePrefix = @"\Device\HarddiskVolume";
         if (probe.DriveMapping(path[..2]) is not { } target)
             return false;
-        if (forCopy && (target.StartsWith(@"\Device\Mup", StringComparison.OrdinalIgnoreCase) ||
+        if (operation is not null && (target.StartsWith(@"\Device\Mup", StringComparison.OrdinalIgnoreCase) ||
             target.StartsWith(@"\Device\LanmanRedirector", StringComparison.OrdinalIgnoreCase) ||
             target.StartsWith(@"\Device\WebDavRedirector", StringComparison.OrdinalIgnoreCase) ||
             target.StartsWith(@"\??\UNC\", StringComparison.OrdinalIgnoreCase)))
-            throw new IOException(NetworkCopyDestination);
+            throw new IOException($"{operation} does not support network destinations. Choose a local folder.");
         return target.StartsWith(volumePrefix, StringComparison.OrdinalIgnoreCase) &&
             target.Length > volumePrefix.Length && target[volumePrefix.Length..].All(char.IsAsciiDigit);
     }
