@@ -46,6 +46,7 @@ internal static class SetAttributeNode
         var attributes = FileAttributeValues.Copy(input);
         attributes.Remove(name); // Preserve the most recently assigned spelling of the attribute name.
         attributes.Add(name, values);
-        return context.Selection(files, files) with { Attributes = attributes };
+        var result = context.Selection(files, files);
+        return result with { Attributes = attributes, RowAttributes = result.RowAttributes?.Without(name) };
     }
 }

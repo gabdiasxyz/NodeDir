@@ -12,6 +12,7 @@ public static class FileRename
     public sealed record Batch(IReadOnlyList<string> Files, IReadOnlySet<string> ChangedPaths, IReadOnlyList<Notice> Notices,
         IReadOnlyList<string> MovedSources)
     {
+        internal List<int> SourceRows { get; init; } = [];
         internal List<KeyValuePair<string, string>> OutputsBySource { get; init; } = [];
     }
 
@@ -46,6 +47,7 @@ public static class FileRename
         var output = new List<string>();
         var changed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var moved = new List<string>();
+        var sourceRows = new List<int>();
         var outputsBySource = new List<KeyValuePair<string, string>>();
         var notices = new List<Notice>();
         var entryKeys = new FileEntryKeys();
@@ -71,6 +73,7 @@ public static class FileRename
                 if (filename == Path.GetFileName(source))
                 {
                     output.Add(source);
+                    sourceRows.Add(i);
                     outputsBySource.Add(new(source, source));
                     continue;
                 }
@@ -89,6 +92,7 @@ public static class FileRename
                     continue;
                 }
                 output.Add(destination);
+                sourceRows.Add(i);
                 outputsBySource.Add(new(source, destination));
                 changed.Add(destination);
                 moved.Add(source);
@@ -100,7 +104,7 @@ public static class FileRename
                 notices.Add(new(source, error.Message, Skipped: false));
             }
         }
-        return new(output, changed, notices, moved) { OutputsBySource = outputsBySource };
+        return new(output, changed, notices, moved) { OutputsBySource = outputsBySource, SourceRows = sourceRows };
     }
 
     private static string ExpandReplacement(Match match, string[] parts, int number)
@@ -148,6 +152,7 @@ internal static class RenameNode
                 Effect = new("Rename", "renamed", batch.ChangedPaths.Count, batch.Notices.Select(n => new NodeDiagnostic(n.Path, n.Reason, n.Skipped)).ToArray()),
                 PlannedFiles = planned is { Count: > 0 } ? planned : null,
                 Attributes = FileAttributesMap.Remap(input, batch.OutputsBySource),
+                RowAttributes = input.RowAttributes?.Select(batch.SourceRows),
                 InvalidatedPaths = batch.MovedSources.Concat(batch.ChangedPaths).ToArray()
             };
         }

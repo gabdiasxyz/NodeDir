@@ -13,6 +13,7 @@ internal static class RemoveAttributeNode
         var files = context.ReadFiles();
         var attributes = FileAttributeValues.Copy(input);
         attributes.Remove(name);
-        return context.Selection(files, files) with { Attributes = attributes };
+        var result = context.Selection(files, files);
+        return result with { Attributes = attributes, RowAttributes = result.RowAttributes?.Without(name) };
     }
 }

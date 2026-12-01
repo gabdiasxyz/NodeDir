@@ -162,7 +162,8 @@
                                                         Visibility="{Binding Definition.IsFolder, Converter={StaticResource ShowWhenTrue}}" ToolTip="Choose a folder." />
                                             </StackPanel>
                                             <ComboBox x:Name="ChoiceParameter" Visibility="Collapsed" ItemsSource="{Binding Definition.Choices}"
-                                                      SelectedItem="{Binding Value, Mode=TwoWay, NotifyOnSourceUpdated=True}"
+                                                      SelectedIndex="{Binding SelectedChoiceIndex, Mode=TwoWay, NotifyOnSourceUpdated=True}"
+                                                      IsEnabled="{Binding Port.IsEditable}"
                                                       AutomationProperties.Name="{Binding DisplayLabel}" />
                                         </StackPanel>
                                         <DataTemplate.Triggers>

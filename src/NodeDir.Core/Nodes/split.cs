@@ -21,8 +21,7 @@ internal static class SplitNode
         if (value.Length >= 2 && value[0] == '"' && value[^1] == '"')
             value = value[1..^1];
 
-        var values = context.Input.Attributes?.GetValueOrDefault(property);
-        if (values is null)
+        if (!context.Input.HasAttribute(property))
             return new([], $"Unknown file attribute: {property}. Define it upstream with Read Property or Set Attribute.");
 
         Regex? regex = null;
@@ -32,32 +31,32 @@ internal static class SplitNode
             catch (ArgumentException) { return new([], "Invalid regular expression in Split condition."); }
         }
 
-        var files = context.ReadFiles();
-        var matched = new List<string>();
-        var unmatched = new List<string>();
+        var rows = context.ReadFileRows();
+        var matched = new List<int>();
+        var unmatched = new List<int>();
         var missing = false;
         try
         {
-            foreach (var file in files)
+            foreach (var row in rows)
             {
                 context.CancellationToken.ThrowIfCancellationRequested();
-                var actual = values.GetValueOrDefault(file);
+                var actual = context.Input.AttributeAt(property, row);
                 if (actual is null)
                 {
                     missing = true;
-                    unmatched.Add(file);
+                    unmatched.Add(row);
                 }
                 else
-                    (Matches(actual, op, value, regex) ? matched : unmatched).Add(file);
+                    (Matches(actual, op, value, regex) ? matched : unmatched).Add(row);
             }
         }
         catch (FormatException error) { return new([], error.Message); }
         catch (RegexMatchTimeoutException) { return new([], "The Split regular expression took too long to match."); }
 
         var warning = missing ? $"Files missing '{property}' were sent to Unmatched." : null;
-        return context.Selection(files, matched, warning) with
+        return context.SelectionRows(rows, matched, warning) with
         {
-            Ports = new Dictionary<string, NodeResult> { [Unmatched] = context.Selection(files, unmatched, warning) }
+            Ports = new Dictionary<string, NodeResult> { [Unmatched] = context.SelectionRows(rows, unmatched, warning) }
         };
     }
 

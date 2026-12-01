@@ -48,7 +48,7 @@ class ProjectRunTests(unittest.TestCase):
                  node('set-attribute', 'approved', attribute='Status', type='String'),
                  {'kind': 'group-by-attribute', 'parameters': {'attribute': 'Status'}},
                  node('rename-group', 'Status_0', **{'new-name': 'Ready'}),
-                 node('scan', '.csv'), node('group', 'Other'), {'kind': 'merge-groups', 'parameters': {}},
+                 node('scan', '.csv'), node('group', 'Other'), {'kind': 'group-set-operations', 'parameters': {}},
                  node('select-group', 'ready'), node('copy', './output')]
         before = self.save(nodes, [link(0, 1), link(1, 2), link(2, 3), link(3, 4, 'groups', 'groups'),
                                    link(0, 5), link(5, 6), link(4, 7, 'groups', 'groups'),
@@ -60,6 +60,32 @@ class ProjectRunTests(unittest.TestCase):
         self.assertEqual(self.original.read_bytes(), b'original contents')
         self.assertEqual((self.source / 'other.csv').read_bytes(), b'other')
         self.assertEqual(self.project.read_bytes(), before)
+
+    def test_append_duplicate_marker_can_drive_split_and_copy(self):
+        (self.source / 'unique.csv').write_bytes(b'unique')
+        nodes = [node('goto', './input'), node('scan', '.txt'),
+                 {'kind': 'file-set-operations', 'parameters': {}},
+                 node('split', 'Duplicate == true'), node('copy', './output')]
+        self.save(nodes, [link(0, 1), link(0, 2), link(1, 2, 'files', 'files-b'),
+                          link(2, 3), link(3, 4, 'matched')])
+        result = self.run_cli('run', self.project)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual({file.name: file.read_bytes() for file in self.output.iterdir()},
+                         {'original.txt': b'original contents'})
+
+    def test_connected_number_drives_group_set_difference(self):
+        (self.source / 'other.csv').write_bytes(b'other')
+        nodes = [node('goto', './input'), node('scan', '.txt'), node('group', 'Left'),
+                 node('scan', '.csv'), node('group', 'Right'),
+                 {'kind': 'group-set-operations', 'parameters': {'operation': '0'}},
+                 {**node('variable', '4'), 'variableType': 'Number'},
+                 node('select-group', 'Right'), node('copy', './output')]
+        self.save(nodes, [link(0, 1), link(1, 2), link(0, 3), link(3, 4),
+                          link(2, 5, 'groups', 'groups'), link(4, 5, 'groups', 'groups-b'),
+                          link(6, 5, 'value', 'operation'), link(5, 7, 'groups', 'groups'), link(7, 8)])
+        result = self.run_cli('run', self.project)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual({file.name: file.read_bytes() for file in self.output.iterdir()}, {'other.csv': b'other'})
 
     @unittest.skipUnless(os.name == 'nt', 'Windows properties require Windows.')
     def test_number_and_regex_series_drive_a_file_workflow(self):
@@ -90,12 +116,12 @@ class ProjectRunTests(unittest.TestCase):
         self.assert_no_effects(before)
 
     @unittest.skipUnless(os.name == 'nt', 'Windows properties require Windows.')
-    def test_split_routes_both_lists_and_merge_files_uses_port_order(self):
+    def test_append_after_split_uses_port_order(self):
         (self.source / 'b.PNG').write_bytes(b'png b')
         (self.source / 'a.png').write_bytes(b'png a')
         (self.source / 'c.pdf').write_bytes(b'pdf c')
         self.save([node('goto', './input'), node('sort', 'System.FileName', descending='false'),
-                   node('split', 'Name matches "^a[.]png$"'), {'kind': 'merge-files', 'parameters': {}},
+                   node('split', 'Name matches "^a[.]png$"'), {'kind': 'file-set-operations', 'parameters': {}},
                    node('copy', './output'), node('rename', '^.+$', replacement='item_{#}'),
                    node('read-property', 'System.FileName', attribute='Name')],
                   [link(0, 1), link(1, 6), link(6, 2), link(2, 3, 'matched', 'files-b'),
@@ -130,11 +156,11 @@ class ProjectRunTests(unittest.TestCase):
         self.assertEqual([file.name for file in (self.folder / 'small').iterdir()], ['small.txt'])
 
     @unittest.skipUnless(os.name == 'nt', 'Windows properties require Windows.')
-    def test_named_attributes_follow_copies_and_renames_through_merge_files(self):
+    def test_named_attributes_follow_copies_and_renames_through_file_set_operations(self):
         (self.source / 'small.txt').write_bytes(b'hi')
         self.save([node('goto', './input'), node('read-property', 'System.Size', attribute='Bytes'),
                    node('split', 'Bytes >= 10'), node('copy', './staging'),
-                   node('rename', '^.+$', replacement='renamed'), {'kind': 'merge-files', 'parameters': {}},
+                   node('rename', '^.+$', replacement='renamed'), {'kind': 'file-set-operations', 'parameters': {}},
                    node('split', 'Bytes >= 10'), node('copy', './output')],
                   [link(0, 1), link(1, 2), link(2, 3, 'matched'), link(3, 4),
                    link(2, 5, 'unmatched', 'files-b'), link(4, 5), link(5, 6), link(6, 7, 'matched')])

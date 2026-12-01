@@ -13,11 +13,15 @@ internal static class RemoveNode
             return new([], "Connect a file selection to Remove.");
         var removed = new List<string>();
         var related = new List<string>();
+        var plannedRelated = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var removedRows = new List<int>();
+        var relatedRows = new List<int>();
         var notices = new List<NodeDiagnostic>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var file in input.Files)
+        for (var row = 0; row < input.Files.Count; row++)
         {
             context.CancellationToken.ThrowIfCancellationRequested();
+            var file = input.Files[row];
             try
             {
                 var parent = Path.GetDirectoryName(file) ?? throw new IOException("Expected a file path.");
@@ -31,8 +35,9 @@ internal static class RemoveNode
                     throw new IOException("The selected file was already changed by an earlier node.");
                 var copy = input.RelatedFiles?.GetValueOrDefault(file);
                 var copyKey = copy is null ? null : Path.Combine(FileEntryKeys.GetPreviewFolderKey(Path.GetDirectoryName(copy)!), Path.GetFileName(copy));
-                if (copy is not null && (context.IsRelatedCurrent?.Invoke(copy) == false || context.Preview?.IsVacated(copy) == true ||
-                    (input.PlannedRelatedFiles?.Contains(copy) != true && FileSafety.ReadAttributes(copyKey!) is null)))
+                var plannedCopy = input.PlannedRelatedSources?.Contains(file) == true;
+                if (copy is not null && (!context.IsRelatedCurrent(file, copy) || context.Preview?.IsVacated(copy) == true ||
+                    (!plannedCopy && FileSafety.ReadAttributes(copyKey!) is null)))
                     throw new IOException("The related copy is no longer available. The source was not removed.");
                 var attributes = context.Preview is { } planning && input.PlannedFiles?.Contains(file) == true
                     ? planning.GetPlannedAttributes(key) ?? throw new PreviewDeferredException("The planned file's attributes are unknown. Use Run to see whether it can be removed.")
@@ -46,8 +51,14 @@ internal static class RemoveNode
                 else
                     File.Delete(key);
                 removed.Add(file);
+                removedRows.Add(row);
                 if (copy is not null)
+                {
                     related.Add(copy);
+                    if (plannedCopy)
+                        plannedRelated.Add(copy);
+                    relatedRows.Add(row);
+                }
             }
             catch (Exception error) when (error is not PreviewDeferredException && FileSafety.IsFileError(error))
             {
@@ -58,9 +69,10 @@ internal static class RemoveNode
         {
             InvalidatedPaths = removed, Effect = new("Remove", "removed", removed.Count, notices),
             PlannedRemovals = context.Preview is not null ? removed : [],
-            PlannedRemovalAttributes = context.Preview is null ? [] : removed
-                .Select(file => (IReadOnlyList<KeyValuePair<string, string>>)input.AttributesFor(file).ToArray()).ToArray(),
-            PlannedFiles = input.PlannedRelatedFiles,
+            PlannedRemovalAttributes = context.Preview is null ? [] : removedRows
+                .Select(row => (IReadOnlyList<KeyValuePair<string, string>>)input.AttributesAt(row).ToArray()).ToArray(),
+            RowAttributes = input.RowAttributes?.Select(relatedRows),
+            PlannedFiles = input.PlannedRelatedSources is null ? null : plannedRelated,
             Attributes = FileAttributesMap.Remap(input, removed.Where(file => input.RelatedFiles?.ContainsKey(file) == true)
                 .Select(file => KeyValuePair.Create(file, input.RelatedFiles![file])))
         };

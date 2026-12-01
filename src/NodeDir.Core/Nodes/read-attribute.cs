@@ -11,10 +11,10 @@ internal static class ReadAttributeNode
         if (context.Input is null)
             return new([], "Connect a file list to Read Attribute.");
         var name = FileAttributeValues.ReadName(context);
-        var values = context.Input.Attributes?.GetValueOrDefault(name);
         var type = context.SelectedType(FileAttributeValues.TypeId);
-        var files = context.ReadFiles();
-        return FileAttributeValues.WithSeries(context.Selection(files, files), context, name, (_, file) =>
-            FileAttributeValues.ReadTyped(values?.GetValueOrDefault(file), type, name, file));
+        var rows = context.ReadFileRows();
+        var result = context.SelectionRows(rows, rows);
+        return FileAttributeValues.WithSeries(result, context, name, (row, file) =>
+            FileAttributeValues.ReadTyped(result.AttributeAt(name, row), type, name, file));
     }
 }

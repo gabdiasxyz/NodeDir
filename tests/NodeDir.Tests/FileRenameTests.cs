@@ -46,7 +46,7 @@ public sealed class FileRenameTests : IDisposable
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void ReusedRenameSourceCannotFeedRemoveAfterMergeFiles(bool preview)
+    public void ReusedRenameSourceCannotFeedRemoveAfterFileSetOperations(bool preview)
     {
         var reused = Add("2.txt");
         var second = Add("x.txt");
@@ -54,7 +54,7 @@ public sealed class FileRenameTests : IDisposable
         var graph = new GraphData([
             new("goto", 0, 0, new() { ["value"] = "." }),
             new("select-range", 0, 0, new() { ["value"] = "0", ["end"] = "0" }),
-            new("merge-files", 0, 0, new()),
+            new("file-set-operations", 0, 0, new()),
             new("rename", 0, 0, new() { ["value"] = "^.+$", ["replacement"] = "{#}" }),
             new("select-range", 0, 0, new() { ["value"] = "2", ["end"] = "2" }),
             new("remove", 0, 0, new()),

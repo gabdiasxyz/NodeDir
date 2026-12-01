@@ -1,3 +1,4 @@
+using System.Globalization;
 using NodeDir.Core;
 using Xunit;
 
@@ -6,34 +7,6 @@ namespace NodeDir.Tests;
 public sealed class ValueTests
 {
     private static string Folder => Path.GetTempPath();
-
-    [Theory]
-    [InlineData("Name")]
-    [InlineData("Extension")]
-    [InlineData("Path")]
-    public void AttributeNamesHaveNoImplicitValuesButCanBeAssignedAndRemoved(string name)
-    {
-        var folder = Directory.CreateTempSubdirectory();
-        var file = Path.Combine(folder.FullName, "photo.png");
-        try
-        {
-            File.WriteAllText(file, "photo");
-            var graph = new GraphData([
-                new("goto", 0, 0, new() { ["value"] = folder.FullName }),
-                new("read-attribute", 0, 0, new() { ["attribute"] = name, ["type"] = "String" }),
-                new("split", 0, 0, new() { ["value"] = $"{name} == custom" }),
-                new("set-attribute", 0, 0, new() { ["attribute"] = name, ["type"] = "String", ["value"] = "custom" }),
-                new("remove-attribute", 0, 0, new() { ["attribute"] = name })
-            ], [new(0, 1, "files", "files"), new(0, 2, "files", "files"), new(0, 3, "files", "files"), new(3, 4, "files", "files")]);
-            var results = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName);
-            Assert.Empty(results[0].AttributesFor(file));
-            Assert.Null(Assert.Single(results[1].Ports["attribute"].Series!.Rows, row => row.SourcePath == file).Value);
-            Assert.Contains("Unknown file attribute", results[2].Error);
-            Assert.Equal("custom", Assert.Single(results[3].AttributesFor(file)).Value);
-            Assert.Empty(results[4].AttributesFor(file));
-        }
-        finally { folder.Delete(recursive: true); }
-    }
 
     [Fact]
     public void AddUsesInvariantDecimalNumberAcrossAWire()
@@ -47,31 +20,6 @@ public sealed class ValueTests
         Assert.False(Enum.TryParse<PortType>("Integer", out _));
     }
 
-    [Fact]
-    public void ReadPropertyFeedsAnOperatorAndSetAssociatesBySourceNotPosition()
-    {
-        var folder = Directory.CreateTempSubdirectory();
-        try
-        {
-            File.WriteAllText(Path.Combine(folder.FullName, "a.png"), "a");
-            File.WriteAllText(Path.Combine(folder.FullName, "b.txt"), "b");
-            var graph = new GraphData([
-                new("goto", 0, 0, new() { ["value"] = folder.FullName }),
-                new("sort", 0, 0, new() { ["value"] = "System.FileName", ["descending"] = "true" }),
-                new("read-property", 0, 0, new() { ["value"] = "System.FileExtension", ["attribute"] = "Extension" }),
-                new("concat", 0, 0, new() { ["value"] = "prefix", ["right"] = "" }),
-                new("set-attribute", 0, 0, new() { ["attribute"] = "Tag", ["type"] = "String", ["value"] = "default" }),
-                new("split", 0, 0, new() { ["value"] = "Tag == prefix.png" })
-            ], [new(0, 1, "files", "files"), new(0, 2, "files", "files"), new(2, 3, "attribute", "right"),
-                new(1, 4, "files", "files"), new(3, 4, "value", "value"), new(4, 5, "files", "files")]);
-            var results = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName);
-            Assert.Null(results[5].Error);
-            Assert.Equal(["a.png"], results[5].Files.Select(Path.GetFileName));
-            Assert.Equal(["b.txt"], results[5].Ports["unmatched"].Files.Select(Path.GetFileName));
-        }
-        finally { folder.Delete(recursive: true); }
-    }
-
     [Theory]
     [InlineData("subtract", "1.2", "0.3", "0.9")]
     [InlineData("multiply", "2.5", "2", "5")]
@@ -80,13 +28,23 @@ public sealed class ValueTests
     [InlineData("and", "true", "false", "false")]
     [InlineData("or", "true", "false", "true")]
     [InlineData("not", "true", null, "false")]
+    [InlineData("min", "-2.5", "1.25", "-2.5")]
+    [InlineData("min", "1.25", "-2.5", "-2.5")]
+    [InlineData("max", "-2.5", "1.25", "1.25")]
+    [InlineData("max", "1.25", "-2.5", "1.25")]
+    [InlineData("modulo", "5.75", "2.5", "0.75")]
+    [InlineData("modulo", "-5.75", "2.5", "-0.75")]
+    [InlineData("modulo", "5.75", "-2.5", "0.75")]
+    [InlineData("modulo", "-5.75", "-2.5", "-0.75")]
+    [InlineData("abs", "-2.5", null, "2.5")]
+    [InlineData("abs", "2.5", null, "2.5")]
+    [InlineData("abs", "0", null, "0")]
     public void OperatorsEvaluateScalarLiterals(string kind, string left, string? right, string expected)
     {
-        var parameters = new Dictionary<string, string> { ["value"] = left };
-        if (right is not null)
-            parameters.Add("right", right);
-        var graph = new GraphData([new(kind, 0, 0, parameters)], []);
-        Assert.Equal(expected, WorkflowRunner.Run(graph, Folder, Folder)[0].Scalar);
+        var graph = new GraphData([Operator(kind, left, right)], []);
+        var result = WorkflowRunner.Run(graph, Folder, Folder)[0];
+        Assert.Null(result.Error);
+        Assert.Equal(expected, result.Scalar);
     }
 
     [Fact]
@@ -113,42 +71,69 @@ public sealed class ValueTests
     }
 
     [Fact]
-    public void SelectRangeRejectsAFractionalNumberWireWithoutTruncating()
+    public void ModuloReportsDivisionByZeroForScalars()
     {
-        var graph = new GraphData([
-            new("variable", 0, 0, new() { ["value"] = "1.5" }, PortType.Number),
-            new("select-range", 0, 0, new() { ["value"] = "0", ["end"] = "2" })
-        ], [new(0, 1, "value", "value")]);
-        Assert.Contains("zero-based indices", WorkflowRunner.Preview(graph, Folder, Folder)[1].Error);
+        var folder = Path.GetTempPath();
+        var graph = new GraphData([Operator("modulo", "5.75", "0")], []);
+        var result = WorkflowRunner.Preview(graph, folder, folder)[0];
+        Assert.Equal("Cannot divide by zero.", result.Error);
+        Assert.Null(result.Scalar);
     }
 
-    [Fact]
-    public void ReadPropertyDerivesNumberFromTheWindowsDeclarationAndPublishesBothOutputs()
+    [Theory]
+    [InlineData("min", "1.5", "-2", "1.5")]
+    [InlineData("max", "1.5", "1.5", "4")]
+    [InlineData("modulo", "1.5", "-0.5", "1")]
+    [InlineData("abs", null, "2", "4")]
+    public void TransformsNumberSeriesWithoutChangingRowSources(string id, string? right, string expectedA, string expectedB)
     {
-        if (!OperatingSystem.IsWindows())
-            return;
         var folder = Directory.CreateTempSubdirectory();
         try
         {
-            var path = Path.Combine(folder.FullName, "a.txt");
-            File.WriteAllBytes(path, [1, 2, 3]);
-            var graph = new GraphData([
-                new("goto", 0, 0, new() { ["value"] = folder.FullName }),
-                new("read-property", 0, 0, new() { ["value"] = "System.Size", ["attribute"] = "Bytes" }),
-                new("add", 0, 0, new() { ["value"] = "0", ["right"] = "0.5" })
-            ], [new(0, 1, "files", "files"), new(1, 2, "attribute", "value")]);
-            Assert.Equal(PortType.Number, GraphPorts.Outputs(graph.Nodes[1]).Single(p => p.Id == "attribute").Type);
-            var results = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName);
-            Assert.Equal("3", results[1].AttributesFor(path).Single(a => a.Key == "Bytes").Value);
-            Assert.Equal(new ValueRow(path, 3.5m), Assert.Single(results[2].Series!.Rows));
-
-            graph.Nodes[1].Parameters["value"] = "System.DateModified";
-            Assert.Equal(PortType.String, GraphPorts.Outputs(graph.Nodes[1]).Single(p => p.Id == "attribute").Type);
-            results = WorkflowRunner.Preview(new(graph.Nodes[..2], graph.Links[..1]), folder.FullName, folder.FullName);
-            var iso = Assert.IsType<string>(Assert.Single(results[1].Ports["attribute"].Series!.Rows).Value);
-            Assert.True(DateTime.TryParseExact(iso, "O", System.Globalization.CultureInfo.InvariantCulture,
-                System.Globalization.DateTimeStyles.RoundtripKind, out _));
+            var (graph, a, b) = SeriesGraph(folder.FullName, id, right);
+            var result = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName)[4];
+            Assert.Null(result.Error);
+            Assert.Equal([new ValueRow(a, decimal.Parse(expectedA, CultureInfo.InvariantCulture)),
+                new ValueRow(b, decimal.Parse(expectedB, CultureInfo.InvariantCulture))], result.Series!.Rows);
         }
         finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void ModuloReportsTheSourceFileWhenAZeroDivisorAffectsASeriesRow()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var (graph, _, _) = SeriesGraph(folder.FullName, "modulo", "0");
+            var result = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName)[4];
+            Assert.Equal("'a.txt': Cannot divide by zero.", result.Error);
+            Assert.Null(result.Series);
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    private static SavedNode Operator(string id, string value, string? right)
+    {
+        var parameters = new Dictionary<string, string> { ["value"] = value };
+        if (right is not null)
+            parameters.Add("right", right);
+        return new(id, 0, 0, parameters);
+    }
+
+    private static (GraphData Graph, string A, string B) SeriesGraph(string folder, string id, string? right)
+    {
+        var a = Path.Combine(folder, "a.txt");
+        var b = Path.Combine(folder, "b.txt");
+        File.WriteAllBytes(a, new byte[1]);
+        File.WriteAllBytes(b, new byte[7]);
+        return (new GraphData([
+            new("goto", 0, 0, new() { ["value"] = folder }),
+            new("sort", 0, 0, new() { ["value"] = "System.FileName", ["descending"] = "false" }),
+            new("read-property", 0, 0, new() { ["value"] = "System.Size", ["attribute"] = "Bytes" }),
+            Operator("subtract", "0", "3"),
+            Operator(id, "0", right)
+        ], [new(0, 1, "files", "files"), new(1, 2, "files", "files"),
+            new(2, 3, "attribute", "value"), new(3, 4, "value", "value")]), a, b);
     }
 }

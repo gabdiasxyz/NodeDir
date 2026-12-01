@@ -73,7 +73,7 @@ public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
                         string.IsNullOrWhiteSpace(port.Id) || string.IsNullOrWhiteSpace(port.Label) || !Enum.IsDefined(port.Type) ||
                         !boundaries.Add((node.Kind, port.Id)) || (port.Parameter is { } p &&
                         (node.Kind != GraphPorts.Input || port.Type.IsFileFlow() || p.Id != port.Id || p.Type != port.Type ||
-                         string.IsNullOrWhiteSpace(p.Label) || p.DefaultValue is null || !p.Connectable ||
+                         string.IsNullOrWhiteSpace(p.Label) || p.DefaultValue is null || !p.AcceptsChoiceValue(p.DefaultValue) || !p.Connectable ||
                          (p.IsFolder && p.Type != PortType.String) || (p.Type == PortType.Boolean && p.DefaultValue is not ("true" or "false")))))
                         throw InvalidNode();
                     break;
@@ -87,7 +87,7 @@ public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
             if ((node.EncodedFolderPath && !definition.HasVariableOutput) ||
                 node.Parameters.Keys.Any(id => !definition.Parameters.Any(p => p.Id == id)) ||
                 definition.Parameters.Any(p => node.Parameters.TryGetValue(p.Id, out var value)
-                    ? value is null || (p.Choices is { } choices && !choices.Contains(value)) ||
+                    ? value is null || !p.AcceptsChoiceValue(value) ||
                         (p.Type == PortType.Boolean && value is not ("true" or "false"))
                     : node.Kind == GraphPorts.Subnet || !p.Optional))
                 throw InvalidNode();

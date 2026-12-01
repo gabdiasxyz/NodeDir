@@ -10,9 +10,10 @@ internal sealed record PreviewRow(string Prefix, string Name, bool IsPlanned = f
 internal static class PreviewTree
 {
     public static IReadOnlyList<PreviewRow> Format(NodeResult result) => Format(result.Files, result.PlannedFiles,
-        result.PlannedRemovals, (path, removal) =>
-        {
-            var attributes = string.Join(" ; ", result.AttributesFor(path, removal).Select(a => $"{a.Key} = {Display(a.Value)}"));
+        result.PlannedRemovals, (path, index, removed) =>
+                {
+                    var values = removed ? result.AttributesFor(path, index) : result.AttributesAt(index);
+                    var attributes = string.Join(" ; ", values.Select(a => $"{a.Key} = {Display(a.Value)}"));
             return attributes.Length == 0 ? "" : $" ( {attributes} )";
         });
 
@@ -48,7 +49,7 @@ internal static class PreviewTree
 
     // Paths may include planned outputs that do not exist yet.
     public static IReadOnlyList<PreviewRow> Format(IReadOnlyList<string> paths, IReadOnlySet<string>? planned = null,
-        IReadOnlyList<string>? removals = null, Func<string, int?, string>? suffix = null)
+        IReadOnlyList<string>? removals = null, Func<string, int, bool, string>? suffix = null)
     {
         var outputCount = paths.Count;
         if (removals is { Count: > 0 })
@@ -87,7 +88,7 @@ internal static class PreviewTree
             var isRemoval = row.Position > outputCount;
             lines.Add(new(reordered && isOutput ? $"{row.Prefix}[{row.Position}] " : row.Prefix, row.Name,
                 isOutput && planned?.Contains(paths[row.Position - 1]) == true, IsRemoved: isRemoval,
-                Suffix: row.Position == 0 ? "" : suffix?.Invoke(paths[row.Position - 1], isRemoval ? row.Position - outputCount - 1 : null) ?? ""));
+                Suffix: row.Position == 0 ? "" : suffix?.Invoke(paths[row.Position - 1], isRemoval ? row.Position - outputCount - 1 : row.Position - 1, isRemoval) ?? ""));
         }
         return lines;
     }

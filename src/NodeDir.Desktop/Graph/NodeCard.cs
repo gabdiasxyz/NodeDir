@@ -149,7 +149,7 @@ public sealed class NodeField(NodeCard node, NodeParameter definition) : INotify
         get => _value;
         set
         {
-            if (_value == value || (Definition.Choices is { } choices && !choices.Contains(value)))
+            if (_value == value || !Definition.AcceptsChoiceValue(value))
                 return;
             _value = value;
             if (node.IsVariable)
@@ -157,6 +157,16 @@ public sealed class NodeField(NodeCard node, NodeParameter definition) : INotify
             node.FieldEdited(this);
             PropertyChanged?.Invoke(this, new(nameof(Value)));
             PropertyChanged?.Invoke(this, new(nameof(Checked)));
+            PropertyChanged?.Invoke(this, new(nameof(SelectedChoiceIndex)));
+        }
+    }
+    public int SelectedChoiceIndex
+    {
+        get => Definition.ChoiceIndex(Value);
+        set
+        {
+            if (Definition.Choices is { } choices && value >= 0 && value < choices.Count)
+                Value = Definition.ChoiceValue(value);
         }
     }
     public bool Checked { get => Value == "true"; set => Value = value ? "true" : "false"; }

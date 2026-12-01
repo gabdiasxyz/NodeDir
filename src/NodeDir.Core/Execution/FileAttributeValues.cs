@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Text;
+
 namespace NodeDir.Core;
 
 internal static class FileAttributeValues
@@ -46,14 +49,36 @@ internal static class FileAttributeValues
         Ports = new Dictionary<string, NodeResult> { [OutputId] = attribute }
     };
 
-    // Windows shell properties can use binary floating point. Normalize before
-    // publishing either output; values outside the Number range are Missing.
+    // Normalize shell values before publishing either the file attribute or its typed output.
     public static IComparable? NormalizeProperty(IComparable? value)
     {
+        if (value is string text)
+            return NormalizePropertyText(text);
         if (value is not double number)
             return value;
         try { return (decimal)number; }
         catch (OverflowException) { return null; }
+    }
+
+    private static string NormalizePropertyText(string text)
+    {
+        var result = new StringBuilder(text.Length);
+        foreach (var rune in text.EnumerateRunes())
+        {
+            if (Rune.IsWhiteSpace(rune))
+                result.Append(' ');
+            else if (Rune.GetUnicodeCategory(rune) is not (UnicodeCategory.Format or UnicodeCategory.Control))
+                result.Append(rune.Value switch
+                {
+                    '×' => "x",
+                    '‘' or '’' or '‚' or '‛' => "'",
+                    '“' or '”' or '„' or '‟' => "\"",
+                    '‐' or '‑' or '‒' or '–' or '—' or '―' or '−' => "-",
+                    '…' => "...",
+                    _ => rune.ToString()
+                });
+        }
+        return result.ToString().Trim();
     }
 
     public static IComparable? ReadTyped(IComparable? value, PortType type, string name, string file) => value switch

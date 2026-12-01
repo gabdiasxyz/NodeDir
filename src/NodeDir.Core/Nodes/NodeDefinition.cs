@@ -9,7 +9,25 @@ internal static class PortTypes
 
 public sealed record NodeParameter(string Id, string Label, PortType Type, string DefaultValue,
     bool IsFolder = false, bool Connectable = true, string? SuggestionSourceId = null,
-    bool AcceptsSeries = false, IReadOnlyList<string>? Choices = null, string? TypeSelector = null, bool Optional = false);
+    bool AcceptsSeries = false, IReadOnlyList<string>? Choices = null, string? TypeSelector = null, bool Optional = false)
+{
+    public bool AcceptsChoiceValue(string value) => Choices is null || ChoiceIndex(value) >= 0;
+
+    public int ChoiceIndex(string value)
+    {
+        if (Choices is not { } choices)
+            return -1;
+        if (Type == PortType.Number)
+            return TypedValue.TryIndex(value, out var index) && index < choices.Count ? index : -1;
+        for (var i = 0; i < choices.Count; i++)
+            if (choices[i] == value)
+                return i;
+        return -1;
+    }
+
+    public string ChoiceValue(int index) => Type == PortType.Number
+        ? index.ToString(System.Globalization.CultureInfo.InvariantCulture) : Choices![index];
+}
 
 public sealed record NodeDefinition(string Id, string Name, string Description,
     PortType? FileInputType, PortType? OutputType, IReadOnlyList<NodeParameter> Parameters,

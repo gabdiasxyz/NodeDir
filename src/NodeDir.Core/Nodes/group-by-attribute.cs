@@ -13,20 +13,21 @@ internal static class GroupByAttributeNode
         if (context.Input is not { } input)
             return new([], "Connect a file list to Group By Attribute.");
         var attribute = FileAttributeValues.ReadName(context);
-        if (input.Attributes?.GetValueOrDefault(attribute) is not { } values)
+        if (!input.HasAttribute(attribute))
             return new([], $"Unknown file attribute: {attribute}. Define it upstream with Read Property or Set Attribute.");
 
-        var byValue = new Dictionary<IComparable, List<string>>();
-        var ordered = new List<(string Name, List<string> Files)>();
-        List<string>? missing = null;
-        foreach (var file in input.Files)
+        var all = Enumerable.Range(0, input.Files.Count).ToArray();
+        var byValue = new Dictionary<IComparable, List<int>>();
+        var ordered = new List<(string Name, List<int> Rows)>();
+        List<int>? missing = null;
+        for (var row = 0; row < input.Files.Count; row++)
         {
             context.CancellationToken.ThrowIfCancellationRequested();
-            if (values.GetValueOrDefault(file) is not { } value)
+            if (input.AttributeAt(attribute, row) is not { } value)
             {
                 if (missing is null)
                     ordered.Add(("Missing", missing = []));
-                missing.Add(file);
+                missing.Add(row);
                 continue;
             }
             if (!byValue.TryGetValue(value, out var files))
@@ -34,8 +35,8 @@ internal static class GroupByAttributeNode
                 ordered.Add(($"{attribute}_{byValue.Count.ToString(CultureInfo.InvariantCulture)}", files = []));
                 byValue.Add(value, files);
             }
-            files.Add(file);
+            files.Add(row);
         }
-        return new([]) { Groups = ordered.Select(group => GroupNode.Snapshot(context, group.Name, group.Files)).ToArray() };
+        return new([]) { Groups = ordered.Select(group => new FileGroup(group.Name, context.SelectionRows(all, group.Rows)) { Epoch = context.FileSelectionEpoch }).ToArray() };
     }
 }

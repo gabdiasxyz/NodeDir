@@ -1,17 +1,25 @@
 namespace NodeDir.Core;
 
-internal static class MergeGroupsNode
+internal static class GroupSetOperationsNode
 {
     private const string SecondInput = "groups-b";
 
-    public static NodeDefinition Definition { get; } = new("merge-groups", "Merge Groups", "Append groups in input order, combining matching names",
-        PortType.FileGroups, PortType.FileGroups, [], Evaluate, FileInputLabel: "Groups A",
+    public static NodeDefinition Definition { get; } = new("group-set-operations", "Group Set Operations", "Combine or compare groups by name. Only Append merges members of matching groups.",
+        PortType.FileGroups, PortType.FileGroups, [OrderedSetOperation.Parameter], Evaluate, FileInputLabel: "Groups A",
         ExtraInputs: [new(SecondInput, "Groups B", PortType.FileGroups)]);
 
     private static NodeResult Evaluate(NodeContext context)
     {
         if (context.Input is not { } first || context.ExtraInputs?.GetValueOrDefault(SecondInput) is not { } second)
             return new([], "Connect File Groups to Groups A and Groups B.");
+
+        var operation = OrderedSetOperation.Read(context);
+        if (operation != SetOperation.Append)
+        {
+            var (a, b) = OrderedSetOperation.Select(operation, first.Groups, second.Groups, group => group.Name,
+                FileGroup.NameComparer, context.CancellationToken);
+            return new([]) { Groups = [.. a, .. b] };
+        }
 
         var byName = new Dictionary<string, List<FileGroup>>(FileGroup.NameComparer);
         var ordered = new List<List<FileGroup>>();
@@ -38,15 +46,15 @@ internal static class MergeGroupsNode
             // until its own paths have been checked, even if the same name now exists again.
             var selections = matches.Select(group =>
             {
-                var current = group.Selection.Files.Where(path =>
+                var rows = Enumerable.Range(0, group.Selection.Files.Count).Where(row =>
                 {
                     context.CancellationToken.ThrowIfCancellationRequested();
-                    return context.IsCurrentAtEpoch?.Invoke(path, group.Epoch) != false;
+                    return context.IsCurrentAtEpoch?.Invoke(group.Selection.Files[row], group.Epoch) != false;
                 }).ToArray();
-                stale |= current.Length != group.Selection.Files.Count;
-                return group.Selection with { Files = current };
+                stale |= rows.Length != group.Selection.Files.Count;
+                return group.Selection.SelectRows(rows);
             }).ToArray();
-            return new(matches[0].Name, FileSelectionUnion.Combine(selections, context.CancellationToken)) { Epoch = context.CurrentEpoch };
+            return new(matches[0].Name, FileSelectionCombiner.Combine(selections, context.CancellationToken)) { Epoch = context.CurrentEpoch };
         }
     }
 }

@@ -21,7 +21,7 @@ internal static class RenameGroupNode
         if (!input.Groups.Any(group => FileGroup.NameComparer.Equals(group.Name, name)))
             return new([], $"Unknown group: {name}.");
         if (!FileGroup.NameComparer.Equals(name, replacement) && input.Groups.Any(group => FileGroup.NameComparer.Equals(group.Name, replacement)))
-            return new([], $"Group '{replacement}' already exists. Use Merge Groups to combine groups.");
+            return new([], $"Group '{replacement}' already exists. Use Append in Group Set Operations to combine groups.");
 
         return new([]) { Groups = input.Groups.Select(group => FileGroup.NameComparer.Equals(group.Name, name)
             ? group with { Name = replacement } : group).ToArray() };

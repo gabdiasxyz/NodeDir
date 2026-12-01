@@ -47,8 +47,8 @@ internal static class ReadPropertyNode
         var attributes = FileAttributeValues.Copy(context.Input);
         attributes.Remove(name);
         attributes.Add(name, values);
-        var result = context.Selection(files, files, missing ? $"Some files do not provide the property for '{name}'." : null)
-            with { Attributes = attributes };
+        var result = context.Selection(files, files, missing ? $"Some files do not provide the property for '{name}'." : null);
+        result = result with { Attributes = attributes, RowAttributes = result.RowAttributes?.Without(name) };
         var auto = context.Value(FileAttributeValues.TypeId) == Auto;
         var type = context.OutputTypes[FileAttributeValues.OutputId];
         if (auto && type != WindowsPropertySort.GetValuePortType(property))

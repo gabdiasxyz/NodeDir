@@ -11,13 +11,16 @@ internal static class SortNode
         var files = context.ReadFiles();
         var property = context.Value("value").Trim();
         var descending = context.Value("descending") == "true";
-        if (OperatingSystem.IsWindows() && context.Input?.Attributes?.GetValueOrDefault(property) is { } values)
+        if (OperatingSystem.IsWindows() && context.Input is { } input && input.HasAttribute(property))
         {
-            var present = files.Where(values.ContainsKey);
+            var rows = context.ReadFileRows();
+            var keys = rows.Select(row => (Row: row, Key: input.AttributeAt(property, row))).ToArray();
+            var present = keys.Where(item => item.Key is not null);
             var comparer = Comparer<IComparable>.Create(WindowsPropertySort.CompareKeys);
-            var sorted = descending ? present.OrderByDescending(file => values[file], comparer) : present.OrderBy(file => values[file], comparer);
-            var absent = files.Where(file => !values.ContainsKey(file)).ToArray();
-            return context.Selection(files, sorted.Concat(absent).ToArray(), Warning(absent, "Some files do not have this attribute"));
+            var sorted = descending ? present.OrderByDescending(item => item.Key!, comparer) : present.OrderBy(item => item.Key!, comparer);
+            var absent = keys.Where(item => item.Key is null).Select(item => item.Row).ToArray();
+            return context.SelectionRows(rows, [.. sorted.Select(item => item.Row), .. absent],
+                Warning(absent.Select(row => input.Files[row]).ToArray(), "Some files do not have this attribute"));
         }
         if (context.Input?.PlannedFiles is { } planned && files.Any(planned.Contains))
             throw new PreviewDeferredException("Sort needs the planned files to exist. Use Run to see the sorted output.");

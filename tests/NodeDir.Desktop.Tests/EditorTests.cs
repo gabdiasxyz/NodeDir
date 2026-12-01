@@ -86,7 +86,7 @@ public sealed class EditorTests
             planned.Value = "Planned";
             var originals = graph.Add("group");
             originals.Value = "Originals";
-            var merge = graph.Add("merge-groups");
+            var merge = graph.Add("group-set-operations");
             Assert.True(graph.Connect(source.Output, reader.Input));
             Assert.True(graph.Connect(reader.Output, copy.Input));
             Assert.True(graph.Connect(copy.Output, planned.Input));
@@ -178,6 +178,38 @@ public sealed class EditorTests
             Assert.Empty(graph.Links);
             Assert.True(convert.ValuePort.IsEditable);
             Assert.Single(VisualDescendants(presenter).OfType<Connector>(), port => port.Visibility == Visibility.Visible && port.DataContext == convert.ValuePort);
+        }
+        finally { window.Close(); }
+    });
+
+    [Theory]
+    [InlineData("file-set-operations")]
+    [InlineData("group-set-operations")]
+    public Task SetOperationDropdownRetainsItsLocalChoiceWhileWired(string kind) => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var graph = new WorkflowGraph();
+            var node = graph.Add(kind);
+            var field = Assert.Single(node.Fields);
+            var presenter = new ContentPresenter { Content = node, ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
+            Arrange(presenter);
+            var combo = Assert.Single(VisualDescendants(presenter).OfType<ComboBox>(), box =>
+                System.Windows.Automation.AutomationProperties.GetName(box) == "OPERATION");
+            Assert.Equal(new[] { "Append", "Union", "Intersection", "A - B", "B - A" }, combo.Items.Cast<string>());
+            Assert.Equal("Append", combo.SelectedItem);
+            Assert.Equal(PortType.Number, field.Port.Type);
+
+            combo.SetCurrentValue(ComboBox.SelectedIndexProperty, 4);
+            Assert.Equal("4", node.CaptureNode().Parameters["operation"]);
+            var number = graph.Add("add");
+            Assert.True(graph.Connect(number.Output, field.Port));
+            Assert.False(combo.IsEnabled);
+            Assert.Equal("4", node.CaptureNode().Parameters["operation"]);
+            Assert.True(graph.Disconnect(field.Port));
+            Assert.True(combo.IsEnabled);
+            Assert.Equal("B - A", combo.SelectedItem);
         }
         finally { window.Close(); }
     });
@@ -293,7 +325,7 @@ public sealed class EditorTests
             goTo.Value = "input";
             var split = graph.Add("split");
             split.Value = "Extension == .png";
-            var merge = graph.Add("merge-files");
+            var merge = graph.Add("file-set-operations");
             var copy = graph.Add(NodeKind.Copy);
             copy.Value = "out";
             var read = graph.Add("read-property");

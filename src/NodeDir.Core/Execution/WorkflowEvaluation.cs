@@ -92,7 +92,7 @@ internal sealed class WorkflowEvaluation(string defaultFolder, string pathBase, 
         // Caching a read on the other side of an intervening write can change later effects.
         bool IsOrderSensitive(Settings data) => data.Child is { } child
             ? child.Nodes.Any(IsOrderSensitive)
-            : data.Definition.HasEffects || (hasWrites && data.Node.Kind is "goto" or "scan" or "sort" or "select-range" or "read-property" or "merge-groups" or "select-group");
+            : data.Definition.HasEffects || (hasWrites && data.Node.Kind is "goto" or "scan" or "sort" or "select-range" or "read-property" or "file-set-operations" or "group-set-operations" or "select-group");
     }
 
     // Follow the same roots and port-ordered DFS as Run, without evaluating any nodes.
@@ -239,20 +239,24 @@ internal sealed class WorkflowEvaluation(string defaultFolder, string pathBase, 
                         Complete(data, new([], $"No value for {parameter.Label}."), _epoch);
                         return;
                     }
+                    if (parameter.Type == PortType.Number && parameter.Choices is { } choices && !parameter.AcceptsChoiceValue(scalar))
+                    {
+                        Complete(data, new([], $"{parameter.Label} requires a whole-number index from 0 to {choices.Count - 1}."), _epoch);
+                        return;
+                    }
                     parameters[parameter.Id] = scalar;
                 }
             try
             {
                 var result = data.Definition.Evaluate(new(defaultFolder, pathBase, parameters, file?.Result, _preview, token,
-                    file is null ? null : path => IsCurrent(path, file.Epoch), node.VariableType, execute ? null : ReadPreviewFolder,
-                    file is null ? null : path => IsCurrent(path, file.Result.RelatedEpochs?.GetValueOrDefault(path)
-                        ?? file.Result.RelatedEpoch ?? file.Epoch))
+                    file is null ? null : path => IsCurrent(path, file.Epoch), node.VariableType, execute ? null : ReadPreviewFolder)
                 {
                     ValueTypes = data.Definition.Parameters.ToDictionary(p => p.Id, p => p.Type),
                     SeriesInputs = seriesInputs,
                     FileSelectionEpoch = file?.Epoch ?? _epoch,
                     CurrentEpoch = _epoch,
                     IsCurrentAtEpoch = IsCurrent,
+                    FileKey = _keys.GetKey,
                     OutputTypes = data.Outputs.ToDictionary(p => p.Id, p => p.Type),
                     ExtraInputs = data.Definition.ExtraInputs?.Where(port => frame.Inputs.ContainsKey(port.Id))
                         .ToDictionary(port => port.Id, port => port.Type == PortType.Files
@@ -269,7 +273,7 @@ internal sealed class WorkflowEvaluation(string defaultFolder, string pathBase, 
                         _changedFolders.Add(_keys.GetFolderKey(Path.GetDirectoryName(path)!));
                 if (result.Ports.Count > 0)
                     result = result with { Ports = result.Ports.ToDictionary(pair => pair.Key,
-                        pair => pair.Value is { RelatedFiles: not null, RelatedEpoch: null, RelatedEpochs: null }
+                        pair => pair.Value is { RelatedFiles: not null, RelatedEpoch: null, RelatedSourceEpochs: null }
                             ? pair.Value with { RelatedEpoch = _epoch } : pair.Value) };
                 Complete(data, result, result.SelectionEpoch ?? (isQueue ? file?.Epoch ?? _epoch : _epoch));
             }
@@ -291,8 +295,8 @@ internal sealed class WorkflowEvaluation(string defaultFolder, string pathBase, 
     private NodeResult CurrentSelection(Signal signal)
     {
         var result = signal.Result;
-        var files = result.Files.Where(path => IsCurrent(path, signal.Epoch)).ToArray();
-        return result with { Files = files, Warning = files.Length < result.Files.Count
+        var rows = Enumerable.Range(0, result.Files.Count).Where(row => IsCurrent(result.Files[row], signal.Epoch)).ToArray();
+        return result.SelectRows(rows) with { Warning = rows.Length < result.Files.Count
             ? "Some selected files were already renamed by an earlier node." : null };
     }
 

@@ -35,10 +35,27 @@ public sealed record NodeResult(IReadOnlyList<string> Files, string? Error = nul
     public IReadOnlyDictionary<int, NodeResult>? Children { get; init; }
     internal IReadOnlyDictionary<string, string>? RelatedFiles { get; init; }
     internal IReadOnlyDictionary<string, FileIdentity.CopyWitness>? CopyWitnesses { get; init; }
-    internal IReadOnlySet<string>? PlannedRelatedFiles { get; init; }
+    internal IReadOnlySet<string>? PlannedRelatedSources { get; init; }
     internal int? RelatedEpoch { get; init; }
-    internal IReadOnlyDictionary<string, int>? RelatedEpochs { get; init; }
+    // Different source files may have reused the same destination at different epochs.
+    internal IReadOnlyDictionary<string, int>? RelatedSourceEpochs { get; init; }
     internal IReadOnlyDictionary<string, IReadOnlyDictionary<string, IComparable>>? Attributes { get; init; }
+    internal FileRowAttributes? RowAttributes { get; init; }
+
+    internal int? RelatedEpochFor(string source) => RelatedSourceEpochs?.TryGetValue(source, out var epoch) == true
+        ? epoch : RelatedEpoch;
+
+    internal bool HasAttribute(string name) => RowAttributes?.ContainsKey(name) == true || Attributes?.ContainsKey(name) == true;
+
+    internal IComparable? AttributeAt(string name, int row) => RowAttributes?.Get(name, row)
+        ?? Attributes?.GetValueOrDefault(name)?.GetValueOrDefault(Files[row]);
+
+    public IEnumerable<KeyValuePair<string, string>> AttributesAt(int row) => FormatAttributes(Files[row], row);
+
+    internal NodeResult SelectRows(IReadOnlyList<int> rows) => this with
+    {
+        Files = rows.Select(row => Files[row]).ToArray(), RowAttributes = RowAttributes?.Select(rows)
+    };
 
     public IEnumerable<KeyValuePair<string, string>> AttributesFor(string path, int? plannedRemovalIndex = null)
     {
@@ -48,9 +65,19 @@ public sealed record NodeResult(IReadOnlyList<string> Files, string? Error = nul
                 yield return attribute;
             yield break;
         }
+        foreach (var attribute in FormatAttributes(path, null))
+            yield return attribute;
+    }
+
+    private IEnumerable<KeyValuePair<string, string>> FormatAttributes(string path, int? row)
+    {
         if (Attributes is not null)
             foreach (var (name, values) in Attributes)
                 if (values.TryGetValue(path, out var value))
+                    yield return new(name, TypedValue.Format(row is { } index ? RowAttributes?.Get(name, index) ?? value : value));
+        if (row is { } occurrence && RowAttributes is not null)
+            foreach (var (name, values) in RowAttributes)
+                if (Attributes?.GetValueOrDefault(name)?.ContainsKey(path) != true && values.TryGetValue(occurrence, out var value))
                     yield return new(name, TypedValue.Format(value));
     }
 

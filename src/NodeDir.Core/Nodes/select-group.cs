@@ -14,16 +14,15 @@ internal static class SelectGroupNode
         if (group is null)
             return new([], $"Unknown group: {name}.");
 
-        var current = group.Selection.Files.Where(path =>
+        var rows = Enumerable.Range(0, group.Selection.Files.Count).Where(row =>
         {
             context.CancellationToken.ThrowIfCancellationRequested();
-            return context.IsCurrentAtEpoch?.Invoke(path, group.Epoch) != false;
+            return context.IsCurrentAtEpoch?.Invoke(group.Selection.Files[row], group.Epoch) != false;
         }).ToArray();
-        return group.Selection with
+        return group.Selection.SelectRows(rows) with
         {
-            Files = current,
             SelectionEpoch = group.Epoch,
-            Warning = current.Length == group.Selection.Files.Count ? group.Selection.Warning
+            Warning = rows.Length == group.Selection.Files.Count ? group.Selection.Warning
                 : "Some selected files were already renamed by an earlier node."
         };
     }

@@ -68,7 +68,7 @@
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,8 H6 M6,8 L10,3 H15 M6,8 L10,13 H15 M12,1 L15,3 L12,5 M12,11 L15,13 L12,15" />
         </DrawingImage.Drawing>
     </DrawingImage>
-    <DrawingImage x:Key="NodeIcon.merge-files">
+    <DrawingImage x:Key="NodeIcon.file-set-operations">
         <DrawingImage.Drawing>
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,3 H5 L10,8 M1,13 H5 L10,8 H15 M12,5 L15,8 L12,11" />
         </DrawingImage.Drawing>
@@ -112,6 +112,26 @@
     <DrawingImage x:Key="NodeIcon.floor">
         <DrawingImage.Drawing>
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M3,2 V14 H13 M6,8 L10,12 L14,8 M10,3 V12" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.min">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,14 H14 M8,2 V11 M4,7 L8,11 L12,7" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.max">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,2 H14 M8,14 V5 M4,9 L8,5 L12,9" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.modulo">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M3,13 L13,3 M6,4 A2,2 0 1 1 2,4 A2,2 0 1 1 6,4 M14,12 A2,2 0 1 1 10,12 A2,2 0 1 1 14,12" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.abs">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,2 V14 M14,2 V14 M5.5,5.5 L10.5,10.5 M10.5,5.5 L5.5,10.5" />
         </DrawingImage.Drawing>
     </DrawingImage>
     <DrawingImage x:Key="NodeIcon.concat">
@@ -165,7 +185,7 @@
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,3 H14 V13 H2 Z M5,6 H11 M5,10 H11" />
         </DrawingImage.Drawing>
     </DrawingImage>
-    <DrawingImage x:Key="NodeIcon.merge-groups">
+    <DrawingImage x:Key="NodeIcon.group-set-operations">
         <DrawingImage.Drawing>
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,2 H5 V6 H1 Z M1,10 H5 V14 H1 Z M5,4 H7 L10,8 M5,12 H7 L10,8 M10,5 H15 V11 H10 Z" />
         </DrawingImage.Drawing>
@@ -206,9 +226,9 @@
             <Trigger Property="Tag" Value="{x:Static core:GraphPorts.Output}"><Setter Property="Source" Value="{StaticResource NodeIcon.output}" /></Trigger>
             <Trigger Property="Tag" Value="remove"><Setter Property="Source" Value="{StaticResource NodeIcon.remove}" /></Trigger>
             <Trigger Property="Tag" Value="split"><Setter Property="Source" Value="{StaticResource NodeIcon.split}" /></Trigger>
-            <Trigger Property="Tag" Value="merge-files"><Setter Property="Source" Value="{StaticResource NodeIcon.merge-files}" /></Trigger>
+            <Trigger Property="Tag" Value="file-set-operations"><Setter Property="Source" Value="{StaticResource NodeIcon.file-set-operations}" /></Trigger>
             <Trigger Property="Tag" Value="group"><Setter Property="Source" Value="{StaticResource NodeIcon.group}" /></Trigger>
-            <Trigger Property="Tag" Value="merge-groups"><Setter Property="Source" Value="{StaticResource NodeIcon.merge-groups}" /></Trigger>
+            <Trigger Property="Tag" Value="group-set-operations"><Setter Property="Source" Value="{StaticResource NodeIcon.group-set-operations}" /></Trigger>
             <Trigger Property="Tag" Value="select-group"><Setter Property="Source" Value="{StaticResource NodeIcon.select-group}" /></Trigger>
             <Trigger Property="Tag" Value="group-by-attribute"><Setter Property="Source" Value="{StaticResource NodeIcon.group-by-attribute}" /></Trigger>
             <Trigger Property="Tag" Value="rename-group"><Setter Property="Source" Value="{StaticResource NodeIcon.rename-group}" /></Trigger>
@@ -219,6 +239,10 @@
             <Trigger Property="Tag" Value="multiply"><Setter Property="Source" Value="{StaticResource NodeIcon.multiply}" /></Trigger>
             <Trigger Property="Tag" Value="divide"><Setter Property="Source" Value="{StaticResource NodeIcon.divide}" /></Trigger>
             <Trigger Property="Tag" Value="floor"><Setter Property="Source" Value="{StaticResource NodeIcon.floor}" /></Trigger>
+            <Trigger Property="Tag" Value="min"><Setter Property="Source" Value="{StaticResource NodeIcon.min}" /></Trigger>
+            <Trigger Property="Tag" Value="max"><Setter Property="Source" Value="{StaticResource NodeIcon.max}" /></Trigger>
+            <Trigger Property="Tag" Value="modulo"><Setter Property="Source" Value="{StaticResource NodeIcon.modulo}" /></Trigger>
+            <Trigger Property="Tag" Value="abs"><Setter Property="Source" Value="{StaticResource NodeIcon.abs}" /></Trigger>
             <Trigger Property="Tag" Value="concat"><Setter Property="Source" Value="{StaticResource NodeIcon.concat}" /></Trigger>
             <Trigger Property="Tag" Value="regex"><Setter Property="Source" Value="{StaticResource NodeIcon.regex}" /></Trigger>
             <Trigger Property="Tag" Value="and"><Setter Property="Source" Value="{StaticResource NodeIcon.and}" /></Trigger>

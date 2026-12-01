@@ -5,6 +5,7 @@ public static class FileCopy
     public sealed record Notice(string Destination, string Reason, bool Skipped);
     public sealed record Batch(IReadOnlyList<string> Files, IReadOnlyList<Notice> Notices)
     {
+        internal List<int> SourceRows { get; init; } = [];
         public IReadOnlyDictionary<string, string> CopiedSources { get; init; } = new Dictionary<string, string>();
         internal IReadOnlyDictionary<string, FileIdentity.CopyWitness>? Witnesses { get; init; }
     }
@@ -25,6 +26,7 @@ public static class FileCopy
         token.ThrowIfCancellationRequested();
         var (destinationFolder, folderKey) = FileEntryKeys.GetCopyFolder(folder, pathBase, reservations is not null);
         var outputs = new List<string>();
+        var sourceRows = new List<int>();
         var copiedSources = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var witnesses = captureProvenance && reservations is null && OperatingSystem.IsWindows()
             ? new Dictionary<string, FileIdentity.CopyWitness>(StringComparer.OrdinalIgnoreCase) : null;
@@ -36,9 +38,10 @@ public static class FileCopy
             try { ValidatePlannedFolder(folderKey, reservations); }
             catch (Exception error) when (error is not PreviewDeferredException && FileSafety.IsFileError(error)) { folderError = error.Message; }
         }
-        foreach (var source in files)
+        for (var row = 0; row < files.Count; row++)
         {
             token.ThrowIfCancellationRequested();
+            var source = files[row];
             var destination = Path.Combine(destinationFolder, Path.GetFileName(source));
             try
             {
@@ -74,6 +77,7 @@ public static class FileCopy
                     continue;
                 }
                 outputs.Add(destination);
+                sourceRows.Add(row);
                 copiedSources[source] = destination;
                 if (witness is not null)
                     witnesses![source] = witness;
@@ -83,7 +87,7 @@ public static class FileCopy
                 notices.Add(new(destination, error.Message, Skipped: false));
             }
         }
-        return new(outputs, notices) { CopiedSources = copiedSources, Witnesses = witnesses };
+        return new(outputs, notices) { CopiedSources = copiedSources, Witnesses = witnesses, SourceRows = sourceRows };
     }
 
     private static string VerifiedSource(string path)
@@ -173,12 +177,14 @@ internal static class CopyNode
             Effect = new("Copy", "copied", batch.Files.Count, batch.Notices.Select(n => new NodeDiagnostic(n.Destination, n.Reason, n.Skipped)).ToArray()),
             PlannedFiles = planned,
             Attributes = FileAttributesMap.Remap(input, batch.CopiedSources),
+            RowAttributes = input.RowAttributes?.Select(batch.SourceRows),
             Ports = new Dictionary<string, NodeResult>
             {
                 [CopiedSources] = new(batch.CopiedSources.Keys.ToArray())
                 {
-                    RelatedFiles = batch.CopiedSources, CopyWitnesses = batch.Witnesses, PlannedRelatedFiles = planned,
-                    PlannedFiles = input.PlannedFiles, Attributes = input.Attributes
+                    RelatedFiles = batch.CopiedSources, CopyWitnesses = batch.Witnesses,
+                    PlannedRelatedSources = planned is null ? null : batch.CopiedSources.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase),
+                    PlannedFiles = input.PlannedFiles, Attributes = input.Attributes, RowAttributes = input.RowAttributes?.Select(batch.SourceRows)
                 }
             }
         };

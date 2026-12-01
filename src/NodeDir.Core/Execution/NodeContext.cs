@@ -11,6 +11,7 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
     internal IReadOnlyDictionary<string, PortType> ValueTypes { get; init; } = new Dictionary<string, PortType>();
     internal IReadOnlyDictionary<string, ValueSeries> SeriesInputs { get; init; } = new Dictionary<string, ValueSeries>();
     internal int FileSelectionEpoch { get; init; }
+    internal Func<string, string>? FileKey { get; init; }
     internal int CurrentEpoch { get; init; }
     internal Func<string, int, bool>? IsCurrentAtEpoch { get; init; }
     internal IReadOnlyDictionary<string, PortType> OutputTypes { get; init; } = new Dictionary<string, PortType>();
@@ -22,7 +23,9 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
     public PathReservations? Preview { get; } = preview;
     public CancellationToken CancellationToken { get; } = cancellationToken;
     public Predicate<string>? IsCurrent { get; } = isCurrent;
-    internal Predicate<string>? IsRelatedCurrent { get; } = isRelatedCurrent;
+    internal bool IsRelatedCurrent(string source, string destination) =>
+        (IsCurrentAtEpoch?.Invoke(destination, Input?.RelatedEpochFor(source) ?? FileSelectionEpoch)
+            ?? isRelatedCurrent?.Invoke(destination)) != false;
     public PortType VariableType { get; } = variableType;
     public string Value(string id) => parameters[id];
 
@@ -31,17 +34,28 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
     public IReadOnlyList<string> ReadFiles() => Input is null ? ReadFolder(DefaultFolder)
         : IsCurrent is null ? Input.Files : Input.Files.Where(path => IsCurrent(path)).ToArray();
 
-    public NodeResult Selection(IReadOnlyList<string> current, IReadOnlyList<string> output, params string?[] warnings)
+    internal int[] ReadFileRows() => Input is { } input
+        ? Enumerable.Range(0, input.Files.Count).Where(row => IsCurrent?.Invoke(input.Files[row]) != false).ToArray()
+        : [];
+
+    internal NodeResult SelectionRows(IReadOnlyList<int> current, IReadOnlyList<int> output, params string?[] warnings) =>
+        CreateSelection(current.Count, output.Select(row => Input!.Files[row]).ToArray(), Input?.RowAttributes?.Select(output), warnings);
+
+    public NodeResult Selection(IReadOnlyList<string> current, IReadOnlyList<string> output, params string?[] warnings) =>
+        CreateSelection(current.Count, output, Input?.RowAttributes?.Select(ReferenceEquals(Input.Files, output)
+            ? Enumerable.Range(0, output.Count).ToArray() : FileRowAttributes.Match(Input.Files, output)), warnings);
+
+    private NodeResult CreateSelection(int currentCount, IReadOnlyList<string> output, FileRowAttributes? rowAttributes, string?[] warnings)
     {
         var messages = warnings.OfType<string>();
-        if (Input is not null && current.Count != Input.Files.Count)
+        if (Input is not null && currentCount != Input.Files.Count)
             messages = messages.Prepend("Some selected files were already renamed by an earlier node.");
         var warning = string.Join("\n", messages);
         return new(output, Warning: warning.Length == 0 ? null : warning)
         {
             PlannedFiles = Input?.PlannedFiles, RelatedFiles = Input?.RelatedFiles,
-            PlannedRelatedFiles = Input?.PlannedRelatedFiles, RelatedEpoch = Input?.RelatedEpoch,
-            RelatedEpochs = Input?.RelatedEpochs, CopyWitnesses = Input?.CopyWitnesses, Attributes = Input?.Attributes
+            PlannedRelatedSources = Input?.PlannedRelatedSources, RelatedEpoch = Input?.RelatedEpoch,
+            RelatedSourceEpochs = Input?.RelatedSourceEpochs, CopyWitnesses = Input?.CopyWitnesses, Attributes = Input?.Attributes, RowAttributes = rowAttributes
         };
     }
 }
