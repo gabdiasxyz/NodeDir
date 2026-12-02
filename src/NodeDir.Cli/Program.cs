@@ -30,9 +30,10 @@ catch (Exception error) when (error is JsonException or InvalidDataException or 
 }
 
 IReadOnlyDictionary<int, NodeResult> results;
+var notices = new List<WorkflowNotice>();
 try
 {
-    results = WorkflowRunner.Run(graph, WorkflowRunner.DefaultFolder, folder);
+    results = WorkflowRunner.Run(graph, WorkflowRunner.DefaultFolder, folder, reportNotice: notices.Add);
 }
 catch (Exception error)
 {
@@ -41,13 +42,19 @@ catch (Exception error)
 }
 
 var failed = false;
+foreach (var notice in notices)
+{
+    var writer = notice.Severity == NoticeSeverity.Message ? Console.Out : Console.Error;
+    writer.WriteLine(notice.DisplayText);
+    failed |= notice.Severity == NoticeSeverity.Error;
+}
 Report(graph, results, "");
 Console.WriteLine(failed ? "Run finished with errors." : "Run finished.");
 return failed ? 1 : 0;
 
 void Report(GraphData network, IReadOnlyDictionary<int, NodeResult> outputs, string prefix, IReadOnlyDictionary<int, PortType>? loopTypes = null)
 {
-    loopTypes ??= GraphPorts.ResolveLoopTypes(network);
+    loopTypes ??= GraphPorts.ResolveInferredTypes(network);
     foreach (var (index, result) in outputs)
     {
         if (result.IsIterationInspection)
@@ -109,7 +116,7 @@ void Report(GraphData network, IReadOnlyDictionary<int, NodeResult> outputs, str
                     ReportValue(output, port.Type, label);
             }
         var activeWarning = result.Warning ?? (node.Kind == "branch" ? result.Ports.GetValueOrDefault("false")?.Warning : null);
-        if (activeWarning is { } warning && result.Children is null)
+        if (activeWarning is { } warning && result is { Children: null, Notice: null })
             Console.Error.WriteLine($"{name}: {warning}");
         if (result.Effect is not { } effect)
             continue;

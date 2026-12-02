@@ -6,6 +6,8 @@ public static class FileCopy
     public sealed record Batch(IReadOnlyList<string> Files, IReadOnlyList<Notice> Notices)
     {
         internal List<int> SourceRows { get; init; } = [];
+        internal List<int> CopiedSourceRows { get; init; } = [];
+        internal string DestinationRoot { get; init; } = "";
         public IReadOnlyDictionary<string, string> CopiedSources { get; init; } = new Dictionary<string, string>();
         internal IReadOnlyDictionary<string, FileIdentity.CopyWitness>? Witnesses { get; init; }
     }
@@ -21,46 +23,52 @@ public static class FileCopy
         Process(files, folder, reservations: null, token, isCurrent, Environment.CurrentDirectory);
 
     internal static Batch Process(IReadOnlyList<string> files, string folder, PathReservations? reservations, CancellationToken token,
-        Predicate<string>? isCurrent, string pathBase, bool captureProvenance = false, IReadOnlySet<string>? plannedSources = null)
+        Predicate<string>? isCurrent, string pathBase, bool captureProvenance = false, IReadOnlySet<string>? plannedSources = null,
+        bool preserveRelativePaths = false, IReadOnlyList<string?>? sourceRoots = null)
     {
         token.ThrowIfCancellationRequested();
         var (destinationFolder, folderKey) = FileEntryKeys.GetCopyFolder(folder, pathBase, reservations is not null);
         var outputs = new List<string>();
         var sourceRows = new List<int>();
+        var copiedSourceRows = new List<int>();
         var copiedSources = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var witnesses = captureProvenance && reservations is null && OperatingSystem.IsWindows()
             ? new Dictionary<string, FileIdentity.CopyWitness>(StringComparer.OrdinalIgnoreCase) : null;
         var notices = new List<Notice>();
         string? folderError = null;
-        if (reservations is not null && files.Count > 0)
+        if ((reservations is not null || preserveRelativePaths) && files.Count > 0)
         {
             token.ThrowIfCancellationRequested();
-            try { ValidatePlannedFolder(folderKey, reservations); }
+            try { ValidateFolder(folderKey, reservations); }
             catch (Exception error) when (error is not PreviewDeferredException && FileSafety.IsFileError(error)) { folderError = error.Message; }
         }
         for (var row = 0; row < files.Count; row++)
         {
             token.ThrowIfCancellationRequested();
             var source = files[row];
-            var destination = Path.Combine(destinationFolder, Path.GetFileName(source));
+            var name = Path.GetFileName(source);
+            var destination = preserveRelativePaths ? source : Path.Combine(destinationFolder, name);
             try
             {
+                var parts = preserveRelativePaths ? RelativeComponents(source, sourceRoots?[row]) : null;
+                if (parts is not null)
+                    destination = Path.Combine([destinationFolder, .. parts]);
                 if (folderError is not null)
-                {
-                    notices.Add(new(destination, folderError, Skipped: false));
-                    continue;
-                }
-                if (isCurrent?.Invoke(source) == false || reservations?.IsVacated(source) == true)
+                    throw new IOException(folderError);
+                var targetFolder = parts is null ? destinationFolder : Path.GetDirectoryName(destination)!;
+                var targetKey = parts is null ? folderKey : VerifyNestedFolder(folderKey, parts, reservations);
+                var verifiedSource = preserveRelativePaths ? VerifiedSource(source) : null;
+                if (isCurrent?.Invoke(verifiedSource ?? source) == false || reservations?.IsVacated(verifiedSource ?? source) == true)
                 {
                     notices.Add(new(destination, "The selected file was already renamed by an earlier node.", Skipped: false));
                     continue;
                 }
                 FileIdentity.CopyWitness? witness = null;
                 FileAttributes? attributes = null;
-                if (reservations is not null && captureProvenance)
+                if ((reservations is not null && captureProvenance) || preserveRelativePaths)
                 {
-                    var key = VerifiedSource(source);
-                    if (plannedSources?.Contains(source) == true)
+                    var key = verifiedSource ?? VerifiedSource(source);
+                    if (reservations is not null && plannedSources?.Contains(source) == true)
                         attributes = reservations.GetPlannedAttributes(key);
                     else
                     {
@@ -69,25 +77,59 @@ public static class FileCopy
                             throw new IOException("The source is not an ordinary file.");
                     }
                 }
-                if (reservations is not null ? !reservations.TryReserveUnoccupied(destination, destinationFolder, folderKey, attributes)
-                    : FileSafety.ReadAttributes(destination) is not null ||
-                      !TryCopyWithoutOverwrite(source, destination, destinationFolder, token, witnesses is not null, out witness))
+                // With preserved paths, use the verified spelling for physical I/O but retain the user's root in outputs.
+                var target = preserveRelativePaths ? Path.Combine(targetKey, name) : destination;
+                if (reservations is not null ? !reservations.TryReserveUnoccupied(destination, targetFolder, targetKey, attributes)
+                    : FileSafety.ReadAttributes(target) is not null ||
+                      !TryCopyWithoutOverwrite(verifiedSource ?? source, target, preserveRelativePaths ? targetKey : targetFolder, token, witnesses is not null, out witness))
                 {
                     notices.Add(new(destination, "Destination already exists or is already planned.", Skipped: true));
                     continue;
                 }
                 outputs.Add(destination);
                 sourceRows.Add(row);
-                copiedSources[source] = destination;
-                if (witness is not null)
-                    witnesses![source] = witness;
+                // A single original can be copied under different roots. The removal port keeps its first successful copy.
+                if (copiedSources.TryAdd(source, destination))
+                {
+                    copiedSourceRows.Add(row);
+                    if (witness is not null)
+                        witnesses![source] = witness;
+                }
             }
-            catch (Exception error) when (error is not PreviewDeferredException && FileSafety.IsFileError(error))
+            catch (Exception error) when ((error is not PreviewDeferredException || (preserveRelativePaths && reservations is null)) && FileSafety.IsFileError(error))
             {
                 notices.Add(new(destination, error.Message, Skipped: false));
             }
         }
-        return new(outputs, notices) { CopiedSources = copiedSources, Witnesses = witnesses, SourceRows = sourceRows };
+        return new(outputs, notices) { CopiedSources = copiedSources, Witnesses = witnesses, SourceRows = sourceRows,
+            CopiedSourceRows = copiedSourceRows, DestinationRoot = destinationFolder };
+    }
+
+    private static string[] RelativeComponents(string source, string? root)
+    {
+        if (root is null || !Path.IsPathFullyQualified(root) || !Path.IsPathFullyQualified(source))
+            throw new IOException("Preserve Relative Paths needs a source folder for this file. Use Go To or Compare Folders.");
+        var relative = ProjectPaths.LexicalPath(root, source, Path.GetRelativePath);
+        var parts = relative.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]);
+        if (Path.IsPathRooted(relative) || parts.Any(part => part.Length == 0 || !FileSafety.IsValidFilename(part) ||
+            (OperatingSystem.IsWindows() && (part.Length > 255 || part.Contains('~')))))
+            throw new IOException("The file has no safe relative path under its source folder.");
+        return parts;
+    }
+
+    private static string VerifyNestedFolder(string root, string[] parts, PathReservations? reservations)
+    {
+        var current = root;
+        foreach (var part in parts.AsSpan(0, parts.Length - 1))
+        {
+            current = Path.Combine(current, part);
+            var attributes = reservations?.IsResolvedVacated(current) == true ? null : FileSafety.ReadAttributes(current);
+            if (attributes?.HasFlag(FileAttributes.ReparsePoint) == true)
+                throw new IOException($"Copy will not follow a link inside the destination folder: {current}");
+            if (reservations?.ContainsResolvedFile(current) == true || attributes?.HasFlag(FileAttributes.Directory) == false)
+                throw new IOException($"A file occupies the destination folder path: {current}");
+        }
+        return current;
     }
 
     private static string VerifiedSource(string path)
@@ -98,12 +140,12 @@ public static class FileCopy
         return Path.Combine(FileEntryKeys.GetPreviewFolderKey(Path.GetDirectoryName(path)!), name);
     }
 
-    private static void ValidatePlannedFolder(string folderKey, PathReservations reservations)
+    private static void ValidateFolder(string folderKey, PathReservations? reservations)
     {
         for (var current = folderKey; current is not null; current = Path.GetDirectoryName(current))
         {
-            var attributes = reservations.IsResolvedVacated(current) ? null : FileSafety.ReadAttributes(current);
-            if (reservations.ContainsResolvedFile(current) || (attributes is { } present && !present.HasFlag(FileAttributes.Directory)))
+            var attributes = reservations?.IsResolvedVacated(current) == true ? null : FileSafety.ReadAttributes(current);
+            if (reservations?.ContainsResolvedFile(current) == true || (attributes is { } present && !present.HasFlag(FileAttributes.Directory)))
                 throw new IOException($"A file occupies the destination folder path: {current}");
             if (attributes is not null)
                 return;
@@ -158,8 +200,10 @@ public static class FileCopy
 internal static class CopyNode
 {
     private const string CopiedSources = "copied-sources";
-    public static NodeDefinition Definition { get; } = new("copy", "Copy", "Copy selected files on Run",
-        PortType.Files, PortType.Files, [new("value", "DESTINATION FOLDER", PortType.String, "", IsFolder: true)], Evaluate, HasEffects: true,
+    private static readonly NodeParameter PreserveRelativePaths = new("preserve-relative-paths", "Preserve Relative Paths", PortType.Boolean, "false", Optional: true);
+    public static NodeDefinition Definition { get; } = new("copy", "Copy", "Copy selected files on Run, optionally keeping paths relative to their source folders",
+        PortType.Files, PortType.Files, [new("value", "DESTINATION FOLDER", PortType.String, "", IsFolder: true),
+            PreserveRelativePaths], Evaluate, HasEffects: true,
         ExtraOutputs: [new(CopiedSources, "Copied sources", PortType.Files)]);
 
     private static NodeResult Evaluate(NodeContext context)
@@ -170,21 +214,24 @@ internal static class CopyNode
         if (value.Length == 0)
             return new([], "Enter a destination folder.");
         var batch = FileCopy.Process(input.Files, value, context.Preview, context.CancellationToken, context.IsCurrent, context.PathBase,
-            captureProvenance: true, plannedSources: input.PlannedFiles);
+            captureProvenance: true, plannedSources: input.PlannedFiles,
+            preserveRelativePaths: context.Value(PreserveRelativePaths) == "true", sourceRoots: input.FileRoots);
         var planned = context.Preview is null ? null : batch.Files.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return new(batch.Files)
+        return new NodeResult(batch.Files).WithFileRoot(batch.DestinationRoot) with
         {
             Effect = new("Copy", "copied", batch.Files.Count, batch.Notices.Select(n => new NodeDiagnostic(n.Destination, n.Reason, n.Skipped)).ToArray()),
             PlannedFiles = planned,
-            Attributes = FileAttributesMap.Remap(input, batch.CopiedSources),
+            Attributes = FileAttributesMap.Remap(input, batch.SourceRows.Select((row, index) => KeyValuePair.Create(input.Files[row], batch.Files[index]))),
             RowAttributes = input.RowAttributes?.Select(batch.SourceRows),
             Ports = new Dictionary<string, NodeResult>
             {
                 [CopiedSources] = new(batch.CopiedSources.Keys.ToArray())
                 {
                     RelatedFiles = batch.CopiedSources, CopyWitnesses = batch.Witnesses,
+                    RelatedFileRoots = batch.CopiedSources.Keys.ToDictionary(source => source, _ => batch.DestinationRoot, StringComparer.OrdinalIgnoreCase),
                     PlannedRelatedSources = planned is null ? null : batch.CopiedSources.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase),
-                    PlannedFiles = input.PlannedFiles, Attributes = input.Attributes, RowAttributes = input.RowAttributes?.Select(batch.SourceRows)
+                    PlannedFiles = input.PlannedFiles, Attributes = input.Attributes,
+                    RowAttributes = input.RowAttributes?.Select(batch.CopiedSourceRows), FileRoots = input.SelectFileRoots(batch.CopiedSourceRows)
                 }
             }
         };

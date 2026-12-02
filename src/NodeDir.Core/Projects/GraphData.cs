@@ -26,7 +26,7 @@ public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
     internal void Validate(int depth)
     {
         ValidateNodes(depth);
-        var loopTypes = GraphPorts.ResolveLoopTypes(this);
+        var loopTypes = GraphPorts.ResolveInferredTypes(this);
         var inputs = Nodes.Select((node, index) => GraphPorts.Inputs(node, loopTypes.GetValueOrDefault(index, PortType.String)).ToDictionary(port => port.Id)).ToArray();
         var outputs = Nodes.Select((node, index) => GraphPorts.Outputs(node, loopTypes.GetValueOrDefault(index, PortType.String)).ToDictionary(port => port.Id)).ToArray();
         var targets = new HashSet<(int, string)>();
@@ -37,8 +37,7 @@ public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
             if (link is not { Source: not null, Target: not null } || (uint)link.From >= Nodes.Length ||
                 (uint)link.To >= Nodes.Length || !outputs[link.From].TryGetValue(link.Source, out var source) ||
                 !inputs[link.To].TryGetValue(link.Target, out var target) ||
-                !GraphPorts.AcceptsSource(source.Type, target.Type, target.Parameter?.AcceptsAnyValueType == true,
-                    ForLoopInNode.IsValuePort(Nodes[link.To].Kind, link.Target)) ||
+                !GraphPorts.AcceptsSource(source.Type, target, Nodes[link.To]) ||
                 !targets.Add((link.To, link.Target)))
                 throw new InvalidDataException("The project contains an invalid connection.");
             dependents[link.From].Add(link.To);

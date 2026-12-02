@@ -290,6 +290,113 @@ public sealed class ProjectTests
     public Task CrossProjectPasteRejectsComputedFoldersWithoutInsertingNodes() => RunOnSta(VerifyCrossProjectPaste);
 
     [Fact]
+    public Task ThrowMessageRestoresItsInferredTypeAndPreservesFolderPathOnSaveAs() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-notice-path-");
+        try
+        {
+            var graph = new WorkflowGraph();
+            var path = graph.Add("variable");
+            path.Value = "destination";
+            var first = graph.Add("throw-message");
+            var second = graph.Add("throw-message");
+            var create = graph.Add("create-folder");
+            Assert.True(graph.Connect(path.Output, first.Input));
+            Assert.True(graph.Connect(first.Output, second.Input));
+            Assert.True(graph.Connect(second.Output, create.ValuePort));
+            var port = second.Output;
+            path.VariableType = Core.PortType.Number;
+            Assert.Same(port, second.Output);
+            Assert.Equal(Core.PortType.Number, second.Output.Type);
+            Assert.Equal(2, graph.Links.Count);
+            path.VariableType = Core.PortType.String;
+            Assert.Equal(Core.PortType.String, second.Output.Type);
+            Assert.True(graph.Connect(second.Output, create.ValuePort));
+            var originalFolder = folder.CreateSubdirectory("original");
+            var saved = Path.Combine(folder.FullName, "notice.ndir");
+            ProjectFile.Save(saved, graph, new(), originalFolder.FullName);
+            var reopened = ProjectFile.Load(saved).Graph;
+            Assert.Equal(Path.Combine(originalFolder.FullName, "destination"), reopened.Nodes[0].Value);
+            Assert.Equal(3, reopened.Links.Count);
+            var number = reopened.Add("variable");
+            number.VariableType = Core.PortType.Number;
+            Assert.True(reopened.Connect(number.Output, reopened.Nodes[1].Input));
+            ProjectFile.Save(saved, reopened, new());
+            reopened = ProjectFile.Load(saved).Graph;
+            Assert.Equal(Core.PortType.Number, reopened.Nodes[2].Output.Type);
+            var receiver = reopened.Add("add");
+            Assert.True(reopened.Connect(reopened.Nodes[2].Output, receiver.ValuePort));
+            var clipboard = reopened.CaptureClipboardData([reopened.Nodes[1], reopened.Nodes[2], receiver]);
+            clipboard.Validate();
+            Assert.Single(clipboard.Links); // The external Number supplier was not copied.
+            Assert.True(reopened.Disconnect(reopened.Nodes[1].Input));
+            Assert.Equal(Core.PortType.String, reopened.Nodes[2].Output.Type);
+        }
+        finally { folder.Delete(recursive: true); }
+    });
+
+    [Fact]
+    public Task ThrowMessageRunQueuesStyledNoticesButAutoPreviewDoesNotShowABanner() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-notice-banner-");
+        var window = new MainWindow
+        {
+            ShowActivated = false, ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.Manual, Left = -10000, Top = -10000
+        };
+        try
+        {
+            var saved = Path.Combine(folder.FullName, "notice.ndir");
+            var graph = new WorkflowGraph();
+            var values = new[] { "first notice", "second notice", "third notice" };
+            for (var i = 0; i < values.Length; i++)
+            {
+                var node = graph.Add("throw-message", new Point(i * 240, 0));
+                node.SetParameters(new Dictionary<string, string> { ["severity"] = i.ToString(), ["message"] = values[i] });
+            }
+            ProjectFile.Save(saved, graph, new(AutomaticPreview: true));
+            window.Show();
+            window.OpenProjects([saved]);
+            var opened = Assert.IsType<WorkflowGraph>(window.DataContext);
+            Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor")).SelectedItems!.Add(opened.Nodes[1]);
+            var banner = Assert.IsType<Border>(window.FindName("ErrorBanner"));
+            var text = Assert.IsType<TextBlock>(banner.Child);
+            var message = Assert.IsType<Run>(window.FindName("ErrorBannerMessage"));
+            var preview = Assert.IsType<TextBlock>(window.FindName("PreviewMessage"));
+            var auto = Assert.IsAssignableFrom<System.Windows.Controls.Primitives.ToggleButton>(window.FindName("AutomaticPreviewToggle"));
+            if (auto.IsChecked != true)
+            {
+                auto.IsChecked = true;
+                auto.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            }
+            PumpUntil(() => preview.Text.Contains("WARNING: second notice", StringComparison.Ordinal), TimeSpan.FromSeconds(6));
+            Assert.Equal(Visibility.Collapsed, banner.Visibility);
+
+            Assert.IsType<Button>(window.FindName("RunProjectButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            VerifyNotice("first notice", "", "#FF5D9A6C", "#FF222722");
+            VerifyNotice(" second notice", "WARNING:", "#FFC5A858", "#FF2B2820");
+            VerifyNotice(" third notice", "ERROR:", "#FFA75D5D", "#FF272222");
+            Assert.Contains("Node errors: 1", preview.Text);
+            Assert.Contains(NodePaletteCatalog.Folders.Single(folder => folder.Name == "Conditional").Nodes, node => node.Id == "throw-message");
+            Assert.NotNull(window.TryFindResource("NodeIcon.throw-message"));
+
+            void VerifyNotice(string body, string prefix, string stroke, string background)
+            {
+                PumpUntil(() => message.Text == body, TimeSpan.FromSeconds(6));
+                Assert.Equal(Visibility.Visible, banner.Visibility);
+                Assert.False(banner.IsHitTestVisible);
+                Assert.Equal(VerticalAlignment.Bottom, banner.VerticalAlignment);
+                Assert.Equal(stroke, banner.BorderBrush.ToString());
+                Assert.Equal(background, banner.Background.ToString());
+                var label = Assert.IsType<Run>(text.Inlines.FirstInline);
+                Assert.Equal(prefix, label.Text);
+                Assert.Equal(FontWeights.Bold, label.FontWeight);
+            }
+        }
+        finally { window.Close(); folder.Delete(recursive: true); }
+    });
+
+    [Fact]
     public Task RejectedCollapseShowsANonModalErrorBanner() => RunOnSta(() =>
     {
         var window = new MainWindow();
@@ -309,6 +416,8 @@ public sealed class ProjectTests
             Assert.Equal(Visibility.Visible, banner.Visibility);
             Assert.Equal(VerticalAlignment.Bottom, banner.VerticalAlignment);
             Assert.False(banner.IsHitTestVisible);
+            Assert.Equal("#FFA75D5D", banner.BorderBrush.ToString());
+            Assert.Equal("#FF272222", banner.Background.ToString());
             var text = Assert.IsType<TextBlock>(banner.Child);
             Assert.Collection(text.Inlines,
                 prefix =>
@@ -599,6 +708,7 @@ public sealed class ProjectTests
         var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
         {
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
             try { action(); completed.SetResult(); }
             catch (Exception error) { completed.SetException(error); }
         }) { IsBackground = true };

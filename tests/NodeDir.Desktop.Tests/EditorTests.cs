@@ -770,7 +770,8 @@ public sealed class EditorTests
             Assert.IsType<Popup>(window.FindName("NodePalette")).IsOpen = false;
             var copy = child.Nodes.Single(n => n.Definition.Id == NodeKind.Copy);
             var copyCard = Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(copy));
-            var connected = Assert.Single(VisualDescendants(copyCard).OfType<TextBlock>(), label => label.Name == "ParameterLabel");
+            var connected = Assert.Single(VisualDescendants(copyCard).OfType<TextBlock>(),
+                label => label.Name == "ParameterLabel" && label.Text == "DESTINATION FOLDER");
             Assert.False(OpenParameterMenu(connected).IsOpen);
             var sort = child.Add(NodeKind.Sort, new Point(500, 200));
             window.UpdateLayout();
@@ -2418,6 +2419,61 @@ public sealed class EditorTests
     });
 
     [Fact]
+    public Task FolderToolsInsertWithTypedPortsAndCopyHasABoundOptionalToggle() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        var window = new MainWindow();
+        try
+        {
+            var project = Path.Combine(folder.FullName, "folder tools.ndir");
+            ProjectFile.Save(project, new WorkflowGraph(), new(AutomaticPreview: false), folder.FullName);
+            window.OpenProject(project);
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var path = Insert("File Operations", "Build Path");
+            var comparison = Insert("Files", "Compare Folders");
+            var copy = Insert("File Operations", "Copy");
+            Assert.Equal(new[] { "base", "relative" }, path.Inputs.Select(port => port.Id));
+            Assert.All(path.Inputs, port => Assert.Equal(PortType.String, port.Type));
+            Assert.Equal(PortType.String, path.Output.Type);
+            Assert.Equal(new[] { "only-a", "only-b", "common-a", "common-b" }, comparison.Outputs.Select(port => port.Id));
+            Assert.All(comparison.Outputs, port => Assert.Equal(PortType.Files, port.Type));
+            Assert.True(graph.Connect(path.Output, comparison.InputPort("folder-a")!));
+            Assert.True(graph.Connect(comparison.Outputs.Single(p => p.Id == "only-b"), copy.Input));
+
+            var presenter = new ContentPresenter { Content = copy,
+                ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
+            Arrange(presenter);
+            var toggle = Assert.Single(VisualDescendants(presenter).OfType<CheckBox>(), box => box.Visibility == Visibility.Visible);
+            Assert.Contains(VisualDescendants(toggle).OfType<TextBlock>(), label => label.Text == "PRESERVE RELATIVE PATHS");
+            Assert.Equal(false, toggle.IsChecked);
+            toggle.SetCurrentValue(ToggleButton.IsCheckedProperty, true);
+            Assert.True(copy.Fields.Single(field => field.Definition.Id == "preserve-relative-paths").Checked);
+
+            var menu = Assert.IsType<Menu>(window.FindName("MainMenu"));
+            var save = Assert.Single(menu.Items.OfType<MenuItem>().SelectMany(item => item.Items.OfType<MenuItem>()),
+                item => Equals(item.Tag, "Save"));
+            save.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            var reloaded = ProjectFile.Load(project).Graph;
+            Assert.True(reloaded.Nodes.Last().Fields.Single(field => field.Definition.Id == "preserve-relative-paths").Checked);
+            Assert.Equal("only-b", reloaded.Links.Last().From.Id);
+
+            NodeCard Insert(string category, string label)
+            {
+                window.OpenNodePalette(new Point(80, 100));
+                var matches = Assert.IsType<ListBox>(window.FindName("NodeMatches"));
+                ClickPaletteRow(matches, category);
+                ClickPaletteRow(matches, label);
+                return graph.Nodes.Last();
+            }
+        }
+        finally
+        {
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Fact]
     public Task RunQueuePaletteInsertsAnIconAndAnEditableLiteralThatRoundTrips() => RunOnSta(() =>
     {
         var folder = Directory.CreateTempSubdirectory("nodedir-queue-palette-");
@@ -2858,7 +2914,7 @@ public sealed class EditorTests
                     Assert.NotNull(Assert.IsType<Image>(dialog.FindName("ApplicationIcon")).Source);
                     Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(dialog.FindName("TitleText")).FontWeight);
                     var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
-                    Assert.Equal("NodeDir version 0.0.020", message.Text);
+                    Assert.Equal("NodeDir version 0.0.021", message.Text);
                     Assert.Equal(FontWeights.Normal, message.FontWeight);
                     var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
                     Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);
@@ -3295,9 +3351,10 @@ public sealed class EditorTests
     });
 
     [Theory]
-    [InlineData("aggregate", PortType.Number, "Sum|Min|Max|Average|Median")]
-    [InlineData("format-string", PortType.String, "To Lowercase|To Uppercase|Extract Numbers|Normalize Whitespace")]
-    public Task ValueNodeUsesAnEditableNumericOperationDropdownAndTypedConnectors(string kind, PortType type, string choices) => RunOnSta(() =>
+    [InlineData("aggregate", "operation", "value", PortType.Number, "Sum|Min|Max|Average|Median")]
+    [InlineData("format-string", "operation", "value", PortType.String, "To Lowercase|To Uppercase|Extract Numbers|Normalize Whitespace")]
+    [InlineData("throw-message", "severity", "message", PortType.String, "Message|Warning|Error")]
+    public Task ValueNodeUsesAnEditableNumericDropdownAndTypedConnectors(string kind, string choiceId, string valueId, PortType type, string choices) => RunOnSta(() =>
     {
         var window = new MainWindow();
         try
@@ -3313,9 +3370,9 @@ public sealed class EditorTests
             var last = choice.Items.Count - 1;
             choice.SelectedIndex = last;
             Assert.Equal(last.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                Assert.Single(node.Fields, field => field.Definition.Id == "operation").Value);
-            Assert.Equal(PortType.Number, node.InputPort("operation")!.Type);
-            Assert.Equal(type, node.InputPort("value")!.Type);
+                Assert.Single(node.Fields, field => field.Definition.Id == choiceId).Value);
+            Assert.Equal(PortType.Number, node.InputPort(choiceId)!.Type);
+            Assert.Equal(type, node.InputPort(valueId)!.Type);
             Assert.Equal(type, node.Output.Type);
         }
         finally { window.Close(); }

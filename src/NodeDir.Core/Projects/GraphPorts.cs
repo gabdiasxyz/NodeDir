@@ -2,68 +2,84 @@ namespace NodeDir.Core;
 
 public sealed record BoundaryPort(string Id, string Label, PortType Type, NodeParameter? Parameter = null);
 public sealed record GraphPort(string Id, string Label, PortType Type, NodeParameter? Parameter = null,
-    Func<IReadOnlyDictionary<string, string>, PortType>? ResolveType = null);
+    Func<IReadOnlyDictionary<string, string>, PortType>? ResolveType = null, bool AcceptsAnyType = false);
 
 public static class GraphPorts
 {
     public const string Subnet = "subnet", Input = "input", Output = "output", Boundary = "port";
 
     // Type remains the concrete literal/default type; only the destination can opt into accepting other value types.
-    public static bool AcceptsSource(PortType source, PortType target, bool acceptsAnyValueType, bool acceptsFileFlow = false) => acceptsAnyValueType
-        ? source is PortType.String or PortType.Number or PortType.Boolean || (acceptsFileFlow && source.IsFileFlow()) : source == target;
+    public static bool AcceptsSource(PortType source, PortType target, bool acceptsAnyValueType, bool acceptsFileFlow = false,
+        bool acceptsAnyType = false) => acceptsAnyType || (acceptsAnyValueType
+        ? source is PortType.String or PortType.Number or PortType.Boolean || (acceptsFileFlow && source.IsFileFlow()) : source == target);
 
-    // A counted block's VALUE determines both boundaries. Out-to-VALUE chains can
-    // forward another block's type, independently of card and wire order.
-    public static Dictionary<int, PortType> ResolveLoopTypes(GraphData graph)
+    internal static bool AcceptsSource(PortType source, GraphPort target, SavedNode node) =>
+        AcceptsSource(source, target.Type, target.Parameter?.AcceptsAnyValueType == true,
+            ForLoopInNode.IsValuePort(node.Kind, target.Id), target.AcceptsAnyType);
+
+    // Resolve input-derived outputs together: a counted loop and a forwarding node
+    // can feed one another in either order in the saved link list.
+    public static Dictionary<int, PortType> ResolveInferredTypes(GraphData graph)
     {
         var types = new Dictionary<int, PortType>();
-        var starts = graph.Nodes.Select((node, index) => (node, index))
-            .Where(entry => entry.node.Kind == ForLoopInNode.Id).ToLookup(entry => entry.node.LoopId, entry => entry.index);
-        if (starts.Count == 0)
+        var inputs = new Dictionary<int, string>();
+        for (var index = 0; index < graph.Nodes.Length; index++)
+        {
+            var kind = graph.Nodes[index].Kind;
+            if (kind == ForLoopInNode.Id)
+                inputs.Add(index, ForLoopInNode.Value);
+            else if (NodeRegistry.TryGet(kind, out var definition) && definition!.ForwardsInput)
+                inputs.Add(index, definition.InputId);
+        }
+        if (inputs.Count == 0)
             return types;
-
-        var ends = graph.Nodes.Select((node, index) => (node, index))
-            .Where(entry => entry.node.Kind == ForLoopOutNode.Id).ToLookup(entry => entry.node.LoopId, entry => entry.index);
-        var sources = graph.Links.Where(link => link is { Target: ForLoopInNode.Value } && (uint)link.From < graph.Nodes.Length)
-            .ToLookup(link => link.To);
+        var starts = inputs.Keys.Where(index => graph.Nodes[index].Kind == ForLoopInNode.Id)
+            .ToLookup(index => graph.Nodes[index].LoopId);
+        var loopStartsByEnd = graph.Nodes.Select((node, index) => (node, index))
+            .Where(entry => entry.node.Kind == ForLoopOutNode.Id)
+            .ToDictionary(entry => entry.index, entry => starts[entry.node.LoopId].FirstOrDefault(-1));
+        var sources = graph.Links.Where(link => link is not null && inputs.TryGetValue(link.To, out var id) &&
+            link.Target == id && (uint)link.From < graph.Nodes.Length).ToLookup(link => link.To);
         var forwarded = new List<(int From, int To)>();
-        foreach (var group in starts)
-            foreach (var start in group)
+        foreach (var index in inputs.Keys)
+        {
+            var type = PortType.String;
+            if (sources[index].FirstOrDefault() is { } link)
             {
-                var type = PortType.String;
-                if (sources[start].FirstOrDefault() is { } link)
+                var source = graph.Nodes[link.From];
+                var definition = Describe(source);
+                var inferred = definition.ForwardsInput && link.Source == definition.OutputId ||
+                    source.Kind == ForLoopInNode.Id && link.Source is ForEachInNode.Item or ForEachInNode.Previous;
+                var dependency = inferred ? link.From : source.Kind == ForLoopOutNode.Id && link.Source == ForEachOutNode.Result
+                    ? loopStartsByEnd[link.From] : -1;
+                if (dependency >= 0)
                 {
-                    var node = graph.Nodes[link.From];
-                    if ((node.Kind == ForLoopOutNode.Id && link.Source == ForEachOutNode.Result) ||
-                        (node.Kind == ForLoopInNode.Id && link.Source is ForEachInNode.Item or ForEachInNode.Previous))
-                    {
-                        var from = node.Kind == ForLoopInNode.Id ? link.From : starts[node.LoopId].FirstOrDefault(-1);
-                        if (from >= 0)
-                        {
-                            forwarded.Add((from, start));
-                            continue;
-                        }
-                    }
-                    else if (Outputs(node).FirstOrDefault(port => port.Id == link.Source) is { } output &&
-                        AcceptsSource(output.Type, type, acceptsAnyValueType: true, acceptsFileFlow: true))
-                        type = output.Type;
+                    forwarded.Add((dependency, index));
+                    continue;
                 }
-                types[start] = type;
+                if (Outputs(source).FirstOrDefault(port => port.Id == link.Source) is { } output)
+                    type = output.Type;
             }
+            types[index] = InferredType(index, type);
+        }
 
         var dependents = forwarded.ToLookup(edge => edge.From, edge => edge.To);
         var ready = new Queue<int>(types.Keys);
-        while (ready.TryDequeue(out var start))
-            foreach (var next in dependents[start])
+        while (ready.TryDequeue(out var index))
+            foreach (var next in dependents[index])
             {
-                types[next] = types[start];
+                types[next] = InferredType(next, types[index]);
                 ready.Enqueue(next);
             }
         // Unresolved cycles and incomplete pairs are diagnosed by graph validation.
-        foreach (var group in starts)
-            foreach (var end in ends[group.Key])
-                types[end] = types.GetValueOrDefault(group.First(), PortType.String);
+        foreach (var index in inputs.Keys)
+            types.TryAdd(index, PortType.String);
+        foreach (var (end, start) in loopStartsByEnd)
+            types[end] = types.GetValueOrDefault(start, PortType.String);
         return types;
+
+        PortType InferredType(int index, PortType type) => graph.Nodes[index].Kind == ForLoopInNode.Id &&
+            !AcceptsSource(type, PortType.String, acceptsAnyValueType: true, acceptsFileFlow: true) ? PortType.String : type;
     }
 
     public static NodeDefinition Describe(SavedNode node)
@@ -100,7 +116,7 @@ public static class GraphPorts
             return [InternalPort(node)];
         var definition = Describe(node);
         var primary = definition.PrimaryInput ?? (definition.FileInputType is { } type ? new(definition.InputId, definition.FileInputLabel, type) : null);
-        if (node.Kind == ForLoopOutNode.Id && loopType is { } resultType)
+        if ((node.Kind == ForLoopOutNode.Id || definition.ForwardsInput) && loopType is { } resultType)
             primary = primary! with { Type = resultType };
         return (primary is null ? Array.Empty<GraphPort>() : [primary])
             .Concat(definition.ExtraInputs ?? [])
@@ -122,7 +138,7 @@ public static class GraphPorts
             definition.OutputType ?? node.VariableType);
         if (node.Kind == ForLoopInNode.Id && loopType is { } itemType)
             return [primary with { Type = itemType }, definition.ExtraOutputs![0] with { Type = itemType }];
-        if (node.Kind == ForLoopOutNode.Id && loopType is { } resultType)
+        if ((node.Kind == ForLoopOutNode.Id || definition.ForwardsInput) && loopType is { } resultType)
             primary = primary with { Type = resultType };
         if (node.Kind == ForEachInNode.Id && primary.Type == PortType.FileGroups)
             return [primary, .. definition.ExtraOutputs!, new(ForEachInNode.Files, "Files", PortType.Files)];

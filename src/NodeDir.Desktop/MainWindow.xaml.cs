@@ -185,7 +185,8 @@ public partial class MainWindow : Window
         try
         {
             var folder = ProjectFolder(tab);
-            var evaluate = runProject ? tab.Graph.CaptureRun(_defaultFolder, request.Token, folder)
+            var notices = new List<WorkflowNotice>();
+            var evaluate = runProject ? tab.Graph.CaptureRun(_defaultFolder, request.Token, folder, notices.Add)
                 : tab.Graph.Capture(_defaultFolder, request.Token, folder);
             var results = runProject ? await Task.Run(evaluate, request.Token)
                 : await _previewRunner.RunAsync(_ => evaluate(), request.Token);
@@ -193,7 +194,10 @@ public partial class MainWindow : Window
             {
                 _results = MapResults(results);
                 if (runProject)
+                {
                     _runSummary = SummarizeRun(results.Values);
+                    ReportNotices("Throw Message", notices);
+                }
             }
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested)
@@ -310,6 +314,7 @@ public partial class MainWindow : Window
             }
             : branch ? (result.IsInactive ? "False arm active" : "True arm active")
             : result.IsInactive ? "Inactive"
+            : result.Notice is not null && result is { Scalar: null, Series: null, Files.Count: 0, Groups.Count: 0 } ? ""
             : result.Error is not null ? "Output unavailable" : showsGroups ? GroupCount(result) : node.Definition.Id == "split" &&
             result.Ports.GetValueOrDefault("unmatched") is { } unmatched
             ? $"{result.Files.Count:N0} matched · {unmatched.Files.Count:N0} unmatched" : result.Scalar is not null ? ""
@@ -323,6 +328,7 @@ public partial class MainWindow : Window
             PreviewStatus.Text = string.IsNullOrEmpty(PreviewStatus.Text) || (!loopOut && !multipleExports && !showsGroups && result.Files.Count == 0)
                 ? removal : $"{PreviewStatus.Text} · {removal}";
         }
+        AppendMessage(result.Notice?.DisplayText);
         AppendMessage(result.Error ?? (branch && result.IsInactive ? result.Ports[BranchNode.False].Warning : result.Warning));
         if (result.Effect is { Diagnostics.Count: > 0 } effect)
             AppendMessage(FormatDiagnostics(effect));
@@ -431,7 +437,7 @@ public partial class MainWindow : Window
         var iterationFailures = allResults.Sum(result => result.Ports.GetValueOrDefault(ForEachOutNode.Failures)?.IterationFailures.Count ?? 0);
         if (iterationFailures > 0)
             summary += $" Loop failures: {iterationFailures:N0}.";
-        var errors = allResults.Count(result => result.Error is not null ||
+        var errors = allResults.Count(result => result.Error is not null || result.Notice?.Severity == NoticeSeverity.Error ||
             (result.Children is null && result.Ports.Values.Any(port => port.Error is not null)));
         return errors == 0 ? summary : $"{summary} Node errors: {errors:N0}.";
     }

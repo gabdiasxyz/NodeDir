@@ -126,11 +126,13 @@ internal static class FileSelectionCombiner
     {
         var planned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var related = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var relatedRoots = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var witnesses = new Dictionary<string, FileIdentity.CopyWitness>(StringComparer.OrdinalIgnoreCase);
         var plannedRelatedSources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var relatedEpochs = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var attributes = new Dictionary<string, Dictionary<string, IComparable>>(StringComparer.OrdinalIgnoreCase);
         var files = new List<string>();
+        var roots = selections.Any(input => input.FileRoots is not null) ? new List<string?>() : null;
         FileRowAttributes? rows = null;
         foreach (var input in selections)
         {
@@ -146,6 +148,8 @@ internal static class FileSelectionCombiner
                 }
             }
             files.AddRange(input.Files);
+            if (roots is not null)
+                roots.AddRange(input.FileRoots ?? Enumerable.Repeat<string?>(null, input.Files.Count));
             Collect(input, input.Files);
         }
 
@@ -153,11 +157,12 @@ internal static class FileSelectionCombiner
         {
             PlannedFiles = planned,
             RelatedFiles = related.Count > 0 ? related : null,
+            RelatedFileRoots = relatedRoots.Count > 0 ? relatedRoots : null,
             CopyWitnesses = witnesses,
             PlannedRelatedSources = plannedRelatedSources,
             RelatedSourceEpochs = relatedEpochs,
             Attributes = attributes.ToDictionary(pair => pair.Key, pair => (IReadOnlyDictionary<string, IComparable>)pair.Value, StringComparer.OrdinalIgnoreCase),
-            RowAttributes = rows
+            RowAttributes = rows, FileRoots = roots
         };
 
         void Collect(NodeResult input, IReadOnlyList<string> files)
@@ -169,6 +174,8 @@ internal static class FileSelectionCombiner
                     planned.Add(file);
                 if (input.RelatedFiles?.GetValueOrDefault(file) is not { } destination || !related.TryAdd(file, destination))
                     continue;
+                if (input.RelatedFileRoots?.GetValueOrDefault(file) is { } root)
+                    relatedRoots.Add(file, root);
                 if (input.CopyWitnesses?.TryGetValue(file, out var witness) == true)
                     witnesses.Add(file, witness);
                 if (input.PlannedRelatedSources?.Contains(file) == true)

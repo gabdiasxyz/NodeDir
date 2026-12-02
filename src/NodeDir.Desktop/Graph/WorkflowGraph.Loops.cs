@@ -83,14 +83,32 @@ public sealed partial class WorkflowGraph
             links.Add(new(nodes.Count, target, GraphPorts.Outputs(anchor)[0].Id, wire.To.Id));
             nodes.Add(anchor);
         }
-        return new(nodes.ToArray(), links.ToArray());
+        var clipboard = new GraphData(nodes.ToArray(), links.ToArray());
+        if (selection.Any(node => node.Definition.ForwardsInput))
+        {
+            // Like disconnecting on the canvas, omitting a supplier can retype a forwarding chain.
+            // Keep its internal polymorphic links; omit links that no longer match a concrete input.
+            var types = GraphPorts.ResolveInferredTypes(clipboard);
+            links.RemoveAll(link =>
+            {
+                var source = GraphPorts.Outputs(nodes[link.From], types.GetValueOrDefault(link.From, PortType.String))
+                    .Single(port => port.Id == link.Source);
+                var target = GraphPorts.Inputs(nodes[link.To], types.GetValueOrDefault(link.To, PortType.String))
+                    .Single(port => port.Id == link.Target);
+                return !GraphPorts.AcceptsSource(source.Type, target, nodes[link.To]);
+            });
+        }
+        return clipboard with { Links = links.ToArray() };
     }
 
     private static bool FeedsLoopValue(NodeLink link) => ForLoopInNode.IsValuePort(link.To.Node.Definition.Id, link.To.Id);
+    private static bool FeedsInferredPort(NodeLink link) => FeedsLoopValue(link) ||
+        (link.To.Node.Definition.ForwardsInput && link.To.Id == link.To.Node.Definition.InputId);
 
-    internal void ApplyLoopPortTypes(GraphData data)
+
+    internal void ApplyInferredPortTypes(GraphData data)
     {
-        foreach (var (index, type) in GraphPorts.ResolveLoopTypes(data))
+        foreach (var (index, type) in GraphPorts.ResolveInferredTypes(data))
         {
             var node = _nodes[index];
             node.Output.SetType(type);
@@ -101,9 +119,9 @@ public sealed partial class WorkflowGraph
         }
     }
 
-    private void RefreshLoopPortTypes()
+    private void RefreshInferredPortTypes()
     {
-        ApplyLoopPortTypes(this.CaptureData());
+        ApplyInferredPortTypes(this.CaptureData());
         // Update the whole chain before pruning: Item -> Result remains compatible
         // when both ends change, as do polymorphic inputs on other blocks.
         RemoveLinks(link => !link.To.AcceptsSource(link.From));

@@ -6,6 +6,19 @@ public sealed record IterationFailure(int Index, string Name, NodeResult Origina
 public sealed record LoopIteration(int Index, string Name, NodeResult OriginalItem, NodeResult? Output,
     IterationFailure? Failure, IReadOnlyDictionary<int, NodeResult> Nodes);
 
+public enum NoticeSeverity { Message, Warning, Error }
+
+public sealed record WorkflowNotice(NoticeSeverity Severity, string Message)
+{
+    public string Prefix => Severity switch
+    {
+        NoticeSeverity.Warning => "WARNING:",
+        NoticeSeverity.Error => "ERROR:",
+        _ => ""
+    };
+    public string DisplayText => Prefix is { Length: > 0 } prefix ? $"{prefix} {Message}" : Message;
+}
+
 public sealed record NodeDiagnostic(string Path, string Reason, bool Skipped);
 public sealed record NodeEffect(string Action, string Verb, int Succeeded, IReadOnlyList<NodeDiagnostic> Diagnostics);
 public sealed record ValueRow(string SourcePath, IComparable? Value)
@@ -28,6 +41,8 @@ public sealed record NodeResult(IReadOnlyList<string> Files, string? Error = nul
 {
     // For a multi-output node this is the status of the primary output, not all ports.
     public bool IsInactive { get; init; }
+    public WorkflowNotice? Notice { get; init; }
+    internal NodeResult WithoutNotice() => Notice is null ? this : this with { Notice = null };
     internal static NodeResult Inactive { get; } = new([]) { IsInactive = true };
 
     internal NodeResult AsSelection() => this with
@@ -50,6 +65,7 @@ public sealed record NodeResult(IReadOnlyList<string> Files, string? Error = nul
     public IReadOnlyDictionary<string, NodeResult> Ports { get; init; } = new Dictionary<string, NodeResult>();
     public IReadOnlyDictionary<int, NodeResult>? Children { get; init; }
     internal IReadOnlyDictionary<string, string>? RelatedFiles { get; init; }
+    internal IReadOnlyDictionary<string, string>? RelatedFileRoots { get; init; }
     internal IReadOnlyDictionary<string, FileIdentity.CopyWitness>? CopyWitnesses { get; init; }
     internal IReadOnlySet<string>? PlannedRelatedSources { get; init; }
     internal int? RelatedEpoch { get; init; }
@@ -57,6 +73,12 @@ public sealed record NodeResult(IReadOnlyList<string> Files, string? Error = nul
     internal IReadOnlyDictionary<string, int>? RelatedSourceEpochs { get; init; }
     internal IReadOnlyDictionary<string, IReadOnlyDictionary<string, IComparable>>? Attributes { get; init; }
     internal FileRowAttributes? RowAttributes { get; init; }
+    // One entry per file occurrence: the same file may arrive from more than one root.
+    internal IReadOnlyList<string?>? FileRoots { get; init; }
+
+    internal NodeResult WithFileRoot(string root) => this with { FileRoots = Enumerable.Repeat(root, Files.Count).ToArray() };
+    internal string? FileRootAt(int row) => row < 0 ? null : FileRoots?[row];
+    internal string?[]? SelectFileRoots(IReadOnlyList<int> rows) => FileRoots is null ? null : rows.Select(FileRootAt).ToArray();
 
     internal int? RelatedEpochFor(string source) => RelatedSourceEpochs?.TryGetValue(source, out var epoch) == true
         ? epoch : RelatedEpoch;
@@ -70,7 +92,7 @@ public sealed record NodeResult(IReadOnlyList<string> Files, string? Error = nul
 
     internal NodeResult SelectRows(IReadOnlyList<int> rows) => this with
     {
-        Files = rows.Select(row => Files[row]).ToArray(), RowAttributes = RowAttributes?.Select(rows)
+        Files = rows.Select(row => Files[row]).ToArray(), RowAttributes = RowAttributes?.Select(rows), FileRoots = SelectFileRoots(rows)
     };
 
     public IEnumerable<KeyValuePair<string, string>> AttributesFor(string path, int? plannedRemovalIndex = null)

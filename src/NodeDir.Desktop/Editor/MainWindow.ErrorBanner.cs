@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
+using System.Windows.Media;
 using System.Windows.Media.Animation;
 
 namespace NodeDir.Desktop;
@@ -8,27 +9,45 @@ namespace NodeDir.Desktop;
 public partial class MainWindow
 {
     private DoubleAnimationUsingKeyFrames? _errorBannerAnimation;
-    private readonly Queue<(string Title, string Message)> _queuedErrors = new();
+    private readonly Queue<(string Title, WorkflowNotice Notice)> _queuedNotices = new();
+    private static readonly (Brush Border, Brush Background) MessageColors = (BannerBrush(0x5D9A6C), BannerBrush(0x222722));
+    private static readonly (Brush Border, Brush Background) WarningColors = (BannerBrush(0xC5A858), BannerBrush(0x2B2820));
+    private static readonly (Brush Border, Brush Background) ErrorColors = (BannerBrush(0xA75D5D), BannerBrush(0x272222));
 
     private void ReportError(string title, Exception error) => ReportError(title, error.Message);
 
-    private void ReportErrors(string title, IEnumerable<string> messages)
+    private void ReportErrors(string title, IEnumerable<string> messages) =>
+        ReportNotices(title, messages.Select(message => new WorkflowNotice(NoticeSeverity.Error, message)));
+
+    private void ReportNotices(string title, IEnumerable<WorkflowNotice> notices)
     {
-        foreach (var message in messages)
-            _queuedErrors.Enqueue((title, message));
-        ShowNextError();
+        foreach (var notice in notices)
+            _queuedNotices.Enqueue((title, notice));
+        ShowNextNotice();
     }
 
-    private void ShowNextError()
+    private void ShowNextNotice()
     {
-        if (_errorBannerAnimation is null && _queuedErrors.TryDequeue(out var error))
-            ReportError(error.Title, error.Message);
+        if (_errorBannerAnimation is null && _queuedNotices.TryDequeue(out var next))
+            ShowNotice(next.Title, next.Notice);
     }
 
-    private void ReportError(string title, string message)
+    private void ReportError(string title, string message) => ShowNotice(title, new(NoticeSeverity.Error, message));
+
+    private void ShowNotice(string title, WorkflowNotice notice)
     {
-        ErrorBannerMessage.Text = " " + message;
-        AutomationProperties.SetName(ErrorBannerText, "ERROR:" + ErrorBannerMessage.Text);
+        var (border, background) = notice.Severity switch
+        {
+            NoticeSeverity.Message => MessageColors,
+            NoticeSeverity.Warning => WarningColors,
+            _ => ErrorColors
+        };
+        var prefix = notice.Prefix;
+        ErrorBanner.BorderBrush = border;
+        ErrorBanner.Background = background;
+        ErrorBannerPrefix.Text = prefix;
+        ErrorBannerMessage.Text = prefix.Length == 0 ? notice.Message : " " + notice.Message;
+        AutomationProperties.SetName(ErrorBannerText, notice.DisplayText);
         AutomationProperties.SetHelpText(ErrorBannerText, title);
 
         var fade = new DoubleAnimationUsingKeyFrames { FillBehavior = FillBehavior.Stop };
@@ -41,7 +60,7 @@ public partial class MainWindow
             if (_errorBannerAnimation == fade)
             {
                 ClearErrorBanner();
-                ShowNextError();
+                ShowNextNotice();
             }
         };
         _errorBannerAnimation = fade;
@@ -61,9 +80,16 @@ public partial class MainWindow
         AutomationProperties.SetName(ErrorBannerText, "");
     }
 
+    private static Brush BannerBrush(int rgb)
+    {
+        var brush = new SolidColorBrush(Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb));
+        brush.Freeze();
+        return brush;
+    }
+
     protected override void OnClosed(EventArgs e)
     {
-        _queuedErrors.Clear();
+        _queuedNotices.Clear();
         ClearErrorBanner();
         base.OnClosed(e);
     }

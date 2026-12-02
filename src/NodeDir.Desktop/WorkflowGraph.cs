@@ -77,8 +77,8 @@ public sealed partial class WorkflowGraph
             _links.Remove(previous);
         var link = new NodeLink(from, to);
         AddLink(link);
-        if (validateScope && FeedsLoopValue(link))
-            RefreshLoopPortTypes();
+        if (validateScope && FeedsInferredPort(link))
+            RefreshInferredPortTypes();
         return true;
     }
 
@@ -87,8 +87,8 @@ public sealed partial class WorkflowGraph
     {
         if (!RemoveLink(link))
             return false;
-        if (FeedsLoopValue(link))
-            RefreshLoopPortTypes();
+        if (FeedsInferredPort(link))
+            RefreshInferredPortTypes();
         return true;
     }
 
@@ -141,8 +141,8 @@ public sealed partial class WorkflowGraph
     {
         if (sender is NodeCard node)
         {
-            if (_links.Any(link => link.From.Node == node && FeedsLoopValue(link)))
-                RefreshLoopPortTypes();
+            if (_links.Any(link => link.From.Node == node && FeedsInferredPort(link)))
+                RefreshInferredPortTypes();
             RemoveLinks(link => (link.From.Node == node || link.To.Node == node) && !link.To.AcceptsSource(link.From));
         }
     }
@@ -171,8 +171,8 @@ public sealed partial class WorkflowGraph
         var links = _links.Where(matches).ToArray();
         foreach (var link in links)
             RemoveLink(link);
-        if (links.Any(FeedsLoopValue))
-            RefreshLoopPortTypes();
+        if (links.Any(FeedsInferredPort))
+            RefreshInferredPortTypes();
         return links.Length > 0;
     }
 
@@ -180,16 +180,18 @@ public sealed partial class WorkflowGraph
     public Func<IReadOnlyDictionary<NodeCard, NodeResult>> Capture(string defaultFolder, CancellationToken cancellationToken = default, string? pathBase = null) =>
         Capture(defaultFolder, cancellationToken, pathBase, execute: false);
 
-    internal Func<IReadOnlyDictionary<NodeCard, NodeResult>> CaptureRun(string defaultFolder, CancellationToken cancellationToken, string pathBase) =>
-        Capture(defaultFolder, cancellationToken, pathBase, execute: true);
+    internal Func<IReadOnlyDictionary<NodeCard, NodeResult>> CaptureRun(string defaultFolder, CancellationToken cancellationToken, string pathBase,
+        Action<WorkflowNotice>? reportNotice = null) =>
+        Capture(defaultFolder, cancellationToken, pathBase, execute: true, reportNotice);
 
-    private Func<IReadOnlyDictionary<NodeCard, NodeResult>> Capture(string defaultFolder, CancellationToken cancellationToken, string? pathBase, bool execute)
+    private Func<IReadOnlyDictionary<NodeCard, NodeResult>> Capture(string defaultFolder, CancellationToken cancellationToken, string? pathBase,
+        bool execute, Action<WorkflowNotice>? reportNotice = null)
     {
         var cards = _nodes.ToArray();
         var snapshot = this.CaptureData(cards);
         var baseFolder = pathBase ?? Environment.CurrentDirectory;
         return () => (execute
-            ? WorkflowRunner.Run(snapshot, defaultFolder, baseFolder, cancellationToken)
+            ? WorkflowRunner.Run(snapshot, defaultFolder, baseFolder, cancellationToken, reportNotice)
             : WorkflowRunner.Preview(snapshot, defaultFolder, baseFolder, cancellationToken))
             .ToDictionary(pair => cards[pair.Key], pair => pair.Value);
     }

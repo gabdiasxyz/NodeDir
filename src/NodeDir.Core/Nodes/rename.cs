@@ -158,6 +158,7 @@ internal static class RenameNode
                 Effect = new("Rename", "renamed", batch.ChangedPaths.Count, batch.Notices.Select(n => new NodeDiagnostic(n.Path, n.Reason, n.Skipped)).ToArray()),
                 PlannedFiles = planned is { Count: > 0 } ? planned : null,
                 RelatedFiles = KeepUnchanged(related),
+                RelatedFileRoots = KeepUnchanged(input.RelatedFileRoots),
                 CopyWitnesses = KeepUnchanged(input.CopyWitnesses),
                 RelatedEpoch = unchanged is { Count: > 0 } ? input.RelatedEpoch : null,
                 RelatedSourceEpochs = KeepUnchanged(input.RelatedSourceEpochs),
@@ -165,6 +166,7 @@ internal static class RenameNode
                     ? unchanged.Where(plannedSources.Contains).ToHashSet(StringComparer.OrdinalIgnoreCase) : null,
                 Attributes = FileAttributesMap.Remap(input, batch.OutputsBySource),
                 RowAttributes = input.RowAttributes?.Select(batch.SourceRows),
+                FileRoots = input.SelectFileRoots(batch.SourceRows),
                 InvalidatedPaths = batch.MovedSources.Concat(batch.ChangedPaths).ToArray()
             };
 

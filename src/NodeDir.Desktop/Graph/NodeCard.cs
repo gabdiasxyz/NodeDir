@@ -107,7 +107,7 @@ public sealed class NodeCard : INotifyPropertyChanged
         Outputs = GraphPorts.Outputs(node).Select(p => Reuse(OutputPort(p.Id), p, true)).ToArray();
 
         NodePort Reuse(NodePort? old, GraphPort p, bool output) => old is not null && old.Type == p.Type && old.Label == p.Label
-            ? old : new(this, p.Id, p.Type, output, p.Label);
+            ? old : new(this, p.Id, p.Type, output, p.Label, acceptsAnyType: p.AcceptsAnyType);
     }
 
     internal SavedNode CaptureNode() => new(Definition.Id, Location.X, Location.Y, CaptureParameters(), VariableType, EncodedFolderPath,
@@ -217,7 +217,7 @@ public sealed class NodeField(NodeCard node, NodeParameter definition) : INotify
 }
 
 public sealed class NodePort(NodeCard node, string id, PortType type, bool IsOutput = false, string Label = "",
-    bool acceptsAnyValueType = false) : INotifyPropertyChanged
+    bool acceptsAnyValueType = false, bool acceptsAnyType = false) : INotifyPropertyChanged
 {
     private Point _anchor;
     public NodeCard Node { get; } = node;
@@ -225,9 +225,9 @@ public sealed class NodePort(NodeCard node, string id, PortType type, bool IsOut
     public bool IsOutput { get; } = IsOutput;
     public string Label { get; } = Label;
     public PortType Type => type;
-    public PortType? DisplayType => acceptsAnyValueType ? null : type;
+    public PortType? DisplayType => acceptsAnyValueType || acceptsAnyType ? null : type;
     internal bool AcceptsSource(NodePort source) => GraphPorts.AcceptsSource(source.Type, Type, acceptsAnyValueType,
-        ForLoopInNode.IsValuePort(Node.Definition.Id, Id));
+        ForLoopInNode.IsValuePort(Node.Definition.Id, Id), acceptsAnyType);
     public bool IsEditable { get; private set; } = true;
 
     internal bool SetType(PortType value)

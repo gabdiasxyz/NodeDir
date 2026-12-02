@@ -8,7 +8,8 @@ internal static class GoToNode
     private static NodeResult Evaluate(NodeContext context)
     {
         var folder = FileEntryKeys.TrimFolderOperand(context.Value("value"));
-        return new(context.ReadFolder(folder.Length == 0 ? context.DefaultFolder : Path.GetFullPath(folder, context.PathBase)));
+        var root = folder.Length == 0 ? Path.GetFullPath(context.DefaultFolder) : Path.GetFullPath(folder, context.PathBase);
+        return new NodeResult(context.ReadFolder(root)).WithFileRoot(root);
     }
 
     public static IReadOnlyList<string> ListFolder(string folder)

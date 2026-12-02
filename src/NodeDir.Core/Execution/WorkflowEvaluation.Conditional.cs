@@ -220,7 +220,8 @@ internal sealed partial class WorkflowEvaluation
                 continue;
             }
             var data = current.Scope.Plan.Nodes[current.Node];
-            if (current.Kind == RequestKind.Value && data.Child is null && (data.Definition.HasEffects || current.Scope.OwnsLoopOut(current.Node) is not null))
+            if (current.Kind == RequestKind.Value && data.Child is null &&
+                (data.Definition.HasEffects || data.Definition.ReportsNotice || current.Scope.OwnsLoopOut(current.Node) is not null))
             {
                 cache.Add(current, true);
                 continue;
@@ -419,7 +420,7 @@ internal sealed partial class WorkflowEvaluation
                     { PreviewDeferred = result.PreviewDeferred, IsInactive = result.IsInactive };
                 if (scope.OwnsLoopOut(index) is not null && i == 0)
                     value = value.AsSelection();
-                scope.Values.Add((index, id), new(value, value.SelectionEpoch ?? signal.Epoch));
+                scope.Values.Add((index, id), new(value.WithoutNotice(), value.SelectionEpoch ?? signal.Epoch));
             }
         }
     }

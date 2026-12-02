@@ -43,6 +43,8 @@ public sealed record NodeDefinition(string Id, string Name, string Description,
     internal bool PrimaryOutputIsAbsolutePath { get; init; }
     internal bool ReadsInputTypesOnly { get; init; }
     internal bool GatesOutputsByResult { get; init; }
+    internal bool ForwardsInput { get; init; }
+    internal bool ReportsNotice { get; init; }
 
     public const string FilesPort = "files";
     public const string FileGroupsPort = "groups";

@@ -38,6 +38,16 @@
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M8,1 L15,5 V13 L8,17 L1,13 V5 Z M1,5 L8,9 L15,5 M8,9 V17" />
         </DrawingImage.Drawing>
     </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.build-path">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,14 H6 V8 H11 V2 H16 M13,5 L16,2 L13,0" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.compare-folders">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M0,3 V1 H3 L5,3 H8 V7 H0 Z M8,11 V9 H11 L13,11 H16 V15 H8 Z M1,10 H5 M2,13 H5" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
     <DrawingImage x:Key="NodeIcon.create-folder">
         <DrawingImage.Drawing>
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,5 V3 H6 L8,5 H15 V14 H1 Z M5.5,9.5 H10.5 M8,7 V12" />
@@ -91,6 +101,11 @@
     <DrawingImage x:Key="NodeIcon.branch">
         <DrawingImage.Drawing>
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,8 H4 M4,8 L7,5 L10,8 L7,11 Z M10,8 H12 V3 H15 M10,8 H12 V13 H15" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.throw-message">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,2 H15 V11 H8 L4,15 V11 H1 Z M4,5 H12 M4,8 H10" />
         </DrawingImage.Drawing>
     </DrawingImage>
     <DrawingImage x:Key="NodeIcon.copy">
@@ -355,6 +370,8 @@
             <Trigger Property="Tag" Value="{x:Static local:NodeKind.RunQueue}"><Setter Property="Source" Value="{StaticResource NodeIcon.run-queue}" /></Trigger>
             <Trigger Property="Tag" Value="{x:Static core:GraphPorts.Input}"><Setter Property="Source" Value="{StaticResource NodeIcon.input}" /></Trigger>
             <Trigger Property="Tag" Value="{x:Static core:GraphPorts.Output}"><Setter Property="Source" Value="{StaticResource NodeIcon.output}" /></Trigger>
+            <Trigger Property="Tag" Value="build-path"><Setter Property="Source" Value="{StaticResource NodeIcon.build-path}" /></Trigger>
+            <Trigger Property="Tag" Value="compare-folders"><Setter Property="Source" Value="{StaticResource NodeIcon.compare-folders}" /></Trigger>
             <Trigger Property="Tag" Value="create-folder"><Setter Property="Source" Value="{StaticResource NodeIcon.create-folder}" /></Trigger>
             <Trigger Property="Tag" Value="distinct-files"><Setter Property="Source" Value="{StaticResource NodeIcon.distinct-files}" /></Trigger>
             <Trigger Property="Tag" Value="aggregate"><Setter Property="Source" Value="{StaticResource NodeIcon.aggregate}" /></Trigger>
@@ -362,6 +379,7 @@
             <Trigger Property="Tag" Value="count-files"><Setter Property="Source" Value="{StaticResource NodeIcon.count-files}" /></Trigger>
             <Trigger Property="Tag" Value="compare"><Setter Property="Source" Value="{StaticResource NodeIcon.compare}" /></Trigger>
             <Trigger Property="Tag" Value="branch"><Setter Property="Source" Value="{StaticResource NodeIcon.branch}" /></Trigger>
+            <Trigger Property="Tag" Value="throw-message"><Setter Property="Source" Value="{StaticResource NodeIcon.throw-message}" /></Trigger>
             <Trigger Property="Tag" Value="split"><Setter Property="Source" Value="{StaticResource NodeIcon.split}" /></Trigger>
             <Trigger Property="Tag" Value="file-set-operations"><Setter Property="Source" Value="{StaticResource NodeIcon.file-set-operations}" /></Trigger>
             <Trigger Property="Tag" Value="group"><Setter Property="Source" Value="{StaticResource NodeIcon.group}" /></Trigger>

@@ -42,6 +42,33 @@ class ProjectRunTests(unittest.TestCase):
     def copy_graph(self):
         return [node('goto', './input'), node('copy', './output')], [link(0, 1)]
 
+    def test_saved_folder_comparison_and_path_builder_copy_nested_or_legacy_flat(self):
+        relative = Path('nested') / 'deep' / 'new.txt'
+        incoming = self.source / relative
+        incoming.parent.mkdir(parents=True)
+        incoming.write_bytes(b'add this file')
+        baseline = self.folder / 'baseline'
+        baseline.mkdir()
+        (baseline / self.original.name).write_bytes(b'different contents, same path')
+
+        for preserve, folder_name in [(None, 'legacy'), ('false', 'flat'), ('true', 'nested')]:
+            with self.subTest(preserve=preserve):
+                nodes = [{'kind': 'compare-folders', 'parameters': {'folder-a': './input', 'folder-b': './baseline'}},
+                         {'kind': 'build-path', 'parameters': {'base': './output', 'relative': 'packages/' + folder_name}},
+                         node('copy', '')]
+                if preserve is not None:
+                    nodes[2]['parameters']['preserve-relative-paths'] = preserve
+                before = self.save(nodes, [link(0, 2, 'only-a'), link(1, 2, 'value', 'value')], version=4)
+                result = self.run_cli('run', self.project)
+                self.assertEqual(0, result.returncode, result.stderr)
+                package = self.output / 'packages' / folder_name
+                copied = package / (relative if preserve == 'true' else relative.name)
+                self.assertEqual([copied], [path for path in package.rglob('*') if path.is_file()])
+                self.assertEqual(b'add this file', copied.read_bytes())
+                self.assertEqual(before, self.project.read_bytes())
+        self.assertEqual(b'add this file', incoming.read_bytes())
+        self.assertEqual(b'original contents', self.original.read_bytes())
+
     def test_find_duplicates_saved_recipe_returns_ordered_copies_and_subtracts_them(self):
         self.original.rename(self.source / 'unique.txt')
         payloads = {'1.txt': b'abc', '2.txt': b'other', '3.txt': b'other', '4.txt': b'abc', '5.txt': b'abc',
@@ -245,6 +272,32 @@ class ProjectRunTests(unittest.TestCase):
                     self.assertIn('1 removed.', result.stdout)
                     self.assertFalse(self.original.exists())
                     self.assertFalse(self.output.exists())
+
+    def test_throw_message_reports_active_branch_and_passes_files_even_on_error(self):
+        for severity, exit_code, standard_out, standard_error in (
+            ('0', 0, 'Review required', ''),
+            ('1', 0, None, 'WARNING: Review required'),
+            ('2', 1, None, 'ERROR: Review required'),
+        ):
+            with self.subTest(severity=severity):
+                dest = self.folder / f'out-{severity}'
+                independent = self.folder / f'independent-{severity}'
+                nodes = [node('goto', './input'), {'kind': 'branch', 'parameters': {'condition': 'false'}},
+                         {'kind': 'throw-message', 'parameters': {'severity': severity, 'message': 'unused'}},
+                         node('copy', dest.name), {'kind': 'throw-message', 'parameters': {'severity': '2', 'message': 'inactive'}},
+                         node('copy', independent.name), node('variable', 'Review required'),
+                                                  {**node('variable', severity), 'variableType': 'Number'}]
+                before = self.save(nodes, [link(0, 1), link(1, 2, 'false', 'input'), link(2, 3, 'result'),
+                                           link(1, 4, 'true', 'input'), link(0, 5), link(6, 2, 'value', 'message'),
+                                           link(7, 2, 'value', 'severity')])
+                run = self.run_cli('run', self.project)
+                self.assertEqual(run.returncode, exit_code, run.stderr)
+                self.assertEqual(run.stderr.strip(), standard_error)
+                self.assertEqual('Review required' in run.stdout.splitlines(), standard_out is not None)
+                self.assertNotIn('inactive', run.stdout)
+                self.assertEqual((dest / self.original.name).read_bytes(), self.original.read_bytes())
+                self.assertEqual((independent / self.original.name).read_bytes(), self.original.read_bytes())
+                self.assertEqual(self.project.read_bytes(), before)
 
     def test_saved_file_groups_pipeline_copies_only_the_selected_group(self):
         (self.source / 'other.csv').write_bytes(b'other')

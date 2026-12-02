@@ -131,6 +131,23 @@ public sealed class ProjectTests
     }
 
     [Fact]
+    public void LoadRejectsNullLinkWithThrowMessageNode()
+    {
+        using var fixture = new ProjectDirectory();
+        var path = Path.Combine(fixture.Folder.FullName, "null-link.ndir");
+        File.WriteAllText(path, """
+            {
+              "version": 4, "options": {}, "graph": {
+                "nodes": [{"kind": "throw-message", "parameters": {"severity": "0", "message": ""}}],
+                "links": [null]
+              }
+            }
+            """);
+        var error = Assert.Throws<InvalidDataException>(() => ProjectFile.Load(path));
+        Assert.Equal("The project contains an invalid connection.", error.Message);
+    }
+
+    [Fact]
     public void LoadRejectsPolymorphicSubnetParameters()
     {
         using var fixture = new ProjectDirectory();
@@ -204,6 +221,27 @@ public sealed class ProjectTests
         Assert.Throws<InvalidDataException>(() => ProjectFile.Save(path, graph, new(), folder.FullName));
         Assert.False(File.Exists(path));
         Assert.True(actual.Exists);
+    }
+
+    [Fact]
+    public void SaveAsRebasesBuildPathBaseButNotTheRelativeSuffix()
+    {
+        using var fixture = new ProjectDirectory();
+        var root = fixture.Folder.FullName;
+        var projectPath = Path.Combine(fixture.Folder.CreateSubdirectory("projects").FullName, "flow.ndir");
+        var expected = Path.Combine(root, "destination", "package");
+        var graph = new GraphData([new("variable", 0, 0, new() { ["value"] = "destination" }),
+            new("build-path", 0, 0, new() { ["base"] = "unused", ["relative"] = "incoming/../package" }),
+            new("create-folder", 0, 0, new() { ["value"] = "unused" })],
+            [new(0, 1, "value", "base"), new(1, 2, "value", "value")]);
+        ProjectFile.Save(projectPath, graph, new(), root);
+        Assert.Contains("../destination", File.ReadAllText(projectPath));
+        var (loaded, _, projectFolder) = ProjectFile.Load(projectPath);
+        Assert.Equal("incoming/../package", loaded.Nodes[1].Parameters["relative"]);
+        var plan = WorkflowRunner.Preview(loaded, projectFolder, projectFolder);
+        Assert.Equal(expected, plan[1].Scalar);
+        Assert.Equal(expected, plan[2].Scalar);
+        Assert.False(Directory.Exists(expected));
     }
 
     [Fact]

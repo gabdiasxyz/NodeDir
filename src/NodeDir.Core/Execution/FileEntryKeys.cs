@@ -30,6 +30,13 @@ public sealed class FileEntryKeys
     internal static (string Destination, string FolderKey) GetCopyFolder(string folder, string pathBase, bool preview, FolderProbe? probe = null) =>
         GetLocalDestination(folder, pathBase, preview, "Copy", probe);
 
+    internal static (string Folder, string FolderKey) GetLocalSourceFolder(string folder, string pathBase, bool preview)
+    {
+        const string operation = "Compare Folders";
+        try { return GetLocalDestination(folder, pathBase, preview, operation); }
+        catch (PreviewDeferredException error) { throw new PreviewDeferredException("The source folder is not a verified local path. Use Run to check it.", error); }
+    }
+
     internal static (string Destination, string FolderKey) GetLocalDestination(string folder, string pathBase, bool preview,
         string operation, FolderProbe? probe = null)
     {
@@ -50,13 +57,18 @@ public sealed class FileEntryKeys
         }
     }
 
-    private static string LocalDestination(string operation) => $"{operation} requires a verified local destination. Choose a local folder.";
+    private static string LocalDestination(string operation) => $"{operation} requires a verified local {FolderRole(operation)}. Choose a local folder.";
+
+    private static string FolderRole(string operation) => operation == "Compare Folders" ? "source folder" : "destination";
+
+    private static IOException NetworkFolder(string operation) =>
+        new($"{operation} does not support network {FolderRole(operation)}s. Choose a local folder.");
 
     private static string NormalizeDestination(string folder, string pathBase, FolderProbe probe, string operation)
     {
         var usesBase = !Path.IsPathFullyQualified(folder);
         if (OperatingSystem.IsWindows() && (IsUnc(folder) || (usesBase && IsUnc(pathBase))))
-            throw new IOException($"{operation} does not support network destinations. Choose a local folder.");
+            throw NetworkFolder(operation);
         var ordinary = NormalDriveSpelling(folder);
         var ordinaryBase = usesBase ? NormalDriveSpelling(pathBase) : pathBase;
         if (OperatingSystem.IsWindows() && (ordinary.Contains('~') || (usesBase && ordinaryBase.Contains('~'))))
@@ -182,7 +194,7 @@ public sealed class FileEntryKeys
             target.StartsWith(@"\Device\LanmanRedirector", StringComparison.OrdinalIgnoreCase) ||
             target.StartsWith(@"\Device\WebDavRedirector", StringComparison.OrdinalIgnoreCase) ||
             target.StartsWith(@"\??\UNC\", StringComparison.OrdinalIgnoreCase)))
-            throw new IOException($"{operation} does not support network destinations. Choose a local folder.");
+            throw NetworkFolder(operation);
         return target.StartsWith(volumePrefix, StringComparison.OrdinalIgnoreCase) &&
             target.Length > volumePrefix.Length && target[volumePrefix.Length..].All(char.IsAsciiDigit);
     }

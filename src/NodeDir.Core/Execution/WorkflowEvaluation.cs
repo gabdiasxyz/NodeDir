@@ -2,7 +2,8 @@ using System.Runtime.InteropServices;
 
 namespace NodeDir.Core;
 
-internal sealed partial class WorkflowEvaluation(string defaultFolder, string pathBase, bool execute, CancellationToken token)
+internal sealed partial class WorkflowEvaluation(string defaultFolder, string pathBase, bool execute, CancellationToken token,
+    Action<WorkflowNotice>? reportNotice = null)
 {
     private readonly FileEntryKeys _keys = new();
     private PathReservations? _preview;
@@ -24,7 +25,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
     private static Plan Compile(GraphData graph, CancellationToken token, bool conditional = false)
     {
         token.ThrowIfCancellationRequested();
-        var loopTypes = GraphPorts.ResolveLoopTypes(graph);
+        var loopTypes = GraphPorts.ResolveInferredTypes(graph);
         var nodes = graph.Nodes.Select((node, index) =>
         {
             var definition = GraphPorts.Describe(node);
@@ -134,7 +135,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         // Caching a read on the other side of an intervening write can change later effects.
         bool IsOrderSensitive(Settings data) => data.Child is { } child
             ? child.Nodes.Any(IsOrderSensitive)
-            : data.Definition.HasEffects || (hasWrites && data.Node.Kind is "goto" or "scan" or "sort" or "select-range" or "distinct-files"
+            : data.Definition.ReportsNotice || data.Definition.HasEffects || (hasWrites && data.Node.Kind is "goto" or CompareFoldersNode.Id or "scan" or "sort" or "select-range" or "distinct-files"
                 or "read-property" or HashFilesNode.Id or "file-set-operations" or "group-set-operations" or "select-group" or FlattenGroupsNode.Id);
     }
 
@@ -218,7 +219,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                 var port = data.Outputs[i];
                 var ordinary = i == 0 ? result : result.Ports.GetValueOrDefault(port.Id) ?? new NodeResult([], result.Error, result.Warning)
                 { PreviewDeferred = result.PreviewDeferred };
-                values.Add((frame.Node, port.Id), outputs?.GetValueOrDefault(port.Id) ?? new(ordinary, epoch));
+                values.Add((frame.Node, port.Id), outputs?.GetValueOrDefault(port.Id) ?? new(ordinary.WithoutNotice(), epoch));
             }
         }
 
@@ -275,7 +276,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         var file = inputs.GetValueOrDefault(data.Definition.InputId);
         var isQueue = node.Kind == RunQueueNode.Id;
         // Flatten Groups exposes cached file rows even though its input has no top-level files.
-        if (_deferredMutation && (node.Kind == CreateFolderNode.Id ||
+        if (_deferredMutation && !data.Definition.ForwardsInput && (node.Kind == CreateFolderNode.Id ||
             (node.Kind == FlattenGroupsNode.Id && file?.Result.Groups.Any(group => group.Selection.Files.Count > 0) == true) ||
             (!isQueue && node.Kind != BranchNode.Id && inputs.Values.Any(signal => signal.Result.Files.Count > 0))))
         {
@@ -305,6 +306,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                 }
                 parameters[parameter.Id] = scalar;
             }
+        Signal evaluated;
         try
         {
             var result = data.Definition.Evaluate(new(defaultFolder, pathBase, parameters, file?.Result, _preview, token,
@@ -318,6 +320,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                 CurrentEpoch = _epoch,
                 IsCurrentAtEpoch = IsCurrent,
                 FileKey = _keys.GetKey,
+                IsPreviewTreeEmpty = execute ? null : root => IsPreviewFolderEmpty(root, recursive: true),
                 OutputTypes = data.Outputs.ToDictionary(p => p.Id, p => p.Type),
                 ExtraInputs = data.Definition.ExtraInputs?.Where(port => inputs.ContainsKey(port.Id))
                     .ToDictionary(port => port.Id, port => port.Type == PortType.Files
@@ -336,7 +339,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                 result = result with { Ports = result.Ports.ToDictionary(pair => pair.Key,
                     pair => pair.Value is { RelatedFiles: not null, RelatedEpoch: null, RelatedSourceEpochs: null }
                         ? pair.Value with { RelatedEpoch = _epoch } : pair.Value) };
-            return new(result, result.SelectionEpoch ?? (isQueue ? file?.Epoch ?? _epoch : _epoch));
+            evaluated = new(result, result.SelectionEpoch ?? (isQueue ? file?.Epoch ?? _epoch : _epoch));
         }
         catch (PreviewDeferredException error) when (!execute)
         {
@@ -350,6 +353,9 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         {
             return new(new([], error.GetBaseException().Message), _epoch);
         }
+        if (execute && evaluated.Result.Notice is { } notice)
+            reportNotice?.Invoke(notice);
+        return evaluated;
     }
 
     private NodeResult CurrentSelection(Signal signal)
@@ -366,16 +372,22 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
     {
         if (_deferredMutation)
             throw new PreviewDeferredException(AfterDeferred);
-        var preview = _preview!;
-        if (_changedFolders.Count > 0 || preview.HasPlannedFolders)
-        {
-            var key = _keys.GetFolderKey(folder);
-            if (_changedFolders.Contains(key))
-                throw new PreviewDeferredException("An earlier node plans changes in this folder. Use Run to see the updated files.");
-            if (preview.IsPlannedFolder(key) && (preview.IsResolvedVacated(key) || FileSafety.ReadAttributes(key) is null))
-                return [];
-        }
+        if ((_changedFolders.Count > 0 || _preview!.HasPlannedFolders) &&
+            IsPreviewFolderEmpty(_keys.GetFolderKey(folder), recursive: false))
+            return [];
         return FileNodes.ListFolder(folder);
+    }
+
+    private bool IsPreviewFolderEmpty(string key, bool recursive)
+    {
+        if (_deferredMutation)
+            throw new PreviewDeferredException(AfterDeferred);
+        var prefix = Path.EndsInDirectorySeparator(key) ? key : key + Path.DirectorySeparatorChar;
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (_changedFolders.Contains(key) || (recursive && _changedFolders.Any(folder => folder.StartsWith(prefix, comparison))))
+            throw new PreviewDeferredException("An earlier node plans changes in this folder. Use Run to see the updated files.");
+        var preview = _preview!;
+        return preview.IsPlannedFolder(key) && (preview.IsResolvedVacated(key) || FileSafety.ReadAttributes(key) is null);
     }
 
     private NodeResult Defer(Settings data, string error)

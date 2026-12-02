@@ -14,7 +14,7 @@ internal static class RunQueueSchedule
         var count = graph.Nodes.Length;
         var outgoing = graph.Nodes.Select(_ => new List<int>()).ToArray();
         var incoming = new int[count];
-        var loopTypes = GraphPorts.ResolveLoopTypes(graph);
+        var loopTypes = GraphPorts.ResolveInferredTypes(graph);
         var fileNodes = graph.Nodes.Select((node, index) => GraphPorts.Outputs(node, loopTypes.GetValueOrDefault(index, PortType.String))
             .Any(port => port.Type.IsFileFlow())).ToArray();
         var fileInputs = graph.Nodes.Select((node, index) => GraphPorts.Inputs(node, loopTypes.GetValueOrDefault(index, PortType.String)).Where(port => port.Type.IsFileFlow())

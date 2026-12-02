@@ -69,7 +69,7 @@ internal sealed class ProjectPaths
 
     private Paths Build(GraphData graph)
     {
-        var loopTypes = GraphPorts.ResolveLoopTypes(graph);
+        var loopTypes = GraphPorts.ResolveInferredTypes(graph);
         var wiredValues = graph.Links.Where(link => link.Target == ForLoopInNode.Value).Select(link => link.To).ToHashSet();
         var nodes = graph.Nodes.Select((node, index) => BuildNode(node, loopTypes.GetValueOrDefault(index, PortType.String),
             wiredValues.Contains(index))).ToArray();
@@ -95,7 +95,9 @@ internal sealed class ProjectPaths
         var inputs = GraphPorts.Inputs(node, loopType).Where(p => p.Type == PortType.String).ToDictionary(p => p.Id, _ => new Slot());
         var outputs = GraphPorts.Outputs(node, loopType).Where(p => p.Type == PortType.String).ToDictionary(p => p.Id, _ => new Slot());
         var definition = GraphPorts.Describe(node);
-        if (node.Kind is not ("variable" or GraphPorts.Subnet or GraphPorts.Input or GraphPorts.Output or ForLoopInNode.Id or ForLoopOutNode.Id))
+        if (definition.ForwardsInput && outputs.TryGetValue(definition.OutputId, out var forwarded))
+            forwarded.Sources.Add(inputs[definition.InputId]);
+        else if (node.Kind is not ("variable" or GraphPorts.Subnet or GraphPorts.Input or GraphPorts.Output or ForLoopInNode.Id or ForLoopOutNode.Id))
             _computedTexts.AddRange(outputs.Where(pair => !definition.PrimaryOutputIsAbsolutePath || pair.Key != definition.OutputId)
                 .Select(pair => pair.Value));
         var literals = new Dictionary<string, Slot>();
@@ -175,7 +177,7 @@ internal sealed class ProjectPaths
         return relative.Replace('\\', '/');
     }
 
-    private static string LexicalPath(string first, string second, Func<string, string, string> transform)
+    internal static string LexicalPath(string first, string second, Func<string, string, string> transform)
     {
         if (!OperatingSystem.IsWindows() || (!first.Contains('~') && !second.Contains('~')))
             return transform(first, second);

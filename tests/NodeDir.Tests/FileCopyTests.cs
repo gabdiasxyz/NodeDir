@@ -4,6 +4,33 @@ namespace NodeDir.Tests;
 
 public sealed class FileCopyTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PreserveRelativePathsWillNotInferAnUnknownOrOutsideRoot(bool outside)
+    {
+        var sandbox = Directory.CreateTempSubdirectory();
+        try
+        {
+            var original = Path.Combine(sandbox.FullName, "source.txt");
+            File.WriteAllText(original, "keep source");
+            var destination = Path.Combine(sandbox.FullName, "out");
+            var root = outside ? Path.Combine(sandbox.FullName, "other") : null;
+            foreach (var reservations in new PathReservations?[] { new(), null })
+            {
+                var result = FileCopy.Process([original], destination, reservations, default, null, sandbox.FullName,
+                    preserveRelativePaths: true, sourceRoots: [root]);
+                Assert.Empty(result.Files);
+                var error = Assert.Single(result.Notices);
+                Assert.False(error.Skipped);
+                Assert.Contains(outside ? "no safe relative path" : "needs a source folder", error.Reason);
+                Assert.False(Directory.Exists(destination));
+                Assert.Equal("keep source", File.ReadAllText(original));
+            }
+        }
+        finally { sandbox.Delete(recursive: true); }
+    }
+
     [Fact]
     public void PreviewDoesNotPlanAFileWhereAnEarlierCopyNeedsAFolder()
     {

@@ -24,10 +24,10 @@ public sealed partial class WorkflowGraph
 
     private bool UsesConditionalSchedule => ParentNetwork?.UsesConditionalSchedule ?? HasConditionalRouting;
 
-    private static bool MayAffectFileOrder(NodeCard node) =>
+    private static bool MayAffectExecutionOrder(NodeCard node) =>
         node.Boundary is not null || // A boundary can reach file operations on another canvas, even through a scalar port.
         node.Inputs.Concat(node.Outputs).Any(port => port.Type.IsFileFlow()) ||
-        (node.Network is { } child ? child.Nodes.Any(MayAffectFileOrder) : node.Definition.HasEffects);
+        (node.Network is { } child ? child.Nodes.Any(MayAffectExecutionOrder) : node.Definition.HasEffects || node.Definition.ReportsNotice);
 
     private IEnumerable<NodeCard> ConnectedNodes(IEnumerable<NodeCard> selection)
     {
@@ -113,7 +113,7 @@ public sealed partial class WorkflowGraph
         // Conditional routing anywhere in the project changes execution to terminal scheduling. A new
         // subnet can delay file work even in a disconnected component; the eager order check
         // cannot establish safety there. Isolated scalar work cannot reschedule file operations.
-        if (conditional && ConnectedNodes(selectedCards).Any(MayAffectFileOrder))
+        if (conditional && ConnectedNodes(selectedCards).Any(MayAffectExecutionOrder))
             throw new InvalidDataException("Cannot guarantee the workflow execution order after collapsing these nodes in a project with a Branch or On Failure node. Select nodes independent of file operations and subnet boundaries.");
         var original = this.CaptureData();
         var inside = indexes.Select(i => original.Nodes[i]).ToList();
@@ -141,7 +141,7 @@ public sealed partial class WorkflowGraph
             else if (toInside)
             {
                 var target = GraphPorts.Inputs(original.Nodes[link.To]).Single(p => p.Id == link.Target);
-                if (target.Parameter?.AcceptsAnyValueType == true)
+                if (target.AcceptsAnyType || target.Parameter?.AcceptsAnyValueType == true)
                     throw new InvalidDataException("Cannot create a subnet boundary for a polymorphic input. Select its source node too.");
                 var id = $"in-{++inputCount}";
                 NodeParameter? parameter = null;
@@ -159,7 +159,7 @@ public sealed partial class WorkflowGraph
             {
                 if (!exports.TryGetValue((link.From, link.Source), out var id))
                 {
-                    var source = GraphPorts.Outputs(original.Nodes[link.From]).Single(p => p.Id == link.Source);
+                    var source = cards[link.From].OutputPort(link.Source)!;
                     id = $"out-{++outputCount}";
                     exports.Add((link.From, link.Source), id);
                     innerLinks.Add(new(from, inside.Count, link.Source, GraphPorts.Boundary));

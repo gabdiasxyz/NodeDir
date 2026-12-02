@@ -3,8 +3,8 @@ namespace NodeDir.Core;
 public static class NodeRegistry
 {
     public static IReadOnlyList<NodeDefinition> All { get; } =
-    [GoToNode.Definition, ScanNode.Definition, SortNode.Definition, SelectRangeNode.Definition, CountFilesNode.Definition, DistinctFilesNode.Definition,
-        VariableNode.Definition, CreateFolderNode.Definition, CopyNode.Definition, RenameNode.Definition, RunQueueNode.Definition, RemoveNode.Definition,
+    [GoToNode.Definition, CompareFoldersNode.Definition, ScanNode.Definition, SortNode.Definition, SelectRangeNode.Definition, CountFilesNode.Definition, DistinctFilesNode.Definition,
+        VariableNode.Definition, BuildPathNode.Definition, CreateFolderNode.Definition, CopyNode.Definition, RenameNode.Definition, RunQueueNode.Definition, RemoveNode.Definition,
         InputNode.Definition, OutputNode.Definition, SplitNode.Definition, FileSetOperationsNode.Definition, ReadPropertyNode.Definition, AddNode.Definition, AggregateNode.Definition,
         ReadAttributeNode.Definition, SetAttributeNode.Definition, RemoveAttributeNode.Definition, HashFilesNode.Definition, ConcatNode.Definition,
         MultiplyNode.Definition, DivideNode.Definition, SubtractNode.Definition, FloorNode.Definition,
@@ -13,10 +13,12 @@ public static class NodeRegistry
         AndNode.Definition, OrNode.Definition, NotNode.Definition, ConvertNode.Definition, CompareNode.Definition, BranchNode.Definition,
         GroupNode.Definition, GroupSetOperationsNode.Definition, SelectGroupNode.Definition, GroupByAttributeNode.Definition, RenameGroupNode.Definition, FlattenGroupsNode.Definition,
         ForEachInNode.Definition, ForEachOutNode.Definition, ForEachMetadataNode.Definition,
-        ForLoopInNode.Definition, ForLoopOutNode.Definition, ForLoopMetadataNode.Definition, OnFailureNode.Definition];
+        ForLoopInNode.Definition, ForLoopOutNode.Definition, ForLoopMetadataNode.Definition, OnFailureNode.Definition, ThrowMessageNode.Definition];
 
     private static readonly Dictionary<string, NodeDefinition> ById = All.ToDictionary(node => node.Id);
 
     public static NodeDefinition Get(string id) => ById[id];
     public static bool Contains(string id) => ById.ContainsKey(id);
+    internal static bool TryGet(string id, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out NodeDefinition? definition) =>
+        ById.TryGetValue(id, out definition);
 }

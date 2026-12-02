@@ -72,6 +72,7 @@ internal static class RemoveNode
             PlannedRemovalAttributes = context.Preview is null ? [] : removedRows
                 .Select(row => (IReadOnlyList<KeyValuePair<string, string>>)input.AttributesAt(row).ToArray()).ToArray(),
             RowAttributes = input.RowAttributes?.Select(relatedRows),
+            FileRoots = input.RelatedFileRoots is { } roots ? relatedRows.Select(row => roots.GetValueOrDefault(input.Files[row])).ToArray() : null,
             PlannedFiles = input.PlannedRelatedSources is null ? null : plannedRelated,
             Attributes = FileAttributesMap.Remap(input, removed.Where(file => input.RelatedFiles?.ContainsKey(file) == true)
                 .Select(file => KeyValuePair.Create(file, input.RelatedFiles![file])))
