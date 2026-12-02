@@ -68,6 +68,11 @@
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,5 V3 H6 L8,5 H15 V14 H1 Z" />
         </DrawingImage.Drawing>
     </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.go-recursive">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,3 V1 H4 L6,3 H10 V7 H1 Z M3,7 V14 H8 M8,12 V10 H11 L13,12 H16 V16 H8 Z" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
     <DrawingImage x:Key="NodeIcon.scan">
         <DrawingImage.Drawing>
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M14,6 A5,5 0 1 1 4,6 A5,5 0 1 1 14,6 M5.5,9.5 L1,14" />
@@ -393,6 +398,7 @@
             <Trigger Property="Tag" Value="hash-files"><Setter Property="Source" Value="{StaticResource NodeIcon.hash-files}" /></Trigger>
             <Trigger Property="Tag" Value="flatten-groups"><Setter Property="Source" Value="{StaticResource NodeIcon.flatten-groups}" /></Trigger>
             <Trigger Property="Tag" Value="{x:Static core:SubnetTemplate.FindDuplicatesPaletteId}"><Setter Property="Source" Value="{StaticResource NodeIcon.find-duplicates}" /></Trigger>
+            <Trigger Property="Tag" Value="{x:Static core:SubnetTemplate.GoRecursivePaletteId}"><Setter Property="Source" Value="{StaticResource NodeIcon.go-recursive}" /></Trigger>
             <Trigger Property="Tag" Value="add"><Setter Property="Source" Value="{StaticResource NodeIcon.add}" /></Trigger>
             <Trigger Property="Tag" Value="subtract"><Setter Property="Source" Value="{StaticResource NodeIcon.subtract}" /></Trigger>
             <Trigger Property="Tag" Value="multiply"><Setter Property="Source" Value="{StaticResource NodeIcon.multiply}" /></Trigger>

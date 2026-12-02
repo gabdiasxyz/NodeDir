@@ -24,13 +24,13 @@ internal static class NodePaletteCatalog
 
     public static IReadOnlyList<NodeDefinition> Nodes { get; } =
         [..NodeRegistry.All.Where(node => !LoopScopes.IsBoundary(node.Id)), SubnetTemplate.MovePaletteEntry, SubnetTemplate.HasFilesPaletteEntry,
-            SubnetTemplate.FindDuplicatesPaletteEntry, .. LoopEntries];
+            SubnetTemplate.FindDuplicatesPaletteEntry, SubnetTemplate.GoRecursivePaletteEntry, .. LoopEntries];
 
     private static readonly Dictionary<string, NodeDefinition> ById = Nodes.ToDictionary(node => node.Id);
 
     public static IReadOnlyList<PaletteFolder> Folders { get; } =
     [
-        Folder("Files", "goto", "scan", "sort", "select-range", "count-files", "distinct-files", "file-set-operations", "compare-folders", SubnetTemplate.FindDuplicatesPaletteId),
+        Folder("Files", "goto", SubnetTemplate.GoRecursivePaletteId, "scan", "sort", "select-range", "count-files", "distinct-files", "file-set-operations", "compare-folders", SubnetTemplate.FindDuplicatesPaletteId),
         Folder("File Operations", "build-path", "create-folder", "copy", "rename", "remove", SubnetTemplate.MovePaletteId),
         Folder("File Groups", "group", "select-group", "group-by-attribute", "rename-group", "group-set-operations", "flatten-groups"),
         Folder("Attributes", "read-property", "read-attribute", "set-attribute", "remove-attribute", "hash-files"),

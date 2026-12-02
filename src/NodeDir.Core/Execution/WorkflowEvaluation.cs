@@ -320,7 +320,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                 CurrentEpoch = _epoch,
                 IsCurrentAtEpoch = IsCurrent,
                 FileKey = _keys.GetKey,
-                IsPreviewTreeEmpty = execute ? null : root => IsPreviewFolderEmpty(root, recursive: true),
+                IsPreviewTreeEmpty = execute ? null : IsPreviewFolderEmpty,
                 OutputTypes = data.Outputs.ToDictionary(p => p.Id, p => p.Type),
                 ExtraInputs = data.Definition.ExtraInputs?.Where(port => inputs.ContainsKey(port.Id))
                     .ToDictionary(port => port.Id, port => port.Type == PortType.Files
@@ -373,18 +373,19 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         if (_deferredMutation)
             throw new PreviewDeferredException(AfterDeferred);
         if ((_changedFolders.Count > 0 || _preview!.HasPlannedFolders) &&
-            IsPreviewFolderEmpty(_keys.GetFolderKey(folder), recursive: false))
+            IsPreviewFolderEmpty(_keys.GetFolderKey(folder), maxDepth: 0))
             return [];
         return FileNodes.ListFolder(folder);
     }
 
-    private bool IsPreviewFolderEmpty(string key, bool recursive)
+    private bool IsPreviewFolderEmpty(string key, int maxDepth)
     {
         if (_deferredMutation)
             throw new PreviewDeferredException(AfterDeferred);
         var prefix = Path.EndsInDirectorySeparator(key) ? key : key + Path.DirectorySeparatorChar;
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        if (_changedFolders.Contains(key) || (recursive && _changedFolders.Any(folder => folder.StartsWith(prefix, comparison))))
+        if (_changedFolders.Contains(key) || (maxDepth > 0 && _changedFolders.Any(folder =>
+            folder.StartsWith(prefix, comparison) && folder.AsSpan(prefix.Length).Count(Path.DirectorySeparatorChar) < maxDepth)))
             throw new PreviewDeferredException("An earlier node plans changes in this folder. Use Run to see the updated files.");
         var preview = _preview!;
         return preview.IsPlannedFolder(key) && (preview.IsResolvedVacated(key) || FileSafety.ReadAttributes(key) is null);

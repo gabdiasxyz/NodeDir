@@ -12,6 +12,7 @@
     <EmbeddedResource Include="Templates/Move.ndir" LogicalName="NodeDir.Move.ndir" />
     <EmbeddedResource Include="Templates/HasFiles.ndir" LogicalName="NodeDir.HasFiles.ndir" />
     <EmbeddedResource Include="Templates/FindDuplicates.ndir" LogicalName="NodeDir.FindDuplicates.ndir" />
+    <EmbeddedResource Include="Templates/GoRecursive.ndir" LogicalName="NodeDir.GoRecursive.ndir" />
   </ItemGroup>
 
 </Project>

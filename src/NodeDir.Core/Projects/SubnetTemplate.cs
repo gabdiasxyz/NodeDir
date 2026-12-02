@@ -8,6 +8,8 @@ public static class SubnetTemplate
     public const string HasFilesPaletteId = "template:" + HasFilesTemplateId;
     public const string FindDuplicatesTemplateId = "find-duplicates";
     public const string FindDuplicatesPaletteId = "template:" + FindDuplicatesTemplateId;
+    public const string GoRecursiveTemplateId = "go-recursive";
+    public const string GoRecursivePaletteId = "template:" + GoRecursiveTemplateId;
     public static NodeDefinition MovePaletteEntry { get; } = new(MovePaletteId, "Move", "Move files using an editable subnet",
         null, PortType.Files, [], _ => throw new InvalidOperationException("Insert the subnet template first."));
 
@@ -17,9 +19,13 @@ public static class SubnetTemplate
     public static NodeDefinition FindDuplicatesPaletteEntry { get; } = new(FindDuplicatesPaletteId, "Find Duplicates", "Select copies with identical file contents without deleting anything",
         PortType.Files, PortType.Files, [], _ => throw new InvalidOperationException("Insert the subnet template first."));
 
+    public static NodeDefinition GoRecursivePaletteEntry { get; } = new(GoRecursivePaletteId, "Go Recursive", "Read files from a local folder up to a maximum subfolder depth",
+        null, PortType.Files, [], _ => throw new InvalidOperationException("Insert the subnet template first."));
+
     public static SavedNode Move() => Load("Move");
     public static SavedNode HasFiles() => Load("HasFiles");
     public static SavedNode FindDuplicates() => Load("FindDuplicates");
+    public static SavedNode GoRecursive() => Load("GoRecursive");
 
     private static SavedNode Load(string resourceId)
     {

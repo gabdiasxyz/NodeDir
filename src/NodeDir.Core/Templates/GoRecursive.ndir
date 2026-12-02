@@ -1,0 +1,28 @@
+{
+  "version": 4,
+  "options": {},
+  "graph": {
+    "nodes": [
+      {
+        "kind": "subnet", "name": "Go Recursive", "templateId": "go-recursive", "parameters": { "folder": "", "max-depth": "0" },
+        "network": {
+          "nodes": [
+            { "kind": "input", "x": 0, "y": 0, "parameters": {}, "port": { "id": "folder", "label": "Folder", "type": "String",
+              "parameter": { "id": "folder", "label": "Folder", "type": "String", "defaultValue": "", "isFolder": true } } },
+            { "kind": "input", "x": 0, "y": 120, "parameters": {}, "port": { "id": "max-depth", "label": "Max Depth (-1 = Unlimited)", "type": "Number",
+              "parameter": { "id": "max-depth", "label": "Max Depth (-1 = Unlimited)", "type": "Number", "defaultValue": "0" } } },
+            { "kind": "compare-folders", "x": 260, "y": 0, "parameters": { "folder-a": "", "folder-b": "", "use-default-folder": "true" } },
+            { "kind": "output", "x": 620, "y": 0, "parameters": {}, "port": { "id": "files", "label": "Files", "type": "Files" } }
+          ],
+          "links": [
+            { "from": 0, "to": 2, "source": "port", "target": "folder-a" },
+            { "from": 0, "to": 2, "source": "port", "target": "folder-b" },
+            { "from": 1, "to": 2, "source": "port", "target": "max-depth" },
+            { "from": 2, "to": 3, "source": "common-a", "target": "port" }
+          ]
+        }
+      }
+    ],
+    "links": []
+  }
+}

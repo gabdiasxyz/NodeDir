@@ -236,7 +236,7 @@ public partial class MainWindow
         CloseNodePalette();
         var before = CaptureEdit();
         NodeCard? selected;
-        if (definition.Id is SubnetTemplate.MovePaletteId or SubnetTemplate.HasFilesPaletteId or SubnetTemplate.FindDuplicatesPaletteId)
+        if (definition.Id is SubnetTemplate.MovePaletteId or SubnetTemplate.HasFilesPaletteId or SubnetTemplate.FindDuplicatesPaletteId or SubnetTemplate.GoRecursivePaletteId)
         {
             if (_graph.Depth >= GraphData.MaxSubnetDepth)
                 return;
@@ -244,7 +244,8 @@ public partial class MainWindow
             {
                 SubnetTemplate.MovePaletteId => SubnetTemplate.Move(),
                 SubnetTemplate.HasFilesPaletteId => SubnetTemplate.HasFiles(),
-                _ => SubnetTemplate.FindDuplicates()
+                SubnetTemplate.FindDuplicatesPaletteId => SubnetTemplate.FindDuplicates(),
+                _ => SubnetTemplate.GoRecursive()
             };
             try { selected = _graph.AddSaved(template, (Vector)request.Location); }
             catch (System.IO.InvalidDataException error) { ReportError("Add Node", error); return; }

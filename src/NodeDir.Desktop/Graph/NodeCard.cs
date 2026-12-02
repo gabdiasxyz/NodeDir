@@ -43,6 +43,7 @@ public sealed class NodeCard : INotifyPropertyChanged
         SubnetTemplate.MoveTemplateId => SubnetTemplate.MovePaletteId,
         SubnetTemplate.HasFilesTemplateId => SubnetTemplate.HasFilesPaletteId,
         SubnetTemplate.FindDuplicatesTemplateId => SubnetTemplate.FindDuplicatesPaletteId,
+        SubnetTemplate.GoRecursiveTemplateId => SubnetTemplate.GoRecursivePaletteId,
         _ => Definition.Id
     };
     public BoundaryPort? Boundary { get; }

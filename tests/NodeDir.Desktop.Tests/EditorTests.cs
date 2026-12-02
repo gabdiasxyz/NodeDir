@@ -2017,10 +2017,12 @@ public sealed class EditorTests
         var expected = NodeRegistry.All.Where(node => !node.Id.StartsWith("for-each-", StringComparison.Ordinal) &&
                 !node.Id.StartsWith("for-loop-", StringComparison.Ordinal))
             .Append(SubnetTemplate.MovePaletteEntry).Append(SubnetTemplate.HasFilesPaletteEntry).Append(SubnetTemplate.FindDuplicatesPaletteEntry)
+            .Append(SubnetTemplate.GoRecursivePaletteEntry)
             .Concat(NodePaletteCatalog.LoopEntries);
         var folders = NodePaletteCatalog.Folders;
         Assert.Equal(expected.Select(node => node.Id).Order(StringComparer.Ordinal),
             folders.SelectMany(folder => folder.Nodes).Select(node => node.Id).Order(StringComparer.Ordinal));
+        Assert.Contains(SubnetTemplate.GoRecursivePaletteEntry, Assert.Single(folders, folder => folder.Name == "Files").Nodes);
         Assert.Equal(new[] { GraphPorts.Input, GraphPorts.Output }, Assert.Single(folders, folder => folder.Name == "Subnet").Nodes.Select(node => node.Id));
     }
 
@@ -2429,14 +2431,18 @@ public sealed class EditorTests
             ProjectFile.Save(project, new WorkflowGraph(), new(AutomaticPreview: false), folder.FullName);
             window.OpenProject(project);
             var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
-            var path = Insert("File Operations", "Build Path");
-            var comparison = Insert("Files", "Compare Folders");
-            var copy = Insert("File Operations", "Copy");
+            var path = Insert("Build Path");
+            var comparison = Insert("Compare Folders");
+            var copy = Insert("Copy");
             Assert.Equal(new[] { "base", "relative" }, path.Inputs.Select(port => port.Id));
             Assert.All(path.Inputs, port => Assert.Equal(PortType.String, port.Type));
             Assert.Equal(PortType.String, path.Output.Type);
             Assert.Equal(new[] { "only-a", "only-b", "common-a", "common-b" }, comparison.Outputs.Select(port => port.Id));
             Assert.All(comparison.Outputs, port => Assert.Equal(PortType.Files, port.Type));
+            Assert.Equal(PortType.Number, comparison.InputPort("max-depth")!.Type);
+            var comparePresenter = new ContentPresenter { Content = comparison,
+                ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
+            Assert.Equal("-1", FindParameterField(comparePresenter, "MAX DEPTH (-1 = UNLIMITED)").Text);
             Assert.True(graph.Connect(path.Output, comparison.InputPort("folder-a")!));
             Assert.True(graph.Connect(comparison.Outputs.Single(p => p.Id == "only-b"), copy.Input));
 
@@ -2457,17 +2463,67 @@ public sealed class EditorTests
             Assert.True(reloaded.Nodes.Last().Fields.Single(field => field.Definition.Id == "preserve-relative-paths").Checked);
             Assert.Equal("only-b", reloaded.Links.Last().From.Id);
 
-            NodeCard Insert(string category, string label)
+            NodeCard Insert(string label)
             {
                 window.OpenNodePalette(new Point(80, 100));
+                Assert.IsType<TextBox>(window.FindName("NodeSearch")).Text = label;
                 var matches = Assert.IsType<ListBox>(window.FindName("NodeMatches"));
-                ClickPaletteRow(matches, category);
                 ClickPaletteRow(matches, label);
                 return graph.Nodes.Last();
             }
         }
         finally
         {
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Fact]
+    public Task GoRecursivePaletteInsertsEditableSubnetWithFolderAndDepth() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        var window = new MainWindow();
+        try
+        {
+            var project = Path.Combine(folder.FullName, "recursive.ndir");
+            ProjectFile.Save(project, new WorkflowGraph(), new(AutomaticPreview: false), folder.FullName);
+            window.OpenProject(project);
+            window.OpenNodePalette(new Point(80, 100));
+            Assert.IsType<TextBox>(window.FindName("NodeSearch")).Text = "Go Recursive";
+            var matches = Assert.IsType<ListBox>(window.FindName("NodeMatches"));
+            ClickPaletteRow(matches, "Go Recursive");
+
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var recipe = Assert.Single(graph.Nodes);
+            Assert.Equal("go-recursive", recipe.TemplateId);
+            Assert.NotNull(recipe.Network);
+            Assert.Equal(PortType.Files, Assert.Single(recipe.Outputs).Type);
+            Assert.Equal(new[] { "folder", "max-depth" }, recipe.Fields.Select(field => field.Definition.Id));
+
+            var card = new ContentPresenter { Content = recipe, ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
+            var folderText = FindParameterField(card, "FOLDER");
+            var depthText = FindParameterField(card, "MAX DEPTH (-1 = UNLIMITED)");
+            Assert.Single(VisualDescendants(card).OfType<Button>(), button => button.Visibility == Visibility.Visible && Equals(button.Content, "Browse…"));
+            Assert.Equal("", folderText.Text);
+            Assert.Equal("0", depthText.Text);
+            folderText.Text = "./input";
+            depthText.Text = "1";
+            Assert.Equal("1", recipe.Fields[1].Value);
+
+            ClickAction(window, "Save");
+            var reloaded = Assert.Single(ProjectFile.Load(project).Graph.Nodes);
+            Assert.Equal(Path.Combine(folder.FullName, "input"), reloaded.Fields[0].Value);
+            Assert.Equal("1", reloaded.Fields[1].Value);
+
+            var movedFolder = Directory.CreateDirectory(Path.Combine(folder.FullName, "moved"));
+            var movedProject = Path.Combine(movedFolder.FullName, "recursive.ndir");
+            ProjectFile.Save(movedProject, graph, new(AutomaticPreview: false), folder.FullName);
+            Assert.Equal(reloaded.Fields[0].Value, Assert.Single(ProjectFile.Load(movedProject).Graph.Nodes).Fields[0].Value);
+        }
+        finally
+        {
+            ClickAction(window, "Save");
             window.Close();
             folder.Delete(recursive: true);
         }
@@ -2914,7 +2970,7 @@ public sealed class EditorTests
                     Assert.NotNull(Assert.IsType<Image>(dialog.FindName("ApplicationIcon")).Source);
                     Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(dialog.FindName("TitleText")).FontWeight);
                     var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
-                    Assert.Equal("NodeDir version 0.0.021", message.Text);
+                    Assert.Equal("NodeDir version 0.0.022", message.Text);
                     Assert.Equal(FontWeights.Normal, message.FontWeight);
                     var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
                     Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);
@@ -3258,7 +3314,8 @@ public sealed class EditorTests
                     (kind, move.Network!.Nodes.First(node => node.Definition.Id == kind), NodeRegistry.Get(kind))))
                 .Append(("move", move, SubnetTemplate.MovePaletteEntry))
                 .Append(("has-files", graph.AddSaved(SubnetTemplate.HasFiles(), default), SubnetTemplate.HasFilesPaletteEntry))
-                .Append(("find-duplicates", graph.AddSaved(SubnetTemplate.FindDuplicates(), default), SubnetTemplate.FindDuplicatesPaletteEntry)))
+                .Append(("find-duplicates", graph.AddSaved(SubnetTemplate.FindDuplicates(), default), SubnetTemplate.FindDuplicatesPaletteEntry))
+                .Append(("go-recursive", graph.AddSaved(SubnetTemplate.GoRecursive(), default), SubnetTemplate.GoRecursivePaletteEntry)))
             {
                 var title = new ContentPresenter { Content = node, ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
                 var palette = new ContentPresenter { Content = entry, ContentTemplate = matches.ItemTemplate };

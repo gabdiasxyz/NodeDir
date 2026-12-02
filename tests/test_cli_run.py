@@ -69,6 +69,45 @@ class ProjectRunTests(unittest.TestCase):
         self.assertEqual(b'add this file', incoming.read_bytes())
         self.assertEqual(b'original contents', self.original.read_bytes())
 
+    def test_go_recursive_saved_recipe_copies_only_files_within_depth(self):
+        first = self.source / 'nested' / 'new.txt'
+        deep = first.parent / 'deep' / 'excluded.txt'
+        deep.parent.mkdir(parents=True)
+        first.write_bytes(b'in scope')
+        deep.write_bytes(b'out of scope')
+        template_path = ROOT / 'src/NodeDir.Core/Templates/GoRecursive.ndir'
+        template = json.loads(template_path.read_text(encoding='utf-8'))['graph']['nodes'][0]
+        self.assertEqual('0', template['parameters']['max-depth'])
+        template['parameters']['folder'] = './input'
+        template['parameters']['max-depth'] = '1'
+
+        before = self.save([template, node('copy', './output', **{'preserve-relative-paths': 'true'})],
+                           [link(0, 1)], version=4)
+        result = self.run_cli('run', self.project)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual('', result.stderr)
+        self.assertEqual({'nested/new.txt', 'original.txt'},
+                         {path.relative_to(self.output).as_posix() for path in self.output.rglob('*') if path.is_file()})
+        self.assertEqual(b'in scope', (self.output / 'nested' / 'new.txt').read_bytes())
+        self.assertEqual(b'out of scope', deep.read_bytes())
+        self.assertEqual(before, self.project.read_bytes())
+
+    def test_go_recursive_root_only_selects_same_first_file_as_go_to(self):
+        self.original.rename(self.source / 'a.txt')
+        (self.source / 'Z.txt').write_bytes(b'ordinal first')
+        template_path = ROOT / 'src/NodeDir.Core/Templates/GoRecursive.ndir'
+        template = json.loads(template_path.read_text(encoding='utf-8'))['graph']['nodes'][0]
+        template['parameters'].update(folder='./input', **{'max-depth': '0'})
+        for source, destination in [(node('goto', './input'), 'goto'), (template, 'recursive')]:
+            with self.subTest(source=destination):
+                before = self.save([source, node('select-range', '0', end='0'), node('copy', destination)],
+                                   [link(0, 1), link(1, 2)], version=4)
+                result = self.run_cli('run', self.project)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual('', result.stderr)
+                self.assertEqual(['Z.txt'], [path.name for path in (self.folder / destination).iterdir()])
+                self.assertEqual(before, self.project.read_bytes())
+
     def test_find_duplicates_saved_recipe_returns_ordered_copies_and_subtracts_them(self):
         self.original.rename(self.source / 'unique.txt')
         payloads = {'1.txt': b'abc', '2.txt': b'other', '3.txt': b'other', '4.txt': b'abc', '5.txt': b'abc',

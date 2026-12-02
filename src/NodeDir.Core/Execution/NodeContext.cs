@@ -12,7 +12,7 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
     internal IReadOnlyDictionary<string, ValueSeries> SeriesInputs { get; init; } = new Dictionary<string, ValueSeries>();
     internal int FileSelectionEpoch { get; init; }
     internal Func<string, string>? FileKey { get; init; }
-    internal Func<string, bool>? IsPreviewTreeEmpty { get; init; }
+    internal Func<string, int, bool>? IsPreviewTreeEmpty { get; init; }
     internal int CurrentEpoch { get; init; }
     internal Func<string, int, bool>? IsCurrentAtEpoch { get; init; }
     internal IReadOnlyDictionary<string, PortType> OutputTypes { get; init; } = new Dictionary<string, PortType>();

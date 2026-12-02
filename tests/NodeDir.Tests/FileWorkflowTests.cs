@@ -78,6 +78,124 @@ public class FileWorkflowTests
         Assert.Equal([bFirst, bLast], result.Ports["common-b"].Files);
     }
 
+    [Theory]
+    [InlineData("0", 1)]
+    [InlineData("1", 2)]
+    [InlineData("-1", 3)]
+    public void CompareFoldersLimitsBothTreesByFolderDepth(string depth, int count)
+    {
+        using var fixture = new FolderFixture();
+        var a = new[] { fixture.File("a", "a.txt"), fixture.File("a/sub", "a.txt"), fixture.File("a/sub/deep", "a.txt") };
+        var b = new[] { fixture.File("b", "b.txt"), fixture.File("b/sub", "b.txt"), fixture.File("b/sub/deep", "b.txt") };
+        var graph = new GraphData([new("compare-folders", 0, 0, new()
+            { ["folder-a"] = "a", ["folder-b"] = "b", ["max-depth"] = depth })], []);
+
+        foreach (var result in new[] { WorkflowRunner.Preview(graph, fixture.Root, fixture.Root)[0],
+                     WorkflowRunner.Run(graph, fixture.Root, fixture.Root)[0] })
+        {
+            Assert.Null(result.Error);
+            Assert.Equal(a.Take(count), result.Files);
+            Assert.Equal(b.Take(count), result.Ports["only-b"].Files);
+        }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("-2")]
+    [InlineData("1.5")]
+    [InlineData("2147483648")]
+    [InlineData("bad")]
+    public void CompareFoldersRejectsInvalidDepthBeforeLookingUpFolders(string depth)
+    {
+        using var fixture = new FolderFixture();
+        var graph = new GraphData([new("compare-folders", 0, 0, new()
+            { ["folder-a"] = "missing-a", ["folder-b"] = "missing-b", ["max-depth"] = depth })], []);
+        Assert.Contains("Max Depth", WorkflowRunner.Preview(graph, fixture.Root, fixture.Root)[0].Error);
+    }
+
+    [Fact]
+    public void CompareFoldersReadsOneCanonicalTreeButPreservesBothSidePaths()
+    {
+        using var fixture = new FolderFixture();
+        var original = fixture.File("input/sub", "example.txt");
+        var root = Path.Combine(fixture.Root, "input");
+        var alias = Path.Combine(fixture.Root, "alias");
+        if (OperatingSystem.IsWindows())
+        {
+            using var junction = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/d /c mklink /j \"{alias}\" \"{root}\"")
+                { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!;
+            Assert.True(junction.WaitForExit(5000));
+            Assert.Equal(0, junction.ExitCode);
+        }
+        else
+            Directory.CreateSymbolicLink(alias, root);
+        try
+        {
+            var checkedTrees = new List<string>();
+            var result = CompareFoldersNode.Definition.Evaluate(new(fixture.Root, fixture.Root,
+                new Dictionary<string, string> { ["folder-a"] = "input", ["folder-b"] = "./alias" },
+                null, new PathReservations(), default)
+            {
+                IsPreviewTreeEmpty = (folder, _) => { checkedTrees.Add(folder); return false; }
+            });
+            Assert.Equal([root], checkedTrees);
+            Assert.Empty(result.Files);
+            Assert.Empty(result.Ports["only-b"].Files);
+            Assert.Equal([original], result.Ports["common-a"].Files);
+            Assert.Equal(root, result.Ports["common-a"].FileRootAt(0));
+            Assert.Equal([Path.Combine(alias, "sub", "example.txt")], result.Ports["common-b"].Files);
+            Assert.Equal(alias, result.Ports["common-b"].FileRootAt(0));
+        }
+        finally { Directory.Delete(alias); }
+    }
+
+    [Fact]
+    public void CompareFoldersDriveRootAliasesRequestOnlyOneTraversal()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        var root = Path.GetPathRoot(Environment.SystemDirectory)!;
+        var checkedTrees = CompareFoldersTraversalRoots(root.ToUpperInvariant(), root.ToLowerInvariant());
+        Assert.Equal([root.ToUpperInvariant()], checkedTrees);
+    }
+
+    [Fact]
+    public void CompareFoldersDoesNotEquateKeysWithDifferentSubfolderCasing()
+    {
+        using var fixture = new FolderFixture();
+        var a = Path.Combine(fixture.Root, "Folder");
+        var b = Path.Combine(fixture.Root, "folder");
+        Assert.Equal([a, b], CompareFoldersTraversalRoots(a, b));
+    }
+
+    private static string[] CompareFoldersTraversalRoots(string a, string b)
+    {
+        var checkedTrees = new List<string>();
+        var result = CompareFoldersNode.Definition.Evaluate(new(a, Path.GetDirectoryName(a) ?? a,
+            new Dictionary<string, string> { ["folder-a"] = a, ["folder-b"] = b }, null, new PathReservations(), default)
+        {
+            IsPreviewTreeEmpty = (folder, _) => { checkedTrees.Add(folder); return true; }
+        });
+        Assert.Null(result.Error);
+        return checkedTrees.ToArray();
+    }
+
+    [Fact]
+    public void CompareFoldersDefaultFolderFallbackIsExplicitAndOnlyAppliesWhenBothInputsAreBlank()
+    {
+        using var fixture = new FolderFixture();
+        var original = fixture.File("default", "example.txt");
+        var defaultFolder = Path.Combine(fixture.Root, "default");
+        var parameters = new Dictionary<string, string> { ["folder-a"] = " ", ["folder-b"] = "" };
+        var graph = new GraphData([new("compare-folders", 0, 0, parameters)], []);
+
+        Assert.Contains("Enter paths", WorkflowRunner.Preview(graph, defaultFolder, fixture.Root)[0].Error);
+        parameters["use-default-folder"] = "true";
+        Assert.Equal([original], WorkflowRunner.Preview(graph, defaultFolder, fixture.Root)[0].Ports["common-a"].Files);
+        parameters["folder-a"] = "default";
+        Assert.Contains("Enter paths", WorkflowRunner.Preview(graph, defaultFolder, fixture.Root)[0].Error);
+    }
+
     [Fact]
     public void CompareFoldersDefersAfterAnEarlierCopyPlansAFileInANewDescendant()
     {
@@ -92,6 +210,75 @@ public class FileWorkflowTests
         Assert.False(Directory.Exists(Path.Combine(fixture.Root, "a", "new")));
         Assert.Equal([Path.Combine(fixture.Root, "a", "new", "deep", Path.GetFileName(source))],
             WorkflowRunner.Run(graph, fixture.Root, fixture.Root)[2].Files);
+    }
+
+    [Theory]
+    [InlineData("1", false)]
+    [InlineData("2", true)]
+    public void CompareFoldersPreviewDefersOnlyForInScopePlannedFiles(string depth, bool deferred)
+    {
+        using var fixture = new FolderFixture();
+        fixture.File("source", "new.txt");
+        var existing = fixture.File("a", "existing.txt");
+        var graph = new GraphData([Node("goto", "source"), Node("copy", "a/new/deep"),
+            new("compare-folders", 0, 0, new() { ["folder-a"] = "a", ["folder-b"] = "./a", ["max-depth"] = depth })],
+            [new(0, 1, "files", "files")]);
+
+        var result = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root)[2];
+        Assert.Equal(deferred, result.PreviewDeferred);
+        if (!deferred)
+        {
+            Assert.Null(result.Error);
+            Assert.Equal([existing], result.Ports["common-a"].Files);
+        }
+        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "a", "new")));
+    }
+
+    [Fact]
+    public void GoRecursiveDefaultDepthReadsOnlyTheRootOfTheGoToFallback()
+    {
+        using var fixture = new FolderFixture();
+        var rootFile = fixture.File("default", "root.txt");
+        fixture.File("default/child", "child.txt");
+        var defaultFolder = Path.Combine(fixture.Root, "default");
+        var graph = new GraphData([SubnetTemplate.GoRecursive()], []);
+
+        foreach (var result in new[] { WorkflowRunner.Preview(graph, defaultFolder, fixture.Root)[0],
+                     WorkflowRunner.Run(graph, defaultFolder, fixture.Root)[0] })
+        {
+            Assert.Null(result.Error);
+            Assert.Equal([rootFile], result.Files);
+        }
+    }
+
+    [Fact]
+    public void GoRecursiveExplicitDepthPreservesRelativePathsForCopy()
+    {
+        using var fixture = new FolderFixture();
+        var rootFile = fixture.File("default", "root.txt");
+        var childFile = fixture.File("default/child", "child.txt", "from child");
+        fixture.File("default/child/deep", "excluded.txt");
+        Directory.CreateDirectory(Path.Combine(fixture.Root, "default", "empty"));
+        var defaultFolder = Path.Combine(fixture.Root, "default");
+        var graph = new GraphData([SubnetTemplate.GoRecursive(),
+            new("copy", 0, 0, new() { ["value"] = "out", ["preserve-relative-paths"] = "true" })], [new(0, 1, "files", "files")]);
+        graph.Nodes[0].Parameters["max-depth"] = "1";
+        var output = Path.Combine(fixture.Root, "out");
+        var copiedChild = Path.Combine(output, "child", "child.txt");
+        var copiedRoot = Path.Combine(output, "root.txt");
+
+        var preview = WorkflowRunner.Preview(graph, defaultFolder, fixture.Root);
+        Assert.Equal([childFile, rootFile], preview[0].Files);
+        Assert.Equal([copiedChild, copiedRoot], preview[1].Files);
+        Assert.False(Directory.Exists(output));
+
+        var run = WorkflowRunner.Run(graph, defaultFolder, fixture.Root);
+        Assert.Equal(preview[0].Files, run[0].Files);
+        Assert.Equal(preview[1].Files, run[1].Files);
+        Assert.Equal("from child", File.ReadAllText(copiedChild));
+        Assert.True(File.Exists(childFile));
+        Assert.False(Directory.Exists(Path.Combine(output, "empty")));
+        Assert.False(Directory.Exists(Path.Combine(output, "child", "deep")));
     }
 
     [Fact]
