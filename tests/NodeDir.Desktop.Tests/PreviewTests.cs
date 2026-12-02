@@ -61,6 +61,29 @@ public sealed class PreviewTests
     }
 
     [Fact]
+    public void FindDuplicatesRendersFlatFileRowsWithTheirHashesInPreview()
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-find-duplicates-preview-");
+        try
+        {
+            foreach (var name in new[] { "original.txt", "second.txt", "third.txt" })
+                File.WriteAllText(Path.Combine(folder.FullName, name), "abc");
+            var graph = new WorkflowGraph();
+            var source = graph.Add(NodeKind.GoTo);
+            source.Value = folder.FullName;
+            var duplicates = graph.AddSaved(SubnetTemplate.FindDuplicates(), default);
+            Assert.True(graph.Connect(source.Output, duplicates.InputPort("files")!));
+
+            var result = graph.Capture(folder.FullName)()[duplicates].Ports["duplicates"];
+            var rows = PreviewTree.Format(result).Where(row => row.Suffix.Length > 0).ToArray();
+            Assert.Equal(["second.txt", "third.txt"], rows.Select(row => row.Name));
+            Assert.All(rows, row => Assert.Equal(" ( Hash = BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD )", row.Suffix));
+            Assert.Equal(3, folder.GetFiles().Length);
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
     public async Task LatestPreviewCanFinishWhileSupersededIoIsStillBlocked()
     {
         var runner = new PreviewRunner();

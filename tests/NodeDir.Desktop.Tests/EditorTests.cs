@@ -2015,7 +2015,8 @@ public sealed class EditorTests
     {
         var expected = NodeRegistry.All.Where(node => !node.Id.StartsWith("for-each-", StringComparison.Ordinal) &&
                 !node.Id.StartsWith("for-loop-", StringComparison.Ordinal))
-            .Append(SubnetTemplate.MovePaletteEntry).Append(SubnetTemplate.HasFilesPaletteEntry).Concat(NodePaletteCatalog.LoopEntries);
+            .Append(SubnetTemplate.MovePaletteEntry).Append(SubnetTemplate.HasFilesPaletteEntry).Append(SubnetTemplate.FindDuplicatesPaletteEntry)
+            .Concat(NodePaletteCatalog.LoopEntries);
         var folders = NodePaletteCatalog.Folders;
         Assert.Equal(expected.Select(node => node.Id).Order(StringComparer.Ordinal),
             folders.SelectMany(folder => folder.Nodes).Select(node => node.Id).Order(StringComparer.Ordinal));
@@ -2376,22 +2377,42 @@ public sealed class EditorTests
         Assert.Equal("false", preview[boolean].Scalar);
     });
 
-    [Fact]
-    public Task PaletteInsertsHasFilesAsAnEditableSubnet() => RunOnSta(() =>
+    [Theory]
+    [InlineData("Has Files", "has-files", PortType.Boolean)]
+    [InlineData("Find Duplicates", "duplicates", PortType.Files)]
+    public Task PaletteInsertsEditableSubnetWithTypedPorts(string name, string output, PortType outputType) => RunOnSta(() =>
     {
         var window = new MainWindow();
         try
         {
             var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
             window.OpenNodePalette(new Point(80, 100));
-            Assert.IsType<TextBox>(window.FindName("NodeSearch")).Text = "has files";
+            Assert.IsType<TextBox>(window.FindName("NodeSearch")).Text = name;
             var matches = Assert.IsType<ListBox>(window.FindName("NodeMatches"));
-            var definition = Assert.Single(matches.Items.Cast<NodeDefinition>(), entry => entry.Name == "Has Files");
+            var definition = Assert.Single(matches.Items.Cast<NodeDefinition>(), entry => entry.Name == name);
             ClickPaletteRow(matches, definition.Name);
             var node = Assert.Single(graph.Nodes);
             Assert.NotNull(node.Network);
             Assert.Equal(PortType.Files, node.InputPort("files")!.Type);
-            Assert.Equal(PortType.Boolean, node.OutputPort("has-files")!.Type);
+            Assert.Equal(outputType, node.OutputPort(output)!.Type);
+            if (name == "Find Duplicates")
+            {
+                var card = new ContentPresenter { Content = node, ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
+                Arrange(card);
+                var check = Assert.Single(VisualDescendants(card).OfType<CheckBox>(), box => box.Visibility == Visibility.Visible);
+                Assert.Equal("INCLUDE ORIGINAL", Assert.Single(VisualDescendants(check).OfType<TextBlock>()).Text);
+                Assert.False(check.IsChecked);
+                check.IsChecked = true;
+                Assert.Equal("true", graph.CaptureData().Nodes[0].Parameters["include-original"]);
+            }
+            window.OpenNodePalette(new Point(540, 100));
+            Assert.IsType<TextBox>(window.FindName("NodeSearch")).Text = name;
+            ClickPaletteRow(matches, definition.Name);
+            var condition = node.Network!.Nodes.Single(child => child.Definition.Id == "compare").Fields.Single(field => field.Definition.Id == "condition");
+            var otherCondition = graph.Nodes[1].Network!.Nodes.Single(child => child.Definition.Id == "compare").Fields.Single(field => field.Definition.Id == "condition");
+            var original = otherCondition.Value;
+            condition.Value = "InputA > 42";
+            Assert.Equal(original, otherCondition.Value);
         }
         finally { window.Close(); }
     });
@@ -2837,7 +2858,7 @@ public sealed class EditorTests
                     Assert.NotNull(Assert.IsType<Image>(dialog.FindName("ApplicationIcon")).Source);
                     Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(dialog.FindName("TitleText")).FontWeight);
                     var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
-                    Assert.Equal("NodeDir version 0.0.019", message.Text);
+                    Assert.Equal("NodeDir version 0.0.020", message.Text);
                     Assert.Equal(FontWeights.Normal, message.FontWeight);
                     var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
                     Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);
@@ -3180,7 +3201,8 @@ public sealed class EditorTests
                 .Concat(new[] { GraphPorts.Input, GraphPorts.Output }.Select(kind =>
                     (kind, move.Network!.Nodes.First(node => node.Definition.Id == kind), NodeRegistry.Get(kind))))
                 .Append(("move", move, SubnetTemplate.MovePaletteEntry))
-                .Append(("has-files", graph.AddSaved(SubnetTemplate.HasFiles(), default), SubnetTemplate.HasFilesPaletteEntry)))
+                .Append(("has-files", graph.AddSaved(SubnetTemplate.HasFiles(), default), SubnetTemplate.HasFilesPaletteEntry))
+                .Append(("find-duplicates", graph.AddSaved(SubnetTemplate.FindDuplicates(), default), SubnetTemplate.FindDuplicatesPaletteEntry)))
             {
                 var title = new ContentPresenter { Content = node, ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
                 var palette = new ContentPresenter { Content = entry, ContentTemplate = matches.ItemTemplate };

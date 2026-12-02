@@ -23,16 +23,17 @@ internal static class NodePaletteCatalog
     ];
 
     public static IReadOnlyList<NodeDefinition> Nodes { get; } =
-        [..NodeRegistry.All.Where(node => !LoopScopes.IsBoundary(node.Id)), SubnetTemplate.MovePaletteEntry, SubnetTemplate.HasFilesPaletteEntry, .. LoopEntries];
+        [..NodeRegistry.All.Where(node => !LoopScopes.IsBoundary(node.Id)), SubnetTemplate.MovePaletteEntry, SubnetTemplate.HasFilesPaletteEntry,
+            SubnetTemplate.FindDuplicatesPaletteEntry, .. LoopEntries];
 
     private static readonly Dictionary<string, NodeDefinition> ById = Nodes.ToDictionary(node => node.Id);
 
     public static IReadOnlyList<PaletteFolder> Folders { get; } =
     [
-        Folder("Files", "goto", "scan", "sort", "select-range", "count-files", "distinct-files", "file-set-operations"),
+        Folder("Files", "goto", "scan", "sort", "select-range", "count-files", "distinct-files", "file-set-operations", SubnetTemplate.FindDuplicatesPaletteId),
         Folder("File Operations", "create-folder", "copy", "rename", "remove", SubnetTemplate.MovePaletteId),
-        Folder("File Groups", "group", "select-group", "group-by-attribute", "rename-group", "group-set-operations"),
-        Folder("Attributes", "read-property", "read-attribute", "set-attribute", "remove-attribute"),
+        Folder("File Groups", "group", "select-group", "group-by-attribute", "rename-group", "group-set-operations", "flatten-groups"),
+        Folder("Attributes", "read-property", "read-attribute", "set-attribute", "remove-attribute", "hash-files"),
         Folder("Logic", "add", "subtract", "multiply", "divide", "modulo", "min", "max", "abs", "floor", "aggregate"),
         Folder("Conditional", "compare", "split", "branch", "is-string", "is-number", "is-bool", "and", "or", "not", SubnetTemplate.HasFilesPaletteId),
         Folder("String", "concat", "regex", "format-string", "trim-string"),

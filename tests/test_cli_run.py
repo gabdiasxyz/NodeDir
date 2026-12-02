@@ -42,6 +42,42 @@ class ProjectRunTests(unittest.TestCase):
     def copy_graph(self):
         return [node('goto', './input'), node('copy', './output')], [link(0, 1)]
 
+    def test_find_duplicates_saved_recipe_returns_ordered_copies_and_subtracts_them(self):
+        self.original.rename(self.source / 'unique.txt')
+        payloads = {'1.txt': b'abc', '2.txt': b'other', '3.txt': b'other', '4.txt': b'abc', '5.txt': b'abc',
+                    'unique.txt': b'original contents'}
+        for name, data in payloads.items():
+            (self.source / name).write_bytes(data)
+        template_path = ROOT / 'src/NodeDir.Core/Templates/FindDuplicates.ndir'
+        template = json.loads(template_path.read_text(encoding='utf-8'))['graph']['nodes'][0]
+        self.assertEqual('false', template['parameters']['include-original'])
+
+        def boundary(kind, label):
+            return {'kind': kind, 'parameters': {}, 'port': {'id': label.lower(), 'label': label, 'type': 'Files'}}
+
+        difference = {'kind': 'subnet', 'name': 'Keep Originals', 'parameters': {}, 'network': {
+            'nodes': [boundary('input', 'A'), boundary('input', 'B'),
+                      {'kind': 'file-set-operations', 'parameters': {'operation': '3'}}, boundary('output', 'Remaining')],
+            'links': [link(0, 2, 'port'), link(1, 2, 'port', 'files-b'), link(2, 3, 'files', 'port')]}}
+        nodes = [node('goto', './input'), {'kind': 'file-set-operations', 'parameters': {}}, template, difference]
+        links = [link(0, 1), link(0, 1, 'files', 'files-b'), link(1, 2), link(1, 3, 'files', 'a'), link(2, 3, 'duplicates', 'b')]
+        for include, duplicates, remaining in [('false', ['3.txt', '4.txt', '5.txt'], ['1.txt', '2.txt', 'unique.txt']),
+                                                ('true', ['1.txt', '2.txt', '3.txt', '4.txt', '5.txt'], ['unique.txt'])]:
+            with self.subTest(include_original=include):
+                template['parameters']['include-original'] = include
+                before = self.save(nodes, links, version=4)
+                result = self.run_cli('run', self.project)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual('', result.stderr)
+                lines = result.stdout.splitlines()
+                for label, expected in [('Find Duplicates (node 3) / Duplicates', duplicates),
+                                        ('Keep Originals (node 4) / Remaining', remaining)]:
+                    unit = 'file' if len(expected) == 1 else 'files'
+                    start = lines.index(f'{label}: {len(expected)} {unit} output.') + 1
+                    self.assertEqual([f'  {self.source / name}' for name in expected], lines[start:start + len(expected)])
+                self.assertEqual(payloads, {file.name: file.read_bytes() for file in self.source.iterdir()})
+                self.assertEqual(before, self.project.read_bytes())
+
     def test_for_each_reports_partial_failure_and_keeps_successful_files(self):
         self.output.mkdir()
         (self.output / 'original.txt').write_bytes(b'occupied')

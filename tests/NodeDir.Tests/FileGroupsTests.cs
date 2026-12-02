@@ -6,6 +6,178 @@ public sealed class FileGroupsTests : IDisposable
 {
     private readonly DirectoryInfo _folder = Directory.CreateTempSubdirectory("nodedir-groups-");
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FindDuplicatesPreservesInputOrderAndCanBeSubtracted(bool includeOriginal)
+    {
+        var a = Write("input/a.txt", "abc");
+        var b = Write("input/b.bin", "other");
+        var c = Write("input/c.txt", "other");
+        var d = Write("input/d.bin", "abc");
+        var e = Write("input/e.txt", "abc");
+        var unique = Write("input/unique.txt", "unique");
+        var solo = Write("single/solo.txt", "solo");
+        var template = SubnetTemplate.FindDuplicates();
+        Assert.Equal("false", template.Parameters["include-original"]);
+        if (includeOriginal)
+            template.Parameters["include-original"] = "true";
+        var graph = new GraphData([Node("goto", "input"), Set("Tag", "String", "preserved"), Node("file-set-operations"), template,
+            Node("file-set-operations") with { Parameters = new() { ["operation"] = "3" } }],
+            [Files(0, 1), Files(1, 2), new(1, 2, "files", "files-b"), Files(2, 3), Files(2, 4), new(3, 4, "duplicates", "files-b")]);
+        var path = Path.Combine(_folder.FullName, "find-duplicates.ndir");
+        ProjectFile.Save(path, graph, new(), _folder.FullName);
+        var saved = ProjectFile.Load(path).Graph;
+
+        foreach (var results in new[] { Preview(saved), Run(saved) })
+        {
+            var output = results[3].Ports["duplicates"];
+            Assert.Null(output.Error);
+            Assert.False(output.IsInactive);
+            Assert.Empty(output.Groups);
+            Assert.Equal(includeOriginal ? [a, b, c, d, e] : new[] { c, d, e }, output.Files);
+            Assert.Equal(includeOriginal ? [unique] : new[] { a, b, unique }, results[4].Files);
+            for (var row = 0; row < output.Files.Count; row++)
+            {
+                Assert.IsType<string>(output.AttributeAt("Hash", row));
+                Assert.Equal("preserved", output.AttributeAt("Tag", row));
+            }
+            Assert.Empty(results.Values.SelectMany(result => result.PlannedRemovals));
+        }
+
+        foreach (var folder in new[] { "single", "empty" })
+        {
+            _folder.CreateSubdirectory(folder);
+            var noMatches = new GraphData([Node("goto", folder), Node("file-set-operations"), template],
+                [Files(0, 1), new(0, 1, "files", "files-b"), Files(1, 2)]);
+            foreach (var results in new[] { Preview(noMatches), Run(noMatches) })
+            {
+                var output = results[2].Ports["duplicates"];
+                Assert.Null(output.Error);
+                Assert.False(output.IsInactive);
+                Assert.Empty(output.Files);
+            }
+        }
+        Assert.Equal(["abc", "other", "other", "abc", "abc", "unique", "solo"], new[] { a, b, c, d, e, unique, solo }.Select(File.ReadAllText));
+    }
+
+    [Fact]
+    public void FindDuplicatesDefersPreviewForAValidWindowsTildeName()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        Write("source/a.txt", "duplicate");
+        var tilde = Write("source/literal~name.txt", "duplicate");
+        var graph = new GraphData([Node("goto", "source"), Node("hash-files"), SubnetTemplate.FindDuplicates()],
+            [Files(0, 1), Files(0, 2)]);
+
+        var preview = Preview(graph);
+        Assert.True(preview[1].PreviewDeferred);
+        Assert.True(preview[2].Ports["duplicates"].PreviewDeferred);
+        Assert.Contains("Use Run", preview[1].Error);
+        Assert.Equal([tilde], Run(graph)[2].Ports["duplicates"].Files);
+    }
+
+    [Fact]
+    public void FindDuplicatesDoesNotSuggestAFileSymlinkAsADuplicate()
+    {
+        var original = Write("source/a.txt", "duplicate");
+        var target = Write("other/target.txt", "duplicate");
+        var link = Path.Combine(_folder.FullName, "source", "link.txt");
+        try { File.CreateSymbolicLink(link, target); }
+        catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows()) { return; }
+        catch (IOException error) when (OperatingSystem.IsWindows() && (error.HResult & 0xffff) == 1314) { return; }
+
+        var graph = new GraphData([Node("goto", "source"), Node("hash-files"), SubnetTemplate.FindDuplicates()],
+            [Files(0, 1), Files(0, 2)]);
+        var run = Run(graph);
+        Assert.Empty(run[2].Ports["duplicates"].Files);
+        Assert.Equal([original], run[1].Files);
+        var rejection = Assert.Single(run[1].Effect!.Diagnostics);
+        Assert.Equal(link, rejection.Path);
+        Assert.False(rejection.Skipped);
+        Assert.Contains("link", rejection.Reason);
+
+        var preview = Preview(graph);
+        Assert.True(preview[1].PreviewDeferred);
+        Assert.True(preview[2].Ports["duplicates"].PreviewDeferred);
+        Assert.Empty(preview[2].Ports["duplicates"].Files);
+    }
+
+    [Fact]
+    public void FindDuplicatesObservingCopyDoesNotReorderAnEarlierBackupAfterRemove()
+    {
+        var a = Write("source/a.txt", "duplicate");
+        var b = Write("source/b.txt", "duplicate");
+        var graph = new GraphData([Node("goto", "source"), Node("copy", "backup"), Node("remove"), SubnetTemplate.FindDuplicates()],
+            [Files(0, 1), Files(0, 2), Files(1, 3)]);
+
+        var preview = Preview(graph);
+        Assert.Equal(2, preview[1].Effect?.Succeeded);
+        Assert.Equal([a, b], preview[2].PlannedRemovals);
+        Assert.True(preview[3].Ports["duplicates"].PreviewDeferred);
+        Assert.False(Directory.Exists(Path.Combine(_folder.FullName, "backup")));
+        Assert.True(File.Exists(a));
+        Assert.True(File.Exists(b));
+
+        var run = Run(graph);
+        Assert.Equal(2, run[1].Effect?.Succeeded);
+        Assert.Equal(2, run[2].Effect?.Succeeded);
+        Assert.False(File.Exists(a));
+        Assert.False(File.Exists(b));
+        var backupA = Path.Combine(_folder.FullName, "backup", "a.txt");
+        var backupB = Path.Combine(_folder.FullName, "backup", "b.txt");
+        Assert.Equal("duplicate", File.ReadAllText(backupA));
+        Assert.Equal("duplicate", File.ReadAllText(backupB));
+        Assert.Equal([backupB], run[3].Ports["duplicates"].Files);
+    }
+
+    [Fact]
+    public void FlattenGroupsDefersCachedMembersAfterAnUnknownRemoval()
+    {
+        var original = Write("source/a.txt", "keep");
+        var copy = Path.Combine(_folder.FullName, "copy", "a.txt");
+        var graph = new GraphData([Node("goto", "source"), Node("copy", "copy"), Node("group", "Copied"),
+            Node("hash-files"), Node("remove"), Node("flatten-groups"), Node("count-files")],
+            [Files(0, 1), Files(1, 2), Files(1, 3), Files(3, 4), Groups(2, 5), Files(5, 6)]);
+
+        var preview = Preview(graph);
+        Assert.Equal([copy], Assert.Single(preview[2].Groups).Selection.Files);
+        Assert.True(preview[4].PreviewDeferred);
+        Assert.True(preview[5].PreviewDeferred);
+        Assert.Empty(preview[5].Files);
+        Assert.True(preview[6].PreviewDeferred);
+        Assert.False(File.Exists(copy));
+
+        var run = Run(graph);
+        Assert.Equal(1, run[4].Effect?.Succeeded);
+        Assert.False(run[5].PreviewDeferred);
+        Assert.Empty(run[5].Files);
+        Assert.Contains("changed", run[5].Warning);
+        Assert.False(File.Exists(copy));
+        Assert.Equal("keep", File.ReadAllText(original));
+    }
+
+    [Fact]
+    public void FlattenGroupsPreservesGroupAndRowOrderWithoutRefreshingStaleMembers()
+    {
+        var a = Write("source/a.txt", "a");
+        var b = Write("source/b.txt", "b");
+        var stamp = new NodeResult([a, b]) { RowAttributes = new() { ["Tag"] = new() { [0] = "old", [1] = "first" } } };
+        var fresh = new NodeResult([b, a]) { RowAttributes = new() { ["Tag"] = new() { [0] = "second" } } };
+        var input = new NodeResult([]) { Groups = [new("Old", stamp) { Epoch = 1 }, new("New", fresh) { Epoch = 2 }] };
+        var result = NodeRegistry.Get("flatten-groups").Evaluate(new(_folder.FullName, _folder.FullName, new Dictionary<string, string>(), input, null, default)
+        {
+            CurrentEpoch = 2, IsCurrentAtEpoch = (file, epoch) => file != a || epoch == 2
+        });
+        Assert.Equal([b, b, a], result.Files);
+        Assert.Contains("changed", result.Warning);
+        Assert.Equal("first", result.AttributeAt("Tag", 0));
+        Assert.Equal("second", result.AttributeAt("Tag", 1));
+        Assert.Null(result.AttributeAt("Tag", 2));
+    }
+
     [Fact]
     public void OnFailureRecoversTheWholeOriginalGroupWithItsRowsAndReason()
     {

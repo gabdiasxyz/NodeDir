@@ -293,6 +293,21 @@
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,2 H9 L12,5 V9 M9,2 V5 H12 M2,2 V15 H6 M8,12 L11,15 L17,8" />
         </DrawingImage.Drawing>
     </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.hash-files">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,2 H9 L13,6 V7 M9,2 V6 H13 M2,2 V16 H6 M8,10 H17 M7,14 H16 M12,7 L9,17 M16,7 L13,17" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.flatten-groups">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,2 H6 V6 H1 Z M11,2 H16 V6 H11 Z M3.5,6 V9 H13.5 V6 M8.5,9 V14 M5.5,12 L8.5,15 L11.5,12 M1,17 H16" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.find-duplicates">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,11 V2 H10 L13,5 M5,14 V5 H12 M14,7 A3.5,3.5 0 1 1 14,14 A3.5,3.5 0 1 1 14,7 M16.5,13 L19,16" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
     <DrawingImage x:Key="NodeIcon.format-string">
         <DrawingImage.Drawing>
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,3 H9 M5,3 V13 M2,13 H8 M11,9 L15,5 M11,5 L15,9 M13,3 V11" />
@@ -357,6 +372,9 @@
             <Trigger Property="Tag" Value="read-property"><Setter Property="Source" Value="{StaticResource NodeIcon.read-property}" /></Trigger>
             <Trigger Property="Tag" Value="{x:Static core:SubnetTemplate.MovePaletteId}"><Setter Property="Source" Value="{StaticResource NodeIcon.move}" /></Trigger>
             <Trigger Property="Tag" Value="{x:Static core:SubnetTemplate.HasFilesPaletteId}"><Setter Property="Source" Value="{StaticResource NodeIcon.has-files}" /></Trigger>
+            <Trigger Property="Tag" Value="hash-files"><Setter Property="Source" Value="{StaticResource NodeIcon.hash-files}" /></Trigger>
+            <Trigger Property="Tag" Value="flatten-groups"><Setter Property="Source" Value="{StaticResource NodeIcon.flatten-groups}" /></Trigger>
+            <Trigger Property="Tag" Value="{x:Static core:SubnetTemplate.FindDuplicatesPaletteId}"><Setter Property="Source" Value="{StaticResource NodeIcon.find-duplicates}" /></Trigger>
             <Trigger Property="Tag" Value="add"><Setter Property="Source" Value="{StaticResource NodeIcon.add}" /></Trigger>
             <Trigger Property="Tag" Value="subtract"><Setter Property="Source" Value="{StaticResource NodeIcon.subtract}" /></Trigger>
             <Trigger Property="Tag" Value="multiply"><Setter Property="Source" Value="{StaticResource NodeIcon.multiply}" /></Trigger>

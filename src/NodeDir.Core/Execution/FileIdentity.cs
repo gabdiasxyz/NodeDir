@@ -14,9 +14,21 @@ internal static class FileIdentity
 
     public static SafeFileHandle OpenStable(string path, bool delete = false)
     {
-        const uint readAttributes = 0x80, deleteAccess = 0x10000, shareRead = 1, openExisting = 3, openReparsePoint = 0x00200000;
-        var handle = CreateFile(path, readAttributes | (delete ? deleteAccess : 0), shareRead, IntPtr.Zero,
-            openExisting, openReparsePoint, IntPtr.Zero);
+        const uint readAttributes = 0x80, deleteAccess = 0x10000;
+        return OpenEntry(path, readAttributes | (delete ? deleteAccess : 0));
+    }
+
+    public static SafeFileHandle OpenForRead(string path)
+    {
+        const uint genericRead = 0x80000000, sequentialScan = 0x08000000;
+        return OpenEntry(path, genericRead, sequentialScan);
+    }
+
+    private static SafeFileHandle OpenEntry(string path, uint access, uint flags = 0)
+    {
+        const uint shareRead = 1, openExisting = 3, openReparsePoint = 0x00200000;
+        var handle = CreateFile(path, access, shareRead, IntPtr.Zero,
+            openExisting, flags | openReparsePoint, IntPtr.Zero);
         if (handle.IsInvalid)
         {
             var failure = NativeError();

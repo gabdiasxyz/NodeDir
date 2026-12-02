@@ -134,7 +134,8 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         // Caching a read on the other side of an intervening write can change later effects.
         bool IsOrderSensitive(Settings data) => data.Child is { } child
             ? child.Nodes.Any(IsOrderSensitive)
-            : data.Definition.HasEffects || (hasWrites && data.Node.Kind is "goto" or "scan" or "sort" or "select-range" or "distinct-files" or "read-property" or "file-set-operations" or "group-set-operations" or "select-group");
+            : data.Definition.HasEffects || (hasWrites && data.Node.Kind is "goto" or "scan" or "sort" or "select-range" or "distinct-files"
+                or "read-property" or HashFilesNode.Id or "file-set-operations" or "group-set-operations" or "select-group" or FlattenGroupsNode.Id);
     }
 
     // Follow the same roots and port-ordered DFS as Run, without evaluating any nodes.
@@ -273,7 +274,9 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         var node = data.Node;
         var file = inputs.GetValueOrDefault(data.Definition.InputId);
         var isQueue = node.Kind == RunQueueNode.Id;
+        // Flatten Groups exposes cached file rows even though its input has no top-level files.
         if (_deferredMutation && (node.Kind == CreateFolderNode.Id ||
+            (node.Kind == FlattenGroupsNode.Id && file?.Result.Groups.Any(group => group.Selection.Files.Count > 0) == true) ||
             (!isQueue && node.Kind != BranchNode.Id && inputs.Values.Any(signal => signal.Result.Files.Count > 0))))
         {
             return new(Defer(data, AfterDeferred), _epoch);

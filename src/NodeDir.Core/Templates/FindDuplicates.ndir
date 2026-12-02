@@ -1,0 +1,56 @@
+{
+  "version": 4,
+  "options": {},
+  "graph": {
+    "nodes": [
+      {
+        "kind": "subnet", "name": "Find Duplicates", "templateId": "find-duplicates", "parameters": { "include-original": "false" },
+        "network": {
+          "nodes": [
+            { "kind": "input", "x": 0, "y": 0, "parameters": {}, "port": { "id": "files", "label": "Files", "type": "Files" } },
+            { "kind": "distinct-files", "x": 220, "y": 0, "parameters": {} },
+            { "kind": "hash-files", "x": 440, "y": 0, "parameters": {} },
+            { "kind": "group-by-attribute", "x": 660, "y": 0, "parameters": { "attribute": "Hash" } },
+            { "kind": "for-each-in", "x": 920, "y": 0, "parameters": { "type": "File Groups" }, "loopId": "a1c1eed7-57ca-4470-9497-ffef529bdbce" },
+            { "kind": "for-each-metadata", "x": 920, "y": 350, "parameters": {}, "loopId": "a1c1eed7-57ca-4470-9497-ffef529bdbce" },
+            { "kind": "count-files", "x": 1180, "y": 180, "parameters": {} },
+            { "kind": "compare", "x": 1390, "y": 180, "parameters": { "type": "Number", "value": "0", "right": "0", "condition": "InputA > 1" } },
+            { "kind": "and", "x": 1610, "y": 180, "parameters": { "value": "false", "right": "false" } },
+            { "kind": "input", "x": 1160, "y": -300, "parameters": {}, "port": { "id": "include-original", "label": "Include Original", "type": "Boolean",
+              "parameter": { "id": "include-original", "label": "Include Original", "type": "Boolean", "defaultValue": "false" } } },
+            { "kind": "not", "x": 1830, "y": 180, "parameters": { "value": "false" } },
+            { "kind": "convert", "x": 2050, "y": 180, "parameters": { "input-type": "Boolean", "output-type": "Number", "value": "false" } },
+            { "kind": "select-range", "x": 2270, "y": 0, "parameters": { "value": "0", "end": "2147483647" } },
+            { "kind": "group", "x": 2520, "y": 0, "parameters": { "value": "Group" } },
+            { "kind": "for-each-out", "x": 2760, "y": 0, "parameters": { "type": "File Groups", "mode": "Collect" }, "loopId": "a1c1eed7-57ca-4470-9497-ffef529bdbce" },
+            { "kind": "flatten-groups", "x": 3030, "y": 0, "parameters": {} },
+            { "kind": "file-set-operations", "x": 3270, "y": 0, "parameters": { "operation": "2" } },
+            { "kind": "output", "x": 3550, "y": 0, "parameters": {}, "port": { "id": "duplicates", "label": "Duplicates", "type": "Files" } }
+          ],
+          "links": [
+            { "from": 0, "to": 1, "source": "port", "target": "files" },
+            { "from": 1, "to": 2, "source": "files", "target": "files" },
+            { "from": 2, "to": 3, "source": "files", "target": "files" },
+            { "from": 3, "to": 4, "source": "groups", "target": "items" },
+            { "from": 4, "to": 6, "source": "files", "target": "files" },
+            { "from": 6, "to": 7, "source": "value", "target": "value" },
+            { "from": 9, "to": 8, "source": "port", "target": "value" },
+            { "from": 7, "to": 8, "source": "value", "target": "right" },
+            { "from": 8, "to": 10, "source": "value", "target": "value" },
+            { "from": 10, "to": 11, "source": "value", "target": "value" },
+            { "from": 11, "to": 12, "source": "value", "target": "value" },
+            { "from": 4, "to": 12, "source": "files", "target": "files" },
+            { "from": 12, "to": 13, "source": "files", "target": "files" },
+            { "from": 5, "to": 13, "source": "name", "target": "value" },
+            { "from": 13, "to": 14, "source": "groups", "target": "result" },
+            { "from": 14, "to": 15, "source": "result", "target": "groups" },
+            { "from": 2, "to": 16, "source": "files", "target": "files" },
+            { "from": 15, "to": 16, "source": "files", "target": "files-b" },
+            { "from": 16, "to": 17, "source": "files", "target": "port" }
+          ]
+        }
+      }
+    ],
+    "links": []
+  }
+}

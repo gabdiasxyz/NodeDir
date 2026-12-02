@@ -9,6 +9,116 @@ public sealed class AttributeTests : IDisposable
     private string Folder => _folder.FullName;
     public void Dispose() => _folder.Delete(recursive: true);
 
+    [Fact]
+    public void HashFilesReplacesStaleHashesAndKeepsReadableRowsInOrder()
+    {
+        var abc = FileIn("input", "z.txt");
+        var empty = FileIn("input", "a.txt");
+        var locked = FileIn("input", "locked.txt");
+        var missing = Path.Combine(Folder, "missing.txt");
+        File.WriteAllBytes(abc, [97, 98, 99]);
+        File.WriteAllBytes(empty, []);
+        using var exclusive = File.Open(locked, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        var files = new[] { abc, locked, missing, empty, abc };
+        var input = new NodeResult(files)
+        {
+            Attributes = new Dictionary<string, IReadOnlyDictionary<string, IComparable>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["hash"] = files.Distinct().ToDictionary(file => file, _ => (IComparable)"stale")
+            },
+            RowAttributes = new() { ["HASH"] = new() { [1] = "stale row" }, ["Tag"] = new() { [0] = "first", [4] = "last" } },
+            RelatedFiles = new Dictionary<string, string> { [abc] = Path.Combine(Folder, "related.txt") },
+            RelatedEpoch = 3
+        };
+        foreach (var preview in new PathReservations?[] { new(), null })
+        {
+            var output = NodeRegistry.Get("hash-files").Evaluate(new(Folder, Folder, new Dictionary<string, string>(), input, preview, default)
+                { FileSelectionEpoch = 7 });
+            Assert.Null(output.Error);
+            Assert.Equal([abc, empty, abc], output.Files);
+            Assert.Equal([locked, missing], output.Effect!.Diagnostics.Select(item => item.Path));
+            Assert.All(output.Effect.Diagnostics, item => Assert.False(item.Skipped));
+            Assert.Equal("BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD", output.AttributeAt("Hash", 0));
+            Assert.Equal("E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855", output.AttributeAt("Hash", 1));
+            Assert.Equal(output.AttributeAt("Hash", 0), output.AttributeAt("Hash", 2));
+            Assert.Equal("first", output.AttributeAt("Tag", 0));
+            Assert.Equal("last", output.AttributeAt("Tag", 2));
+            Assert.Same(input.RelatedFiles, output.RelatedFiles);
+            Assert.Equal(3, output.RelatedEpoch);
+            Assert.Equal(7, output.SelectionEpoch);
+            Assert.Empty(output.AttributesFor(locked));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void HashFilesDefersPlannedContentInPreviewButReadsTheActualOutputOnRun(bool rename)
+    {
+        var path = FileIn("input", "a.txt");
+        var target = rename ? Path.Combine(Folder, "input", "renamed.txt") : Path.Combine(Folder, "out", "a.txt");
+        var graph = new GraphData([Source("input"), rename ? Rename("^a$", "renamed") : Node("copy", ("value", "out")),
+            Node("hash-files"), Read("Hash")], [FileLink(0, 1), FileLink(1, 2), FileLink(2, 3)]);
+
+        var preview = WorkflowRunner.Preview(graph, Folder, Folder);
+        Assert.True(preview[2].PreviewDeferred);
+        Assert.True(preview[3].PreviewDeferred);
+        Assert.False(File.Exists(target));
+        Assert.Equal("a.txt", File.ReadAllText(path));
+
+        var run = WorkflowRunner.Run(graph, Folder, Folder);
+        Assert.Equal([target], run[2].Files);
+        Assert.IsType<string>(Assert.Single(run[3].Ports["attribute"].Series!.Rows).Value);
+        Assert.Equal("a.txt", File.ReadAllText(target));
+    }
+
+    [Fact]
+    public void HashFilesRejectsAWindowsReparseEntryOnRun()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var target = _folder.CreateSubdirectory("target").FullName;
+        var junction = Path.Combine(Folder, "junction");
+        using var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe",
+            $"/d /c mklink /J \"{junction}\" \"{target}\"") { RedirectStandardError = true, UseShellExecute = false })!;
+        mklink.WaitForExit();
+        Assert.True(mklink.ExitCode == 0, mklink.StandardError.ReadToEnd());
+        try
+        {
+            var output = NodeRegistry.Get("hash-files").Evaluate(new(Folder, Folder, new Dictionary<string, string>(), new([junction]), null, default));
+            Assert.Empty(output.Files);
+            var rejection = Assert.Single(output.Effect!.Diagnostics);
+            Assert.Equal(junction, rejection.Path);
+            Assert.Contains("link", rejection.Reason);
+        }
+        finally { Directory.Delete(junction); }
+    }
+
+    [Fact]
+    public void HashFilesDoesNotHashAReplacementAtACachedPath()
+    {
+        var path = FileIn("input", "a.txt");
+        var replacement = FileIn("input", "replacement.txt");
+        var graph = new GraphData([Source("input"), Set("Hash", literal: "stale"), Rename("^a$", "saved"),
+            Rename("^replacement$", "a"), Node("hash-files")],
+            [FileLink(0, 1), FileLink(0, 2), FileLink(2, 3), FileLink(1, 4)]);
+
+        AssertRejected(WorkflowRunner.Preview(graph, Folder, Folder)[4]);
+        Assert.Equal("a.txt", File.ReadAllText(path));
+        Assert.Equal("replacement.txt", File.ReadAllText(replacement));
+        AssertRejected(WorkflowRunner.Run(graph, Folder, Folder)[4]);
+        Assert.Equal("replacement.txt", File.ReadAllText(path));
+
+        void AssertRejected(NodeResult output)
+        {
+            Assert.False(output.PreviewDeferred);
+            Assert.Empty(output.Files);
+            Assert.Empty(output.AttributesFor(path));
+            Assert.Contains(output.Effect!.Diagnostics, diagnostic => diagnostic.Path == path && diagnostic.Reason.Contains("changed"));
+        }
+    }
+
     [Theory]
     [InlineData("\u202A320\u00A0×\u202F200\u202C", "320 x 200")]
     [InlineData("  “São\u200B Paulo”\t—\n‘edição’…\0  ", "\"São Paulo\" - 'edição'...")]
