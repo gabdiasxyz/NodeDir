@@ -26,8 +26,9 @@ public static class FileRename
     public static Batch Execute(IReadOnlyList<string> files, string pattern, string replacement, CancellationToken token,
         Predicate<string>? isCurrent = null) => Process(files, pattern, replacement, reservations: null, token, isCurrent);
 
-    private static Batch Process(IReadOnlyList<string> files, string pattern, string replacement,
-        PathReservations? reservations, CancellationToken token, Predicate<string>? isCurrent)
+    internal static Batch Process(IReadOnlyList<string> files, string pattern, string replacement,
+        PathReservations? reservations, CancellationToken token, Predicate<string>? isCurrent,
+        Predicate<string>? hasRelatedCopy = null)
     {
         if (pattern.Length == 0)
             throw new ArgumentException("Enter a regular expression such as ^.+$.");
@@ -79,6 +80,8 @@ public static class FileRename
                 }
                 if (names[i].Length == 0 || !FileSafety.IsValidFilename(filename))
                     throw new ArgumentException("The replacement must produce a valid file name without a directory.");
+                if (hasRelatedCopy?.Invoke(source) == true)
+                    throw new IOException("Rename cannot change this source name without losing copy verification.");
                 var folder = Path.GetDirectoryName(source)!;
                 var destination = Path.Combine(folder, filename);
                 var destinationKey = entryKeys.GetKey(destination);
@@ -142,19 +145,32 @@ internal static class RenameNode
         var replacement = context.Value("replacement");
         try
         {
-            var batch = context.Preview is { } reservations
-                ? FileRename.Plan(input.Files, pattern, replacement, reservations, context.CancellationToken, context.IsCurrent)
-                : FileRename.Execute(input.Files, pattern, replacement, context.CancellationToken, context.IsCurrent);
+            var related = input.RelatedFiles;
+            var batch = FileRename.Process(input.Files, pattern, replacement, context.Preview,
+                context.CancellationToken, context.IsCurrent, related is { Count: > 0 } ? related.ContainsKey : null);
             var planned = context.Preview is null ? null : batch.Files.Where(file => batch.ChangedPaths.Contains(file) ||
                 input.PlannedFiles?.Contains(file) == true).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var unchanged = related is { Count: > 0 } ? batch.OutputsBySource
+                .Where(pair => pair.Key == pair.Value && related.ContainsKey(pair.Key))
+                .Select(pair => pair.Key).ToHashSet(StringComparer.OrdinalIgnoreCase) : null;
             return new(batch.Files)
             {
                 Effect = new("Rename", "renamed", batch.ChangedPaths.Count, batch.Notices.Select(n => new NodeDiagnostic(n.Path, n.Reason, n.Skipped)).ToArray()),
                 PlannedFiles = planned is { Count: > 0 } ? planned : null,
+                RelatedFiles = KeepUnchanged(related),
+                CopyWitnesses = KeepUnchanged(input.CopyWitnesses),
+                RelatedEpoch = unchanged is { Count: > 0 } ? input.RelatedEpoch : null,
+                RelatedSourceEpochs = KeepUnchanged(input.RelatedSourceEpochs),
+                PlannedRelatedSources = unchanged is { Count: > 0 } && input.PlannedRelatedSources is { } plannedSources
+                    ? unchanged.Where(plannedSources.Contains).ToHashSet(StringComparer.OrdinalIgnoreCase) : null,
                 Attributes = FileAttributesMap.Remap(input, batch.OutputsBySource),
                 RowAttributes = input.RowAttributes?.Select(batch.SourceRows),
                 InvalidatedPaths = batch.MovedSources.Concat(batch.ChangedPaths).ToArray()
             };
+
+            IReadOnlyDictionary<string, T>? KeepUnchanged<T>(IReadOnlyDictionary<string, T>? values) =>
+                unchanged is { Count: > 0 } && values is not null ? values.Where(pair => unchanged.Contains(pair.Key))
+                    .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase) : null;
         }
         catch (RegexMatchTimeoutException)
         {

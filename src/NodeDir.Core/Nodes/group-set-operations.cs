@@ -54,7 +54,7 @@ internal static class GroupSetOperationsNode
                 stale |= rows.Length != group.Selection.Files.Count;
                 return group.Selection.SelectRows(rows);
             }).ToArray();
-            return new(matches[0].Name, FileSelectionCombiner.Combine(selections, context.CancellationToken)) { Epoch = context.CurrentEpoch };
+            return new(matches[0].Name, FileSelectionCombiner.CombineRows(selections, context.CancellationToken)) { Epoch = context.CurrentEpoch };
         }
     }
 }

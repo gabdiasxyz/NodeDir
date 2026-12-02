@@ -21,10 +21,10 @@ internal static class FileSetOperationsNode
             StringComparer.OrdinalIgnoreCase, token);
         var left = current.SelectRows(a.Select(row => row.Index).ToArray());
         var right = second.SelectRows(b.Select(row => row.Index).ToArray());
-        var selection = FileSelectionCombiner.Combine([left, right], token);
-        if (operation == SetOperation.Append)
-            selection = MarkDuplicates(selection, key, token);
-        else if (operation is SetOperation.Union or SetOperation.Intersection)
+        var selection = operation == SetOperation.Append
+            ? MarkDuplicates(FileSelectionCombiner.CombineRows([left, right], token), key, token)
+            : FileSelectionCombiner.Combine([left, right], token);
+        if (operation is SetOperation.Union or SetOperation.Intersection)
             selection = MergeCommonAttributes(selection, left, second, key, token);
         return selection with { Warning = context.Selection(current.Files, [], second.Warning).Warning };
     }

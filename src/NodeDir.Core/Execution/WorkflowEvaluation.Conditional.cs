@@ -353,20 +353,21 @@ internal sealed partial class WorkflowEvaluation
         var inputs = new Dictionary<string, Signal>();
         // Use the absence-aware path only for a fully wired pair. An unwired selection is still a configuration error.
         var selectionPorts = data.Definition.MergeInactiveSelections ? data.Inputs.Where(port => port.Type.IsFileFlow()).ToArray() : [];
-        var merge = selectionPorts.Length == 2 && selectionPorts.All(port => scope.Source(index, port.Id) is not null)
-            && selectionPorts.Any(port => !scope.Source(index, port.Id)!.Value.Active);
+        var hasSelectionPair = selectionPorts.Length == 2 && selectionPorts.All(port => scope.Source(index, port.Id) is not null);
+        var merge = hasSelectionPair && selectionPorts.Any(port => !scope.Source(index, port.Id)!.Value.Active);
         // Check the condition before touching Branch payload, including an invalid scalar/series condition.
         IEnumerable<GraphPort> orderedInputs = data.Inputs;
         if (data.Node.Kind == BranchNode.Id)
             orderedInputs = data.Inputs.OrderBy(port => port.Id != BranchNode.Condition);
         else if (scope.QueuePriorities is not null && data.Inputs.Length > 1 &&
-            data.Inputs.All(port => !port.Type.IsFileFlow()))
+            (hasSelectionPair && !merge || data.Inputs.All(port => !port.Type.IsFileFlow())))
         {
-            // A scalar terminal can inherit its priority from either input. Demand the
-            // earlier writer first; still bind each value to its original input ID.
+            // Demand the earlier supplier first, keeping each value bound to its original
+            // input ID. At a set join, only the selection suppliers compete for priority.
             orderedInputs = data.Inputs.OrderBy(port =>
             {
-                var priority = scope.Source(index, port.Id) is { } source ? source.Scope.QueuePriorities?[source.Node] : null;
+                var priority = (!hasSelectionPair || port.Type.IsFileFlow()) && scope.Source(index, port.Id) is { } source
+                    ? source.Scope.QueuePriorities?[source.Node] : null;
                 return (!priority.HasValue, priority);
             });
         }

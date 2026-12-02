@@ -187,6 +187,77 @@ public class FileWorkflowTests
         }
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public void NoOpRenameKeepsRemovalConditionalOnTheCopy(bool preview, bool removeCopy)
+    {
+        using var fixture = new FolderFixture();
+        var source = fixture.File("source", "a.txt");
+        var copy = Path.Combine(fixture.Root, "out", "a.txt");
+        var graph = new GraphData([Node("goto", "source"), Node("copy", "out"),
+            new(removeCopy ? "remove" : "distinct-files", 0, 0, new()),
+            new("rename", 0, 0, new() { ["value"] = "^no-match$", ["replacement"] = "renamed" }),
+            new("remove", 0, 0, new())], [new(0, 1, "files", "files"), new(1, 2, "files", "files"),
+            new(1, 3, "copied-sources", "files"), new(3, 4, "files", "files")]);
+
+        var results = preview ? WorkflowRunner.Preview(graph, fixture.Root, fixture.Root)
+            : WorkflowRunner.Run(graph, fixture.Root, fixture.Root);
+
+        Assert.Equal([source], results[3].Files);
+        Assert.Equal(0, results[3].Effect!.Succeeded);
+        if (removeCopy)
+        {
+            Assert.Equal(1, results[2].Effect!.Succeeded);
+            Assert.True(File.Exists(source), "Remove deleted the only remaining copy.");
+            Assert.Empty(results[4].PlannedRemovals);
+            Assert.Equal(0, results[4].Effect!.Succeeded);
+            Assert.Contains("related copy is no longer available", Assert.Single(results[4].Effect!.Diagnostics).Reason);
+            Assert.False(File.Exists(copy));
+        }
+        else
+        {
+            Assert.Equal(preview ? [source] : Array.Empty<string>(), results[4].PlannedRemovals);
+            Assert.Equal([copy], results[4].Files);
+            Assert.Equal(1, results[4].Effect!.Succeeded);
+            Assert.Equal(preview, File.Exists(source));
+            if (!preview)
+                Assert.Equal("a.txt", File.ReadAllText(copy));
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RenameRejectsChangingACopiedSourceWithoutDroppingUnchangedRows(bool preview)
+    {
+        using var fixture = new FolderFixture();
+        var source = fixture.File("source", "a.txt");
+        var unchanged = fixture.File("source", "b.txt");
+        var renamed = Path.Combine(fixture.Root, "source", "renamed.txt");
+        var unchangedCopy = Path.Combine(fixture.Root, "out", "b.txt");
+        var graph = new GraphData([Node("goto", "source"), Node("copy", "out"),
+            new("rename", 0, 0, new() { ["value"] = "^a$", ["replacement"] = "renamed" }),
+            new("remove", 0, 0, new())], [new(0, 1, "files", "files"), new(1, 2, "copied-sources", "files"),
+            new(2, 3, "files", "files")]);
+
+        var results = preview ? WorkflowRunner.Preview(graph, fixture.Root, fixture.Root)
+            : WorkflowRunner.Run(graph, fixture.Root, fixture.Root);
+
+        Assert.True(File.Exists(source));
+        Assert.False(File.Exists(renamed));
+        Assert.Empty(results[2].InvalidatedPaths);
+        Assert.Equal([unchanged], results[2].Files);
+        var diagnostic = Assert.Single(results[2].Effect!.Diagnostics);
+        Assert.Equal(source, diagnostic.Path);
+        Assert.Contains("copy verification", diagnostic.Reason);
+        Assert.Equal(preview ? [unchanged] : Array.Empty<string>(), results[3].PlannedRemovals);
+        Assert.Equal([unchangedCopy], results[3].Files);
+        Assert.Equal(preview, File.Exists(unchanged));
+    }
+
     private static SavedNode Node(string kind, string value) => new(kind, 0, 0, new() { ["value"] = value });
 
     private sealed class FolderFixture : IDisposable

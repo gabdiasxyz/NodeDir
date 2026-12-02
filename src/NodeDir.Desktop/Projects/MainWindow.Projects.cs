@@ -18,6 +18,7 @@ public partial class MainWindow
     private readonly ObservableCollection<object> _selectedLinks = [];
     private readonly DispatcherTimer _autosave = new() { Interval = TimeSpan.FromSeconds(2) };
     private readonly HashSet<ProjectTab> _autosaveSuppressed = [];
+    private bool _confirmingClose;
     private ProjectTab? _active;
     private int _nextUntitled = 2;
     private (GraphData Data, string SourceFolder)? _clipboard;
@@ -30,6 +31,9 @@ public partial class MainWindow
         ProjectTabs.ItemsSource = _projects;
         _autosave.Tick += (_, _) =>
         {
+            // Modal dialogs pump the dispatcher. Leave any queued autosave pending until the decision is complete.
+            if (_confirmingClose)
+                return;
             _autosave.Stop();
             foreach (var tab in _projects.Where(t => t.Dirty && t.Options.Autosave && t.Path is not null &&
                          !_autosaveSuppressed.Contains(t)).ToArray())
@@ -37,7 +41,7 @@ public partial class MainWindow
         };
         Closing += (_, e) =>
         {
-            if (_running || (IsLoaded && _projects.Any(tab => !ConfirmClose(tab, quitting: true))))
+            if (_running || (IsLoaded && !ConfirmClose(_projects, quitting: true)))
                 e.Cancel = true;
         };
         Closed += (_, _) => _autosave.Stop();
@@ -203,7 +207,16 @@ public partial class MainWindow
         }
     }
 
-    private bool ConfirmClose(ProjectTab tab, bool quitting = false)
+    private bool ConfirmClose(IEnumerable<ProjectTab> tabs, bool quitting = false)
+    {
+        if (_confirmingClose)
+            return false;
+        _confirmingClose = true;
+        try { return tabs.All(tab => ConfirmCloseTab(tab, quitting)); }
+        finally { _confirmingClose = false; }
+    }
+
+    private bool ConfirmCloseTab(ProjectTab tab, bool quitting)
     {
         if (!tab.Dirty)
             return true;
@@ -227,7 +240,7 @@ public partial class MainWindow
 
     private void CloseProject(ProjectTab? tab)
     {
-        if (tab is null || !ConfirmClose(tab))
+        if (tab is null || !ConfirmClose([tab]))
             return;
         var wasActive = tab == _active;
         var index = _projects.IndexOf(tab);

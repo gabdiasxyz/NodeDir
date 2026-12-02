@@ -453,7 +453,11 @@ public sealed class ProjectTests
     [InlineData("TitleClose", 1, false)]
     [InlineData("WindowClose", 1, false)]
     [InlineData("SaveFailed", 1, false)]
-    public Task DirtyProjectCloseRespectsTheDialogDecision(string action, int savedNodes, bool closes) => RunOnSta(() =>
+    [InlineData("DiscardAction", 1, true, true)]
+    [InlineData("QuitDiscard", 1, true, true)]
+    [InlineData("CancelAction", 1, false, true)]
+    [InlineData("CaptionQuitCancel", 1, false, true)]
+    public Task DirtyProjectCloseRespectsTheDialogDecision(string action, int savedNodes, bool closes, bool autosave = false) => RunOnSta(() =>
     {
         var captionQuit = action.StartsWith("CaptionQuit", StringComparison.Ordinal);
         var quitting = captionQuit || action == "QuitDiscard";
@@ -474,7 +478,9 @@ public sealed class ProjectTests
             var path = Path.Combine(fixture.FullName, "Draft.ndir");
             var graph = new WorkflowGraph();
             graph.Add("add");
-            ProjectFile.Save(path, graph, new(AutomaticPreview: false));
+            ProjectFile.Save(path, graph, new(Autosave: autosave, AutomaticPreview: false));
+            var original = autosave ? File.ReadAllBytes(path) : [];
+            byte[]? whileConfirming = null;
             window.OpenProject(path);
             var edited = Assert.IsType<WorkflowGraph>(window.DataContext);
             var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
@@ -515,6 +521,14 @@ public sealed class ProjectTests
                     Assert.Equal(captionClose.Content.ToString(), close.Content.ToString());
                     Assert.True(close.IsTabStop);
                     Assert.NotNull(close.InputHitTest(new Point(close.ActualWidth / 2, close.ActualHeight / 2)));
+
+                    if (autosave)
+                    {
+                        // Keep the modal dispatcher running past the two-second autosave delay.
+                        var elapsed = Stopwatch.StartNew();
+                        PumpUntil(() => elapsed.Elapsed >= TimeSpan.FromSeconds(2.2), TimeSpan.FromSeconds(3));
+                        whileConfirming = File.ReadAllBytes(path);
+                    }
 
                     if (action is "Escape" or "Enter")
                     {
@@ -557,7 +571,16 @@ public sealed class ProjectTests
             Assert.True(inspect.Task.IsCompleted);
             inspect.Task.GetAwaiter().GetResult();
             Assert.Equal(closes, quitting ? quitCompleted : !ReferenceEquals(edited, window.DataContext));
-            Assert.Equal(savedNodes, ProjectFile.Load(path).Graph.Nodes.Count);
+            if (autosave)
+            {
+                Assert.Equal(original, whileConfirming);
+                if (closes)
+                    Assert.Equal(original, File.ReadAllBytes(path));
+                else
+                    PumpUntil(() => ProjectFile.Load(path).Graph.Nodes.Count == 2, TimeSpan.FromSeconds(3));
+            }
+            else
+                Assert.Equal(savedNodes, ProjectFile.Load(path).Graph.Nodes.Count);
         }
         finally
         {

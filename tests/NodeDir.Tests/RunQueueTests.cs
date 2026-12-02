@@ -115,6 +115,145 @@ public sealed class RunQueueTests
         finally { folder.Delete(recursive: true); }
     }
 
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
+    public void ConditionalSetJoinHonorsSupplierQueuesWithoutSwappingOperands(bool execute, bool swapInputs, bool queueAfterJoin)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            File.WriteAllText(Path.Combine(folder.CreateSubdirectory("late").FullName, "same.txt"), "late");
+            File.WriteAllText(Path.Combine(folder.CreateSubdirectory("early").FullName, "same.txt"), "early");
+            var graph = new GraphData([
+                Node("goto", "late"), new("branch", 0, 0, new() { ["condition"] = "true" }),
+                Node("run-queue", "+10"), Node("copy", "out"),
+                Node("goto", "early"), Node("run-queue", "-10"), Node("copy", "out"),
+                new("file-set-operations", 0, 0, new() { ["operation"] = "3" }), // A minus B
+                .. (queueAfterJoin ? new[] { Node("run-queue", "0") } : []),
+            ], [Files(0, 1), new(1, 2, "true", "files"), Files(2, 3), Files(4, 5), Files(5, 6),
+                Files(swapInputs ? 6 : 3, 7), new(swapInputs ? 3 : 6, 7, "files", "files-b"),
+                .. (queueAfterJoin ? new[] { Files(7, 8) } : []),
+            ]);
+            var destination = Path.Combine(folder.FullName, "out", "same.txt");
+
+            var results = execute ? WorkflowRunner.Run(graph, folder.FullName, folder.FullName)
+                : WorkflowRunner.Preview(graph, folder.FullName, folder.FullName);
+            Assert.Equal(new[] { 6, 3 }, EffectOrder(results));
+            Assert.Equal(1, results[6].Effect!.Succeeded);
+            Assert.Equal(0, results[3].Effect!.Succeeded);
+            Assert.Equal(swapInputs ? new[] { destination } : Array.Empty<string>(), results[7].Files);
+            if (execute)
+                Assert.Equal("early", File.ReadAllText(destination));
+            else
+                Assert.False(Directory.Exists(Path.GetDirectoryName(destination)));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void InactiveFailureRecoveryDoesNotReorderIndependentCopies(bool execute, bool observeFailures)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            foreach (var name in new[] { "first", "second" })
+                File.WriteAllText(Path.Combine(folder.CreateSubdirectory(name).FullName, "same.txt"), name);
+            var id = Guid.NewGuid();
+            var graph = new GraphData([
+                Node("goto", "first"), Node("copy", "out"), Node("goto", "second"), Node("copy", "out"),
+                new("count-files", 0, 0, new()),
+                new("for-loop-in", 0, 0, new() { ["iterations"] = "0" }, LoopId: id),
+                new("for-loop-metadata", 0, 0, new(), LoopId: id),
+                new("for-loop-out", 0, 0, new(), LoopId: id),
+                .. (observeFailures ? new SavedNode[] { new("on-failure", 0, 0, new()), Node("copy", "recovery"),
+                    Node("create-folder", "unused") } : []),
+            ], [Files(0, 1), Files(2, 3), Files(1, 4),
+                .. (observeFailures ? new[] { new SavedLink(7, 8, "failures", "failures"), Files(8, 9),
+                    new(10, 5, "value", "value") } : []),
+            ]);
+            var results = execute ? WorkflowRunner.Run(graph, folder.FullName, folder.FullName)
+                : WorkflowRunner.Preview(graph, folder.FullName, folder.FullName);
+            var destination = Path.Combine(folder.FullName, "out", "same.txt");
+
+            Assert.Equal(new[] { 1, 3 }, EffectOrder(results));
+            Assert.Equal(1, results[1].Effect!.Succeeded);
+            Assert.Equal(0, results[3].Effect!.Succeeded);
+            Assert.Empty(results[7].Iterations);
+            if (observeFailures)
+            {
+                Assert.True(results[9].IsInactive);
+                Assert.False(results.ContainsKey(10));
+            }
+            Assert.False(Directory.Exists(Path.Combine(folder.FullName, "recovery")));
+            Assert.False(Directory.Exists(Path.Combine(folder.FullName, "unused")));
+            if (execute)
+                Assert.Equal("first", File.ReadAllText(destination));
+            else
+                Assert.False(Directory.Exists(Path.GetDirectoryName(destination)));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void InactiveFailureObserverDoesNotReorderCopyFeedingAnOrdinarySubnet(bool execute, bool observeFailures)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            foreach (var name in new[] { "first", "second" })
+                File.WriteAllText(Path.Combine(folder.CreateSubdirectory(name).FullName, "same.txt"), name);
+            var move = SubnetTemplate.Move();
+            move.Parameters["destination"] = "moved";
+            var loop = Guid.NewGuid();
+            var graph = new GraphData([
+                Node("goto", "first"), Node("copy", "out"), Node("goto", "second"), Node("copy", "out"), move,
+                new("for-loop-in", 0, 0, new() { ["iterations"] = "0" }, LoopId: loop),
+                new("for-loop-metadata", 0, 0, new(), LoopId: loop),
+                new("for-loop-out", 0, 0, new(), LoopId: loop),
+                .. (observeFailures ? new SavedNode[] { new("on-failure", 0, 0, new()) } : []),
+            ], [Files(0, 1), Files(2, 3), new(1, 4, "files", "source"),
+                .. (observeFailures ? new SavedLink[] { new(7, 8, "failures", "failures") } : []),
+            ]);
+            var destination = Path.Combine(folder.FullName, "out", "same.txt");
+            var moved = Path.Combine(folder.FullName, "moved", "same.txt");
+            var results = execute ? WorkflowRunner.Run(graph, folder.FullName, folder.FullName)
+                : WorkflowRunner.Preview(graph, folder.FullName, folder.FullName);
+
+            Assert.Equal(new[] { 1, 3 }, EffectOrder(results));
+            Assert.Equal(1, results[1].Effect!.Succeeded);
+            Assert.Equal(0, results[3].Effect!.Succeeded);
+            Assert.Equal(moved, Assert.Single(results[4].Files));
+            Assert.Empty(results[7].Iterations);
+            if (observeFailures)
+                Assert.True(results[8].IsInactive);
+            Assert.False(File.Exists(destination));
+            if (execute)
+                Assert.Equal("first", File.ReadAllText(moved));
+            else
+            {
+                Assert.Equal(destination, Assert.Single(results[4].PlannedRemovals));
+                Assert.False(Directory.Exists(Path.GetDirectoryName(destination)));
+                Assert.False(Directory.Exists(Path.GetDirectoryName(moved)));
+            }
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
     [Fact]
     public void BranchQueuePriorityReachesATerminalThroughScalarOutputs()
     {

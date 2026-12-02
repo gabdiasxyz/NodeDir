@@ -44,7 +44,33 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         var outerRoots = loops.Length > 0 && queue is not null ? queue.OuterRoots.Concat(savedOrder).ToArray() : roots;
         // An ignored wire must not turn its producer into an independent terminal in a conditional run.
         var producers = graph.Links.Select(link => link.From).ToHashSet();
-        return new(nodes, inputs, roots, outerRoots, producers, queue, loops, !conditional);
+        return new(nodes, inputs, roots, outerRoots, producers, queue, loops,
+            conditional ? DemandOnlyNodes(graph, activeLinks, loops, token) : []);
+    }
+
+    private static HashSet<int> DemandOnlyNodes(GraphData graph, SavedLink[] activeLinks, LoopScope[] loops, CancellationToken token)
+    {
+        // A route can suppress suppliers as well as its own downstream consumers. Keep
+        // their connected component demand-driven, without reordering independent roots.
+        var edges = graph.Links.Select(link => (link.From, link.To)).Concat(loops.SelectMany(loop =>
+            new[] { (From: loop.In, To: loop.Out), (From: loop.Metadata, To: loop.Out) }));
+        var neighbors = edges.SelectMany(edge => new[] { edge, (From: edge.To, To: edge.From) })
+            .ToLookup(edge => edge.From, edge => edge.To);
+        // HasConditionalOutputs includes subnets with routing inside them. Ordinary
+        // subnets only need demand scheduling when connected to another seed.
+        var pending = new Queue<int>(Enumerable.Range(0, graph.Nodes.Length).Where(index =>
+            GraphData.HasConditionalOutputs(graph.Nodes[index]) ||
+            graph.Nodes[index].Kind is GraphPorts.Input or GraphPorts.Output)
+            .Concat(graph.Links.Except(activeLinks).Select(link => link.To)));
+        var demandOnly = new HashSet<int>();
+        while (pending.TryDequeue(out var index))
+        {
+            token.ThrowIfCancellationRequested();
+            if (demandOnly.Add(index))
+                foreach (var neighbor in neighbors[index])
+                    pending.Enqueue(neighbor);
+        }
+        return demandOnly;
     }
 
     internal static void ValidateCollapseOrder(GraphData original, GraphData candidate, int[] selected)
@@ -367,7 +393,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         public bool ShortCircuitsInputs => Child is null && Node.Kind != GraphPorts.Output;
     }
     private sealed record Plan(Settings[] Nodes, Dictionary<(int, string), SavedLink> Links, int[] Roots,
-        int[] OuterRoots, HashSet<int> Producers, RunQueueSchedule.Schedule? Queue, LoopScope[] Loops, bool Eager)
+        int[] OuterRoots, HashSet<int> Producers, RunQueueSchedule.Schedule? Queue, LoopScope[] Loops, HashSet<int> DemandOnly)
     {
         public Dictionary<int, LoopScope> Owners { get; } = Loops.SelectMany(loop => loop.Members.Select(node => (node, loop)))
             .ToDictionary(entry => entry.node, entry => entry.loop);
@@ -379,7 +405,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         public int[] Terminals(LoopScope? loop)
         {
             if (loop is null)
-                return _outerTerminals ??= OuterRoots.Where(index => (Eager || !Producers.Contains(index)) &&
+                return _outerTerminals ??= OuterRoots.Where(index => (!DemandOnly.Contains(index) || !Producers.Contains(index)) &&
                     Nodes[index].Node.Kind != GraphPorts.Input && (!Owners.TryGetValue(index, out var owner) || owner.Out == index))
                     .Distinct().ToArray();
             // Body operators run only when reached by an active terminal. Out is the local

@@ -513,6 +513,28 @@ public sealed class FileGroupsTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("red")]
+    [InlineData(null)]
+    public void FileAppendLeavesEachOccurrenceWithItsOwnTag(string? leftTag)
+    {
+        var file = Write("shared/a.txt", "a");
+        var graph = new GraphData([Node("goto", "shared"), Set("Tag", "String", leftTag ?? "red"),
+            Set("Tag", "String", "blue"), Operation("file-set-operations", "0"), Node("split", "Tag == blue")],
+            [Files(0, 1), Files(0, 2), Files(leftTag is null ? 0 : 1, 3), new(2, 3, "files", "files-b"), Files(3, 4)]);
+
+        foreach (var results in new[] { Preview(graph), Run(graph) })
+        {
+            Assert.Equal(new[] { file, file }, results[3].Files);
+            var matched = results[4];
+            var unmatched = matched.Ports["unmatched"];
+            Assert.Equal(file, Assert.Single(matched.Files));
+            Assert.Equal(file, Assert.Single(unmatched.Files));
+            Assert.Contains(KeyValuePair.Create("Tag", "blue"), matched.AttributesAt(0));
+            Assert.Equal(leftTag, unmatched.AttributesAt(0).SingleOrDefault(pair => pair.Key == "Tag").Value);
+        }
+    }
+
     [Fact]
     public void AppendMarksOnlyOneOccurrencePerPathAndSplitCanSelectIt()
     {
@@ -603,6 +625,28 @@ public sealed class FileGroupsTests : IDisposable
             Assert.Equal(expected.Split(','), results[7].Files.Select(Path.GetFileName));
         }
         Assert.All(new[] { shared, a, b }, path => Assert.True(File.Exists(path)));
+    }
+
+    [Fact]
+    public void GroupAppendKeepsTagsForRepeatedPathsInMatchingGroups()
+    {
+        var file = Write("shared/a.txt", "a");
+        var graph = new GraphData([Node("goto", "shared"), Set("Tag", "String", "red"), Set("Tag", "String", "blue"),
+            Node("group", "Draft"), Node("group", "draft"), Operation("group-set-operations", "0"),
+            Node("select-group", "Draft"), Node("split", "Tag == blue")],
+            [Files(0, 1), Files(0, 2), Files(1, 3), Files(2, 4), Groups(3, 5), new(4, 5, "groups", "groups-b"),
+                Groups(5, 6), Files(6, 7)]);
+
+        foreach (var results in new[] { Preview(graph), Run(graph) })
+        {
+            AssertGroup(Assert.Single(results[5].Groups), "Draft", file, file);
+            var matched = results[7];
+            var unmatched = matched.Ports["unmatched"];
+            Assert.Equal(file, Assert.Single(matched.Files));
+            Assert.Equal(file, Assert.Single(unmatched.Files));
+            Assert.Equal(KeyValuePair.Create("Tag", "blue"), Assert.Single(matched.AttributesAt(0)));
+            Assert.Equal(KeyValuePair.Create("Tag", "red"), Assert.Single(unmatched.AttributesAt(0)));
+        }
     }
 
     [Theory]
