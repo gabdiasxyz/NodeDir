@@ -6,6 +6,443 @@ public sealed class FileGroupsTests : IDisposable
 {
     private readonly DirectoryInfo _folder = Directory.CreateTempSubdirectory("nodedir-groups-");
 
+    [Fact]
+    public void OnFailureRecoversTheWholeOriginalGroupWithItsRowsAndReason()
+    {
+        var first = Write("source/a.txt", "a");
+        var second = Write("source/b.txt", "b");
+        Write("occupied/a.txt", "occupied");
+        var id = Guid.NewGuid();
+        var graph = new GraphData([Node("goto", "source"), Set("Tag", "String", "keep"), Node("group", "Original"),
+            Node("for-each-in") with { LoopId = id, Parameters = new() { ["type"] = "File Groups" } },
+            Node("for-each-metadata") with { LoopId = id }, Node("copy", "occupied"),
+            Node("for-each-out") with { LoopId = id, Parameters = new() { ["type"] = "File Groups" } }, Node("on-failure"),
+            Node("select-group", "Original"), Node("copy", "recovery")],
+            [Files(0, 1), Files(1, 2), new(2, 3, "groups", "items"), new(3, 5, "files", "files"),
+                new(3, 6, "item", "result"), new(6, 7, "failures", "failures"), Groups(7, 8), Files(8, 9)]);
+        var preview = Preview(graph);
+        Assert.False(Directory.Exists(Path.Combine(_folder.FullName, "recovery")));
+        foreach (var result in new[] { preview, Run(graph) })
+        {
+            var failure = Assert.Single(result[6].Ports["failures"].IterationFailures);
+            Assert.Empty(result[6].Groups);
+            Assert.True(result[7].IsInactive);
+            var group = Assert.Single(result[7].Ports["groups"].Groups);
+            Assert.Same(Assert.Single(failure.OriginalItem.Groups), group);
+            AssertGroup(group, "Original", first, second);
+            Assert.Equal("keep", group.Selection.AttributesAt(1).Single().Value);
+            Assert.Same(failure, Assert.Single(result[7].Ports["details"].IterationFailures));
+            Assert.Contains("already", failure.Reason);
+            Assert.Equal(2, result[9].Effect?.Succeeded);
+        }
+        Assert.Equal("a", File.ReadAllText(Path.Combine(_folder.FullName, "recovery/a.txt")));
+        Assert.Equal("b", File.ReadAllText(Path.Combine(_folder.FullName, "recovery/b.txt")));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DeferredLoopFolderReadDoesNotPlanFailureRecovery(bool mixedOutcomes)
+    {
+        Write("payload/copied.txt", "copied");
+        var original = Write("source/new-folder", "keep");
+        var output = Path.Combine(_folder.FullName, "new-folder", "copied.txt");
+        var ready = Path.Combine(_folder.FullName, "ready", "existing.txt");
+        var failed = Path.Combine(_folder.FullName, "source", "missing");
+        if (mixedOutcomes)
+        {
+            Write("source/ready", "also keep");
+            Write("ready/existing.txt", "existing");
+            Write("source/missing", "recover only this file");
+        }
+        var id = Guid.NewGuid();
+        var graph = new GraphData([
+            Node("goto", "payload"), Node("copy", "new-folder"), Node("goto", "source"),
+            Node("for-each-in") with { LoopId = id }, Node("for-each-metadata") with { LoopId = id },
+            Node("goto", ""), Node("for-each-out") with { LoopId = id }, Node("on-failure"), Node("remove"),
+            new("convert", 0, 0, new() { ["input-type"] = "Number", ["output-type"] = "String", ["value"] = "0" })
+        ], [Files(0, 1), new(2, 3, "files", "items"), new(4, 5, "name", "value"),
+            new(5, 6, "files", "result"), new(6, 7, "failures", "failures"), Files(7, 8), new(7, 9, "count", "value")]);
+
+        var preview = Preview(graph);
+        Assert.False(Directory.Exists(Path.GetDirectoryName(output)));
+        Assert.Equal("keep", File.ReadAllText(original));
+        var unknown = Assert.Single(preview[6].Iterations, iteration => iteration.Name == "new-folder");
+        Assert.True(unknown.Nodes[5].PreviewDeferred);
+        Assert.Null(unknown.Output);
+        Assert.Null(unknown.Failure);
+        Assert.Equal(mixedOutcomes ? [failed] : [], preview.Values.SelectMany(result => result.PlannedRemovals));
+        Assert.Equal(!mixedOutcomes, preview[8].PreviewDeferred);
+        Assert.Equal(mixedOutcomes, File.Exists(failed));
+        Assert.Equal(mixedOutcomes ? [ready] : [], preview[6].Files);
+        var failures = preview[6].Ports["failures"];
+        Assert.Equal(mixedOutcomes ? [failed] : [], failures.IterationFailures.SelectMany(failure => failure.OriginalItem.Files));
+        Assert.True(failures.PreviewDeferred);
+        Assert.True(preview[9].PreviewDeferred);
+        Assert.Null(preview[9].Scalar);
+
+        var run = Run(graph);
+        Assert.Equal(mixedOutcomes ? [failed] : [], run[6].Ports["failures"].IterationFailures.SelectMany(failure => failure.OriginalItem.Files));
+        Assert.Equal(mixedOutcomes ? [output, ready] : [output], run[6].Files);
+        Assert.Equal(mixedOutcomes ? 1 : 0, run[8].Effect?.Succeeded ?? 0);
+        Assert.False(File.Exists(failed));
+        Assert.Equal("keep", File.ReadAllText(original));
+        Assert.Equal("copied", File.ReadAllText(output));
+    }
+
+    [Fact]
+    public void OnFailureNeverRecoversAReplacementAtAnOriginalPath()
+    {
+        Write("source/a.txt", "original");
+        Write("source/replacement.txt", "replacement");
+        Write("occupied/saved.txt", "block one copy");
+        var id = Guid.NewGuid();
+        var graph = new GraphData([Node("goto", "source"),
+            new("for-loop-in", 0, 0, new() { ["iterations"] = "1" }, LoopId: id),
+            Node("for-loop-metadata") with { LoopId = id },
+            new("rename", 0, 0, new() { ["value"] = "^a$", ["replacement"] = "saved" }),
+            new("rename", 0, 0, new() { ["value"] = "^replacement$", ["replacement"] = "a" }),
+            Node("copy", "occupied"), Node("for-loop-out") with { LoopId = id }, Node("on-failure"),
+            Node("create-folder", "must-not-exist"), Node("copy", "")],
+            [new(0, 1, "files", "value"), new(1, 3, "item", "files"), Files(3, 4), Files(4, 5), new(5, 6, "files", "result"),
+                new(6, 7, "failures", "failures"), Files(7, 9), new(8, 9, "value", "value")]);
+        foreach (var result in new[] { Preview(graph), Run(graph) })
+        {
+            Assert.True(result[7].IsInactive);
+            Assert.Contains("changed", result[7].Warning);
+            Assert.Equal(2, Assert.Single(result[7].Ports["details"].IterationFailures).OriginalItem.Files.Count);
+            Assert.DoesNotContain(8, result.Keys);
+            Assert.True(result[9].IsInactive);
+        }
+        Assert.Equal("replacement", File.ReadAllText(Path.Combine(_folder.FullName, "source/a.txt")));
+        Assert.False(Directory.Exists(Path.Combine(_folder.FullName, "must-not-exist")));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OnFailureKeepsCountedOriginalValuesInTypedDetails(bool useSeries)
+    {
+        var file = Write("source/a.txt", "a");
+        var id = Guid.NewGuid();
+        var graph = new GraphData([Node("goto", "source"), Set("Score", "Number", "4"),
+            new("read-attribute", 0, 0, new() { ["attribute"] = "Score", ["type"] = "Number" }),
+            Node("variable", "4") with { VariableType = PortType.Number },
+            new("for-loop-in", 0, 0, new() { ["iterations"] = "2" }, LoopId: id),
+            Node("for-loop-metadata") with { LoopId = id },
+            new("divide", 0, 0, new() { ["value"] = "0", ["right"] = "0" }),
+            Node("for-loop-out") with { LoopId = id }, Node("on-failure"),
+            new("convert", 0, 0, new() { ["input-type"] = "Number", ["output-type"] = "String", ["value"] = "0" })],
+            [Files(0, 1), Files(1, 2), useSeries ? new(2, 4, "attribute", "value") : new(3, 4, "value", "value"),
+                new(4, 6, "item", "value"), new(5, 6, "index", "right"), new(6, 7, "value", "result"),
+                new(7, 8, "failures", "failures"), new(8, 9, "count", "value")]);
+        var results = Run(graph);
+        var failure = Assert.Single(results[8].Ports["details"].IterationFailures);
+        Assert.Equal(0, failure.Index);
+        Assert.Contains("divide by zero", failure.Reason);
+        Assert.True(results[8].IsInactive);
+        Assert.True(results[8].Ports["groups"].IsInactive);
+        Assert.Equal("1", results[9].Scalar);
+        if (useSeries)
+        {
+            Assert.Equal(new ValueRow(file, 4m), Assert.Single(failure.OriginalItem.Series!.Rows));
+            Assert.Equal(new ValueRow(file, 4m), Assert.Single(results[7].Series!.Rows));
+        }
+        else
+        {
+            Assert.Equal("4", failure.OriginalItem.Scalar);
+            Assert.Equal("4", results[7].Scalar);
+        }
+    }
+
+    [Fact]
+    public void ForEachGroupCollectsTheWholeActiveGroupAndDoesNotFailTheInactiveArm()
+    {
+        var a = Write("big/a.txt", "a");
+        var b = Write("big/b.txt", "b");
+        Write("small/c.txt", "c");
+        var graph = new GraphData([
+            Node("goto", "small"), Node("group", "Small"), Node("goto", "big"), Node("group", "Big"),
+            Node("group-set-operations"), Loop("for-each-in"), Loop("for-each-metadata"),
+            Node("count-files"), new("compare", 0, 0, new() { ["value"] = "0", ["right"] = "0", ["condition"] = "InputA > 1" }),
+            new("branch", 0, 0, new() { ["type"] = "File Groups", ["condition"] = "false" }), Loop("for-each-out")
+        ], [Files(0, 1), Files(2, 3), Groups(1, 4), new(3, 4, "groups", "groups-b"),
+            new(4, 5, "groups", "items"), new(5, 7, "files", "files"), new(7, 8, "value", "value"),
+            new(5, 9, "item", "files"), new(8, 9, "value", "condition"), new(9, 10, "true", "result")]);
+        var project = Path.Combine(_folder.FullName, "loop.ndir");
+        ProjectFile.Save(project, graph, new(), _folder.FullName);
+        var saved = ProjectFile.Load(project).Graph;
+
+        foreach (var results in new[] { Preview(saved), Run(saved) })
+        {
+            AssertGroup(Assert.Single(results[10].Groups), "Big", a, b);
+            Assert.Empty(results[10].Ports["failures"].IterationFailures);
+            Assert.Equal("1", results[6].Scalar);
+            Assert.Equal("2", results[6].Ports["total"].Scalar);
+            Assert.Equal("Big", results[6].Ports["name"].Scalar);
+        }
+
+        static SavedNode Loop(string kind) => new(kind, 0, 0, kind == "for-each-metadata" ? new() : new() { ["type"] = "File Groups" },
+            LoopId: Guid.Parse("b13cc8fe-c692-4fc6-af63-e9375ebfc707"));
+    }
+
+    [Theory]
+    [InlineData("0", 0)]
+    [InlineData("3", 3)]
+    public void ForLoopRepeatsWithoutConsumingTheInputAndPublishesScalarMetadata(string count, int expected)
+    {
+        var id = Guid.NewGuid();
+        var graph = new GraphData([
+            Node("variable", "payload"),
+            new("for-loop-in", 0, 0, new() { ["value"] = "ignored literal", ["iterations"] = count }, LoopId: id),
+            new("for-loop-metadata", 0, 0, new(), LoopId: id),
+            new("for-loop-out", 0, 0, new(), LoopId: id)
+        ], [new(0, 1, "value", "value"), new(1, 3, "item", "result")]);
+        var result = Run(graph)[3];
+        Assert.Null(result.Error);
+        Assert.Equal(expected, result.Iterations.Count);
+        Assert.Equal(expected == 0 ? null : "payload", result.Scalar);
+        foreach (var iteration in result.Iterations)
+        {
+            Assert.Equal("payload", iteration.OriginalItem.Scalar);
+            Assert.Equal(iteration.Index.ToString(), iteration.Nodes[2].Scalar);
+            Assert.Equal(count, iteration.Nodes[2].Ports["total"].Scalar);
+            Assert.Equal("", iteration.Nodes[2].Ports["name"].Scalar);
+            Assert.Equal(iteration.Index == 0 ? "" : "payload", iteration.Nodes[1].Ports["previous"].Scalar);
+        }
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("3")]
+    public void ForLoopUsesMetadataToRunEffectsWithoutACollectionOrResult(string count)
+    {
+        var id = Guid.NewGuid();
+        var graph = new GraphData([
+            new("for-loop-in", 0, 0, new() { ["iterations"] = count }, LoopId: id),
+            new("for-loop-metadata", 0, 0, new(), LoopId: id), new("for-loop-out", 0, 0, new(), LoopId: id),
+            new("convert", 0, 0, new() { ["input-type"] = "Number", ["output-type"] = "String", ["value"] = "0" }),
+            new("concat", 0, 0, new() { ["value"] = "planned/", ["right"] = "" }), Node("create-folder", "")
+        ], [new(1, 3, "index", "value"), new(3, 4, "value", "right"), new(4, 5, "value", "value")]);
+        var preview = Preview(graph)[2];
+        Assert.False(Directory.Exists(Path.Combine(_folder.FullName, "planned")));
+        Assert.All(preview.Iterations, row => Assert.Null(row.Failure));
+        var result = Run(graph)[2];
+        var expected = int.Parse(count);
+        Assert.Equal(expected, result.Iterations.Count);
+        Assert.Equal(expected, result.DescendantsAndSelf().Sum(node => node.Effect?.Succeeded ?? 0));
+        for (var i = 0; i < expected; i++)
+            Assert.True(Directory.Exists(Path.Combine(_folder.FullName, "planned", i.ToString())));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EffectOnlyForLoopInheritsQueuePriority(bool conditional)
+    {
+        var early = Write("early/same.txt", "early");
+        var late = Write("late/same.txt", "late");
+        var output = Path.Combine(_folder.FullName, "out", "same.txt");
+        var id = Guid.NewGuid();
+        var nodes = new List<SavedNode> {
+            Node("goto", "late"), Node("run-queue", "+10"), Node("copy", "out"),
+            Node("goto", "early"), Node("run-queue", "-10"),
+            new("for-loop-in", 0, 0, new() { ["iterations"] = "1" }, LoopId: id),
+            Node("for-loop-metadata") with { LoopId = id }, Node("for-loop-out") with { LoopId = id }, Node("copy", "out")
+        };
+        var links = new List<SavedLink> { Files(0, 1), Files(1, 2), Files(3, 4), new(4, 5, "files", "value") };
+        if (conditional)
+        {
+            nodes.Add(new("branch", 0, 0, new() { ["condition"] = "true" }));
+            links.Add(new(5, 9, "item", "files"));
+            links.Add(new(9, 8, "true", "files"));
+        }
+        else
+            links.Add(new(5, 8, "item", "files"));
+        var graph = new GraphData(nodes.ToArray(), links.ToArray());
+
+        var preview = Preview(graph);
+        Assert.False(Directory.Exists(Path.GetDirectoryName(output)));
+        var run = Run(graph);
+        Assert.Equal("early", File.ReadAllText(output));
+        foreach (var result in new[] { preview, run })
+        {
+            var iteration = Assert.Single(result[7].Iterations);
+            Assert.Equal(early, Assert.Single(iteration.OriginalItem.Files));
+            Assert.Equal(output, Assert.Single(iteration.Nodes[8].Files));
+            Assert.Empty(result[2].Files);
+            Assert.True(Assert.Single(result[2].Effect!.Diagnostics).Skipped);
+        }
+        Assert.Equal("early", File.ReadAllText(early));
+        Assert.Equal("late", File.ReadAllText(late));
+    }
+
+    [Fact]
+    public void ForEachFileFeedbackKeepsTheLastSuccessAfterACollisionWithSharedState()
+    {
+        Write("first/a.txt", "first");
+        var failedOriginal = Write("second/a.txt", "second");
+        Write("third/c.txt", "third");
+        var id = Guid.NewGuid();
+        var output = Path.Combine(_folder.FullName, "output");
+        var graph = new GraphData([
+            Node("goto", "first"), Node("goto", "second"), Set("Tag", "String", "retain me"), Node("goto", "third"),
+            Node("file-set-operations"), Node("file-set-operations"), Node("create-folder", "output"),
+            Node("for-each-in") with { LoopId = id }, Node("for-each-metadata") with { LoopId = id }, Node("copy", ""),
+            Node("file-set-operations"), Node("for-each-out") with { LoopId = id, Parameters = new() { ["mode"] = "Feedback" } },
+            Node("on-failure")
+        ], [Files(1, 2), Files(0, 4), new(2, 4, "files", "files-b"), Files(4, 5), new(3, 5, "files", "files-b"),
+            new(5, 7, "files", "items"), new(7, 9, "item", "files"), new(6, 9, "value", "value"),
+            new(7, 10, "previous", "files"), new(9, 10, "files", "files-b"), new(10, 11, "files", "result"), new(11, 12, "failures", "failures")]);
+        var preview = Preview(graph);
+        Assert.False(Directory.Exists(output));
+        var run = Run(graph);
+        foreach (var results in new[] { preview, run })
+        {
+            var result = results[11];
+            var failure = Assert.Single(result.Ports["failures"].IterationFailures);
+            Assert.Equal(new[] { Path.Combine(output, "a.txt"), Path.Combine(output, "c.txt") }, result.Files);
+            Assert.Equal(1, failure.Index);
+            Assert.Equal("a.txt", failure.Name);
+            Assert.Equal(failedOriginal, Assert.Single(failure.OriginalItem.Files));
+            Assert.Equal("retain me", Assert.Single(failure.OriginalItem.AttributesAt(0), pair => pair.Key == "Tag").Value);
+            Assert.Equal(failedOriginal, Assert.Single(results[12].Files));
+            Assert.Equal("retain me", Assert.Single(results[12].AttributesAt(0), pair => pair.Key == "Tag").Value);
+            Assert.Contains("already", failure.Reason);
+            Assert.Empty(result.Iterations[0].Nodes[7].Ports["previous"].Files);
+            Assert.Equal([Path.Combine(output, "a.txt")], result.Iterations[2].Nodes[7].Ports["previous"].Files);
+            Assert.All(result.Iterations, iteration => Assert.DoesNotContain(6, iteration.Nodes.Keys));
+            Assert.Equal(1, results.Values.SelectMany(node => node.DescendantsAndSelf()).Count(node => node.Effect?.Action == "Create Folder"));
+            Assert.Equal(3, results.Values.SelectMany(node => node.DescendantsAndSelf()).Count(node => node.Effect?.Action == "Copy"));
+        }
+        Assert.Equal("first", File.ReadAllText(Path.Combine(output, "a.txt")));
+        Assert.Equal("third", File.ReadAllText(Path.Combine(output, "c.txt")));
+        Assert.Equal("second", File.ReadAllText(failedOriginal));
+    }
+
+    [Fact]
+    public void AnInactiveLoopArmDoesNotDemandItsCapturedOutsideEffect()
+    {
+        Write("source/a.txt", "a");
+        Write("source/b.txt", "b");
+        var id = Guid.NewGuid();
+        var graph = new GraphData([
+            Node("goto", "source"), Node("for-each-in") with { LoopId = id }, Node("for-each-metadata") with { LoopId = id },
+            new("branch", 0, 0, new() { ["condition"] = "false" }), Node("copy", ""),
+            Node("for-each-out") with { LoopId = id }, Node("create-folder", "unneeded")
+        ], [new(0, 1, "files", "items"), new(1, 3, "item", "files"), new(3, 4, "true", "files"),
+            new(6, 4, "value", "value"), new(4, 5, "files", "result")]);
+        var run = Run(graph);
+        Assert.Equal(2, run[5].Iterations.Count);
+        Assert.All(run[5].Iterations, row => { Assert.Null(row.Failure); Assert.Null(row.Output); });
+        Assert.DoesNotContain(6, run.Keys);
+        Assert.False(Directory.Exists(Path.Combine(_folder.FullName, "unneeded")));
+    }
+
+    [Fact]
+    public void ForEachFileCollectKeepsCopyProvenanceForADownstreamRemove()
+    {
+        var first = Write("source/a.txt", "a");
+        var second = Write("source/b.txt", "b");
+        var id = Guid.NewGuid();
+        var graph = new GraphData([
+            Node("goto", "source"), Node("for-each-in") with { LoopId = id }, Node("for-each-metadata") with { LoopId = id },
+            Node("copy", "destination"), Node("for-each-out") with { LoopId = id }, Node("remove")
+        ], [new(0, 1, "files", "items"), new(1, 3, "item", "files"), new(3, 4, "copied-sources", "result"), new(4, 5, "result", "files")]);
+        var preview = Preview(graph);
+        Assert.Equal(new[] { first, second }, preview[5].PlannedRemovals.Order());
+        Assert.True(File.Exists(first));
+        Assert.True(File.Exists(second));
+        var run = Run(graph);
+        Assert.Empty(run[5].Effect!.Diagnostics);
+        Assert.Equal(2, run[5].Effect!.Succeeded);
+        Assert.False(File.Exists(first));
+        Assert.False(File.Exists(second));
+        Assert.Equal("a", File.ReadAllText(Path.Combine(_folder.FullName, "destination/a.txt")));
+        Assert.Equal("b", File.ReadAllText(Path.Combine(_folder.FullName, "destination/b.txt")));
+    }
+
+    [Fact]
+    public void ForEachFileCollectPreservesDistinctRowsForRepeatedPaths()
+    {
+        var file = Write("source/a.txt", "a");
+        var id = Guid.NewGuid();
+        var graph = new GraphData([
+            Node("goto", "source"), Node("file-set-operations"), Node("for-each-in") with { LoopId = id },
+            Node("for-each-metadata") with { LoopId = id }, Set("Seen", "Number", "0"),
+            Node("for-each-out") with { LoopId = id }
+        ], [Files(0, 1), new(0, 1, "files", "files-b"), new(1, 2, "files", "items"),
+            new(2, 4, "item", "files"), new(3, 4, "index", "value"), new(4, 5, "files", "result")]);
+        var result = Preview(graph)[5];
+        Assert.Equal([file, file], result.Files);
+        Assert.Equal(new[] { "0", "1" }, Enumerable.Range(0, 2).Select(row => result.AttributesAt(row).Single(pair => pair.Key == "Seen").Value));
+    }
+
+    [Theory]
+    [InlineData("Files", "files")]
+    [InlineData("File Groups", "groups")]
+    [InlineData("Boolean", "value")]
+    public void ForLoopRepeatsWholeSelectionsAndBooleanScalarsWithoutConvertingThem(string type, string port)
+    {
+        var a = Write("source/a.txt", "a");
+        var b = Write("source/b.txt", "b");
+        var id = Guid.NewGuid();
+        var graph = new GraphData([
+            Node("goto", "source"), Node("group", "Group"), Node("variable", "true") with { VariableType = PortType.Boolean },
+            new("for-loop-in", 0, 0, new() { ["iterations"] = "2" }, LoopId: id),
+            new("for-loop-metadata", 0, 0, new(), LoopId: id), new("for-loop-out", 0, 0, new(), LoopId: id)
+        ], [Files(0, 1), new(type == "Files" ? 0 : type == "File Groups" ? 1 : 2, 3, port, "value"), new(3, 5, "item", "result")]);
+        var result = Run(graph)[5];
+        Assert.Equal(2, result.Iterations.Count);
+        Assert.Null(result.Error);
+        Assert.All(result.Iterations, iteration =>
+        {
+            Assert.Null(iteration.Failure);
+            var item = iteration.OriginalItem;
+            if (type == "Files")
+                Assert.Equal(new[] { a, b }, item.Files.Order());
+            else if (type == "File Groups")
+                Assert.Equal(new[] { a, b }, Assert.Single(item.Groups).Selection.Files.Order());
+            else
+                Assert.Equal("true", item.Scalar);
+        });
+    }
+
+    [Fact]
+    public void ForLoopCanAccumulateScalarFeedbackFromAZeroSeed()
+    {
+        var id = Guid.NewGuid();
+        var graph = new GraphData([
+            Node("variable", "2") with { VariableType = PortType.Number },
+            new("for-loop-in", 0, 0, new() { ["iterations"] = "3" }, LoopId: id),
+            new("for-loop-metadata", 0, 0, new(), LoopId: id),
+            new("add", 0, 0, new() { ["value"] = "0", ["right"] = "0" }),
+            new("for-loop-out", 0, 0, new(), LoopId: id)
+        ], [new(0, 1, "value", "value"), new(1, 3, "item", "value"), new(1, 3, "previous", "right"), new(3, 4, "value", "result")]);
+        var result = Run(graph)[4];
+        Assert.Equal("6", result.Scalar);
+        Assert.Equal(new[] { "2", "4", "6" }, result.Iterations.Select(iteration => iteration.Output?.Scalar));
+    }
+
+    [Fact]
+    public void ForLoopPreservesNumberSeriesAndSourceRows()
+    {
+        var file = Write("source/a.txt", "a");
+        var id = Guid.NewGuid();
+        var graph = new GraphData([
+            Node("goto", "source"), Set("Score", "Number", "4"),
+            new("read-attribute", 0, 0, new() { ["attribute"] = "Score", ["type"] = "Number" }),
+            new("for-loop-in", 0, 0, new() { ["iterations"] = "2" }, LoopId: id),
+            new("for-loop-metadata", 0, 0, new(), LoopId: id),
+            new("for-loop-out", 0, 0, new(), LoopId: id),
+            new("aggregate", 0, 0, new() { ["operation"] = "0", ["value"] = "0" })
+        ], [Files(0, 1), Files(1, 2), new(2, 3, "attribute", "value"), new(3, 5, "item", "result"), new(5, 6, "result", "value")]);
+        var results = Run(graph);
+        Assert.All(results[5].Iterations, iteration => Assert.Same(iteration.OriginalItem.Series, iteration.Output!.Series));
+        Assert.Equal(new ValueRow(file, 4m), Assert.Single(results[5].Series!.Rows));
+        Assert.Equal("4", results[6].Scalar);
+    }
+
     [Theory]
     [InlineData("1")]
     [InlineData("2")]

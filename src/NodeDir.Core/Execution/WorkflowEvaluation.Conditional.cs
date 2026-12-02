@@ -100,6 +100,18 @@ internal sealed partial class WorkflowEvaluation
                 else
                     active &= (data.Node.Parameters.GetValueOrDefault(BranchNode.Condition) == "true") == (output == BranchNode.True);
             }
+            else if (active != false && data.Definition.GatesOutputsByResult)
+            {
+                if (probeOnly)
+                    active = null;
+                else
+                {
+                    // Some outputs are present only after their typed payload is known.
+                    yield return new(scope, index);
+                    var result = scope.Values[(index, output!)].Result;
+                    active = !result.IsInactive && (result.Error is null || result.PreviewDeferred);
+                }
+            }
             else if (active != false && data.Child is not null)
             {
                 var child = scope.Child(index);
@@ -108,6 +120,17 @@ internal sealed partial class WorkflowEvaluation
                 active &= boundary.Activation;
             }
         }
+        else if (scope.OwnsLoopOut(index) is { } loop)
+        {
+            if (loop.RepeatCount != 0 && scope.Source(loop.In, loop.InputId) is { } source)
+            {
+                var collection = source with { Kind = kind };
+                yield return collection;
+                active = collection.Activation;
+            }
+        }
+        else if (scope.IsIterationSeed(index))
+            active = true;
         else if (data.Node.Kind == GraphPorts.Input)
         {
             if (scope.ParentSource(data.Node.Port!.Id) is { } source)
@@ -173,8 +196,6 @@ internal sealed partial class WorkflowEvaluation
             scope.Gates.Add((index, output!), active == true);
     }
 
-    private readonly Dictionary<Request, bool> _effectDependencies = [];
-
     private bool GateMayExecuteEffect(Request source) =>
         !source.Scope.Gates.ContainsKey((source.Node, source.Port!)) &&
         !(source.Scope.ProbeGates.TryGetValue((source.Node, source.Port!), out var known) && known.HasValue) &&
@@ -190,26 +211,27 @@ internal sealed partial class WorkflowEvaluation
         {
             token.ThrowIfCancellationRequested();
             var current = frame.Request;
-            if (_effectDependencies.ContainsKey(current))
+            var cache = current.Scope.EffectDependencies;
+            if (cache.ContainsKey(current))
                 continue;
             if (frame.Dependencies is { } dependencies)
             {
-                _effectDependencies.Add(current, dependencies.Any(dependency => _effectDependencies[dependency]));
+                cache.Add(current, dependencies.Any(dependency => dependency.Scope.EffectDependencies[dependency]));
                 continue;
             }
             var data = current.Scope.Plan.Nodes[current.Node];
-            if (current.Kind == RequestKind.Value && data.Child is null && data.Definition.HasEffects)
+            if (current.Kind == RequestKind.Value && data.Child is null && (data.Definition.HasEffects || current.Scope.OwnsLoopOut(current.Node) is not null))
             {
-                _effectDependencies.Add(current, true);
+                cache.Add(current, true);
                 continue;
             }
             var next = EffectDependencies(current).ToArray();
             pending.Push((current, next));
             foreach (var dependency in next)
-                if (!_effectDependencies.ContainsKey(dependency))
+                if (!dependency.Scope.EffectDependencies.ContainsKey(dependency))
                     pending.Push((dependency, null));
         }
-        return _effectDependencies[request];
+        return request.Scope.EffectDependencies[request];
     }
 
     private IEnumerable<Request> EffectDependencies(Request request)
@@ -232,6 +254,8 @@ internal sealed partial class WorkflowEvaluation
             yield return new(scope, index, NodeGate, RequestKind.Gate);
             if (data.Node.Kind == BranchNode.Id && scope.Source(index, BranchNode.Condition) is { } condition)
                 yield return condition;
+            if (data.Definition.GatesOutputsByResult)
+                yield return new(scope, index);
             if (data.Child is not null)
             {
                 var child = scope.Child(index);
@@ -242,6 +266,14 @@ internal sealed partial class WorkflowEvaluation
 
         if (data.Node.Kind == GraphPorts.Input && scope.ParentSource(data.Node.Port!.Id) is { } external)
             yield return external with { Kind = kind };
+        if (scope.OwnsLoopOut(index) is { } loop)
+        {
+            if (loop.RepeatCount != 0 && scope.Source(loop.In, loop.InputId) is { } source)
+                yield return source with { Kind = kind };
+            yield break;
+        }
+        if (scope.IsIterationSeed(index))
+            yield break;
         var ignoreOperation = data.Definition.MergeInactiveSelections &&
             data.Inputs.Any(input => !input.Type.IsFileFlow() && scope.Source(index, input.Id) is not null) &&
             HasProvablyInactiveSelection(scope, index, data.Inputs);
@@ -311,6 +343,13 @@ internal sealed partial class WorkflowEvaluation
             yield break;
         }
 
+        if (scope.OwnsLoopOut(index) is { } loop)
+        {
+            foreach (var step in ResolveLoop(scope, loop, Complete))
+                yield return step;
+            yield break;
+        }
+
         var inputs = new Dictionary<string, Signal>();
         // Use the absence-aware path only for a fully wired pair. An unwired selection is still a configuration error.
         var selectionPorts = data.Definition.MergeInactiveSelections ? data.Inputs.Where(port => port.Type.IsFileFlow()).ToArray() : [];
@@ -320,14 +359,14 @@ internal sealed partial class WorkflowEvaluation
         IEnumerable<GraphPort> orderedInputs = data.Inputs;
         if (data.Node.Kind == BranchNode.Id)
             orderedInputs = data.Inputs.OrderBy(port => port.Id != BranchNode.Condition);
-        else if (scope.Plan.QueuePriorities is { } priorities && data.Inputs.Length > 1 &&
+        else if (scope.QueuePriorities is not null && data.Inputs.Length > 1 &&
             data.Inputs.All(port => !port.Type.IsFileFlow()))
         {
             // A scalar terminal can inherit its priority from either input. Demand the
             // earlier writer first; still bind each value to its original input ID.
             orderedInputs = data.Inputs.OrderBy(port =>
             {
-                var priority = scope.Source(index, port.Id) is { } source ? priorities[source.Node] : null;
+                var priority = scope.Source(index, port.Id) is { } source ? source.Scope.QueuePriorities?[source.Node] : null;
                 return (!priority.HasValue, priority);
             });
         }
@@ -353,6 +392,8 @@ internal sealed partial class WorkflowEvaluation
         }
         if (data.Node.Kind == GraphPorts.Output)
             Complete(inputs.GetValueOrDefault(GraphPorts.Boundary) ?? new(new([], $"Connect {data.Node.Port!.Label} to Output."), _epoch));
+        else if (scope.Iteration?.Out == index)
+            Complete(inputs.GetValueOrDefault(ForEachOutNode.Result) ?? new(new([]), _epoch));
         else if (merge)
         {
             var live = inputs.Values.Single();
@@ -375,6 +416,8 @@ internal sealed partial class WorkflowEvaluation
                 var id = data.Outputs[i].Id;
                 var value = i == 0 ? result : result.Ports.GetValueOrDefault(id) ?? new NodeResult([], result.Error, result.Warning)
                     { PreviewDeferred = result.PreviewDeferred, IsInactive = result.IsInactive };
+                if (scope.OwnsLoopOut(index) is not null && i == 0)
+                    value = value.AsSelection();
                 scope.Values.Add((index, id), new(value, value.SelectionEpoch ?? signal.Epoch));
             }
         }
@@ -391,7 +434,7 @@ internal sealed partial class WorkflowEvaluation
         public Signal Signal => Scope.Values[(Node, Port!)];
     }
 
-    private sealed class Scope(Plan plan, Scope? parent = null, int parentIndex = -1)
+    private sealed class Scope(Plan plan, Scope? parent = null, int parentIndex = -1, Scope? outer = null, LoopScope? iteration = null)
     {
         public Plan Plan { get; } = plan;
         public Scope? Parent { get; } = parent;
@@ -399,13 +442,17 @@ internal sealed partial class WorkflowEvaluation
         public Dictionary<int, NodeResult> Results { get; } = [];
         public Dictionary<(int, string), Signal> Values { get; } = [];
         public Dictionary<string, Signal> Exports { get; } = [];
+        public Dictionary<Request, bool> EffectDependencies { get; } = [];
         public Dictionary<(int, string), bool> Gates { get; } = [];
         public Dictionary<(int, string), bool?> ProbeGates { get; } = [];
         public bool IsGateResolved(int node, string port, bool probeOnly) => probeOnly
             ? ProbeGates.ContainsKey((node, port)) : Gates.ContainsKey((node, port));
-        public Dictionary<string, int> OutputNodes { get; } = plan.Nodes.Select((data, index) => (data.Node, index))
-            .Where(pair => pair.Node.Kind == GraphPorts.Output).ToDictionary(pair => pair.Node.Port!.Id, pair => pair.index);
-        public int[] Terminals { get; } = TerminalsInOrder(plan);
+        public Dictionary<string, int> OutputNodes => Plan.OutputNodes;
+        public int[] Terminals => Plan.Terminals(Iteration);
+        public int?[]? QueuePriorities => Iteration is null ? Plan.Queue?.OuterPriorities : Plan.Queue?.Priorities;
+        public LoopScope? Iteration { get; } = iteration;
+        public bool IsIterationSeed(int node) => Iteration is { } loop && (node == loop.In || node == loop.Metadata);
+        public LoopScope? OwnsLoopOut(int node) => Iteration is null && Plan.Owners.GetValueOrDefault(node) is { } loop && loop.Out == node ? loop : null;
         public Dictionary<int, Scope> Children { get; } = [];
         public HashSet<int> OpenSubnets { get; } = [];
 
@@ -414,7 +461,7 @@ internal sealed partial class WorkflowEvaluation
         public Scope Child(int index) => Children.TryGetValue(index, out var child) ? child
             : Children[index] = new(Plan.Nodes[index].Child!, this, index);
         public Request? Source(int index, string port) => Plan.Links.TryGetValue((index, port), out var link)
-            ? new(this, link.From, link.Source) : null;
+            ? new(Iteration is null || Iteration.Members.Contains(link.From) ? this : outer!, link.From, link.Source) : null;
         public Request? ParentSource(string port) => Parent?.Source(ParentIndex, port);
         public bool IsActive(int index, string port) => Gates[(index, port)];
         public bool HasValue(int node, string? port) => port is null ? Results.ContainsKey(node) : Values.ContainsKey((node, port));
@@ -431,12 +478,5 @@ internal sealed partial class WorkflowEvaluation
                     Results.TryAdd(index, NodeResult.Inactive);
         }
 
-        private static int[] TerminalsInOrder(Plan plan)
-        {
-            // A connected producer is not an independent root: only a live consumer can demand it.
-            // Preserve Run Queue priority and saved order among actual terminal nodes.
-            return plan.Roots.Where(index => !plan.Producers.Contains(index) && plan.Nodes[index].Node.Kind != GraphPorts.Input)
-                .Distinct().ToArray();
-        }
     }
 }

@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.IO;
 using System.Windows;
 
 namespace NodeDir.Desktop;
@@ -19,11 +20,15 @@ public sealed partial class WorkflowGraph
 
     public NodeCard Add(string kind, Point location = default)
     {
+        if (LoopScopes.IsBoundary(kind))
+            throw new ArgumentException("Insert loop boundaries as a block.", nameof(kind));
         var definition = NodeRegistry.Get(kind);
         return AddSaved(new(kind, location.X, location.Y, definition.Parameters.ToDictionary(p => p.Id, p => p.DefaultValue)), default);
     }
 
-    public bool CanConnect(NodePort first, NodePort second)
+    public bool CanConnect(NodePort first, NodePort second) => CanConnect(first, second, validateScope: true);
+
+    private bool CanConnect(NodePort first, NodePort second, bool validateScope)
     {
         if (first is null || second is null)
             return false;
@@ -44,23 +49,50 @@ public sealed partial class WorkflowGraph
                     pending.Push(link.From.Node);
         }
 
-        return Incoming(to)?.From != from;
+        if (Incoming(to)?.From == from)
+            return false;
+        if (!validateScope || !_nodes.Any(node => node.LoopId.HasValue))
+            return true;
+        var data = this.CaptureData();
+        var target = _nodes.IndexOf(to.Node);
+        var candidate = new SavedLink(_nodes.IndexOf(from.Node), target, from.Id, to.Id);
+        try
+        {
+            LoopScopes.Analyze(data with { Links = [.. data.Links.Where(wire => wire.To != target || wire.Target != to.Id), candidate] },
+                validateIterations: false);
+            return true;
+        }
+        catch (InvalidDataException) { return false; }
     }
 
-    public bool Connect(NodePort first, NodePort second)
+    public bool Connect(NodePort first, NodePort second) => Connect(first, second, validateScope: true);
+
+    internal bool Connect(NodePort first, NodePort second, bool validateScope)
     {
-        if (!CanConnect(first, second))
+        if (!CanConnect(first, second, validateScope))
             return false;
         var (from, to) = first.IsOutput ? (first, second) : (second, first);
         var previous = Incoming(to);
         if (previous is not null)
             _links.Remove(previous);
-        AddLink(new(from, to));
+        var link = new NodeLink(from, to);
+        AddLink(link);
+        if (validateScope && FeedsLoopValue(link))
+            RefreshLoopPortTypes();
         return true;
     }
 
     public bool Disconnect(NodePort port) => RemoveLinks(link => link.From == port || link.To == port);
     public bool Remove(NodeLink link)
+    {
+        if (!RemoveLink(link))
+            return false;
+        if (FeedsLoopValue(link))
+            RefreshLoopPortTypes();
+        return true;
+    }
+
+    private bool RemoveLink(NodeLink link)
     {
         if (!_links.Remove(link))
             return false;
@@ -76,6 +108,8 @@ public sealed partial class WorkflowGraph
 
     internal NodeCard[] Import(WorkflowGraph staged)
     {
+        if (ParentNetwork is not null && staged.ContainsLoops)
+            EnsureLoopInsertionAllowed();
         var nodes = staged.Nodes.ToArray();
         foreach (var node in nodes)
         {
@@ -98,15 +132,30 @@ public sealed partial class WorkflowGraph
         _nodes.Insert(index ?? _nodes.Count, node);
     }
 
-    private void NodeSettingChanging(object? sender, NodeField? field) => SettingChanging?.Invoke(sender, field);
+    private void NodeSettingChanging(object? sender, NodeField? field)
+    {
+        SettingChanging?.Invoke(sender, field);
+    }
 
     private void NodeTypesChanged(object? sender, EventArgs e)
     {
         if (sender is NodeCard node)
+        {
+            if (_links.Any(link => link.From.Node == node && FeedsLoopValue(link)))
+                RefreshLoopPortTypes();
             RemoveLinks(link => (link.From.Node == node || link.To.Node == node) && !link.To.AcceptsSource(link.From));
+        }
     }
 
-    public void Remove(NodeCard node)
+    public void Remove(NodeCard node) => RemoveNodes([node]);
+
+    internal void RemoveNodes(IEnumerable<NodeCard> selection)
+    {
+        foreach (var node in IncludeSelectedLoopBodies(selection))
+            RemoveCard(node);
+    }
+
+    private void RemoveCard(NodeCard node)
     {
         RemoveLinks(link => link.From.Node == node || link.To.Node == node);
         node.PortTypesChanged -= NodeTypesChanged;
@@ -121,7 +170,9 @@ public sealed partial class WorkflowGraph
     {
         var links = _links.Where(matches).ToArray();
         foreach (var link in links)
-            Remove(link);
+            RemoveLink(link);
+        if (links.Any(FeedsLoopValue))
+            RefreshLoopPortTypes();
         return links.Length > 0;
     }
 

@@ -2,7 +2,7 @@ using System.Text.Json.Serialization;
 
 namespace NodeDir.Core;
 
-public enum PortType { Files, String, Number, Boolean, FileGroups }
+public enum PortType { Files, String, Number, Boolean, FileGroups, IterationFailures }
 
 internal static class PortTypes
 {
@@ -42,6 +42,7 @@ public sealed record NodeDefinition(string Id, string Name, string Description,
     internal Func<IReadOnlyDictionary<string, string>, string[]>? ReferencedInputs { get; init; }
     internal bool PrimaryOutputIsAbsolutePath { get; init; }
     internal bool ReadsInputTypesOnly { get; init; }
+    internal bool GatesOutputsByResult { get; init; }
 
     public const string FilesPort = "files";
     public const string FileGroupsPort = "groups";

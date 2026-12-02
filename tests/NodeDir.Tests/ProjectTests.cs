@@ -37,6 +37,71 @@ public sealed class ProjectTests
         finally { folder.Delete(recursive: true); }
     }
 
+    [Theory]
+    [InlineData("-1")]
+    [InlineData("2.5")]
+    [InlineData("2147483648")]
+    public void RejectsInvalidLoopIterationCounts(string count)
+    {
+        var id = Guid.NewGuid();
+        var graph = new GraphData([
+            new("for-loop-in", 0, 0, new() { ["iterations"] = count }, LoopId: id),
+            new("for-loop-metadata", 0, 0, new(), LoopId: id), new("for-loop-out", 0, 0, new(), LoopId: id)
+        ], []);
+        Assert.Contains("ITERATIONS", Assert.Throws<InvalidDataException>(graph.Validate).Message);
+    }
+
+    [Fact]
+    public void RejectsOrphanLoopCardsAndCyclesThroughTheImplicitScope()
+    {
+        var id = Guid.NewGuid();
+        var nodes = new SavedNode[] { new("for-loop-in", 0, 0, new(), LoopId: id),
+            new("for-loop-metadata", 0, 0, new(), LoopId: id), new("for-loop-out", 0, 0, new(), LoopId: id),
+            new("scan", 0, 0, new() { ["value"] = "" }) };
+        var incomplete = new GraphData([nodes[0], nodes[2]], []);
+        var reentrant = new GraphData(nodes, [new(2, 3, "result", "files"), new(3, 0, "files", "value")]);
+        Assert.Contains("linked In, Out and Metadata", Assert.Throws<InvalidDataException>(incomplete.Validate).Message);
+        Assert.Contains("cannot use its own output", Assert.Throws<InvalidDataException>(reentrant.Validate).Message);
+    }
+
+    [Fact]
+    public void RejectsOneLoopDrivingAnotherWithoutReturningThroughOut()
+    {
+        var first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        var graph = new GraphData([
+            new("for-loop-in", 0, 0, new(), LoopId: first), new("for-loop-metadata", 0, 0, new(), LoopId: first),
+            new("for-loop-out", 0, 0, new(), LoopId: first), new("for-loop-in", 0, 0, new(), LoopId: second),
+            new("for-loop-metadata", 0, 0, new(), LoopId: second), new("for-loop-out", 0, 0, new(), LoopId: second)
+        ], [new(0, 3, "item", "value")]);
+        Assert.Contains("Nested or overlapping", Assert.Throws<InvalidDataException>(graph.Validate).Message);
+        (graph with { Links = [new(2, 3, "result", "value")] }).Validate();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CountedStringLoopRetainsFolderOperandsWhenSavingAs(bool wired)
+    {
+        using var fixture = new ProjectDirectory();
+        var folder = fixture.Folder.FullName;
+        var moved = Directory.CreateDirectory(Path.Combine(folder, "moved")).FullName;
+        var id = Guid.NewGuid();
+        var graph = new GraphData([
+            new("variable", 0, 0, new() { ["value"] = "created" }),
+            new("for-loop-in", 0, 0, new() { ["value"] = wired ? "ignored literal" : "created" }, LoopId: id),
+            new("for-loop-metadata", 0, 0, new(), LoopId: id),
+            new("for-loop-out", 0, 0, new(), LoopId: id),
+            new("create-folder", 0, 0, new() { ["value"] = "" })
+        ], [.. wired ? new[] { new SavedLink(0, 1, "value", "value") } : [], new(1, 3, "item", "result"), new(3, 4, "result", "value")]);
+        var path = Path.Combine(moved, "loop.ndir");
+        ProjectFile.Save(path, graph, new(), folder);
+        var loaded = ProjectFile.Load(path).Graph;
+        Assert.Equal(wired ? "ignored literal" : Path.Combine(folder, "created"), loaded.Nodes[1].Parameters["value"]);
+        Assert.Equal(Path.Combine(folder, "created"), WorkflowRunner.Preview(loaded, folder, moved)[4].Scalar);
+        Assert.False(Directory.Exists(Path.Combine(folder, "created")));
+    }
+
     [Fact]
     public void ValueNodesRoundTripTheirCanonicalIdsAndTypedConnections()
     {

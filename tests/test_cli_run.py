@@ -42,6 +42,114 @@ class ProjectRunTests(unittest.TestCase):
     def copy_graph(self):
         return [node('goto', './input'), node('copy', './output')], [link(0, 1)]
 
+    def test_for_each_reports_partial_failure_and_keeps_successful_files(self):
+        self.output.mkdir()
+        (self.output / 'original.txt').write_bytes(b'occupied')
+        (self.source / 'success.txt').write_bytes(b'success')
+        loop_id = '2135f368-f392-4fb9-8dc8-171d86d42782'
+        nodes = [node('goto', 'input'), {'kind': 'for-each-in', 'parameters': {}, 'loopId': loop_id},
+                 {'kind': 'for-each-metadata', 'parameters': {}, 'loopId': loop_id}, node('copy', 'output'),
+                 {'kind': 'for-each-out', 'parameters': {}, 'loopId': loop_id}]
+        before = self.save(nodes, [link(0, 1, 'files', 'items'), link(1, 3, 'item'), link(3, 4, 'files', 'result')])
+        result = self.run_cli('run', self.project)
+        self.assertEqual(1, result.returncode, result.stdout)
+        self.assertIn('1 succeeded, 1 failed, 0 skipped.', result.stdout)
+        self.assertIn('Result: 1 file output.', result.stdout)
+        self.assertIn('original.txt): Failed:', result.stderr)
+        self.assertEqual((self.output / 'original.txt').read_bytes(), b'occupied')
+        self.assertEqual((self.output / 'success.txt').read_bytes(), b'success')
+        self.assertEqual(before, self.project.read_bytes())
+
+    def test_on_failure_recovers_only_failed_originals_and_skips_inactive_effects(self):
+        self.output.mkdir()
+        second = self.source / 'other.txt'
+        second.write_bytes(b'other')
+        collision = self.output / self.original.name
+        loop_id = '2135f368-f392-4fb9-8dc8-171d86d42782'
+        nodes = [node('goto', 'input'), {'kind': 'for-each-in', 'parameters': {}, 'loopId': loop_id},
+                 {'kind': 'for-each-metadata', 'parameters': {}, 'loopId': loop_id}, node('copy', 'output'),
+                 {'kind': 'for-each-out', 'parameters': {}, 'loopId': loop_id},
+                 {'kind': 'on-failure', 'parameters': {}}, node('create-folder', 'recovered'), node('copy', ''),
+                 node('copy', 'successful'), node('select-group', 'Missing'), node('create-folder', 'unused'), node('copy', ''),
+                 node('convert', '0', **{'input-type': 'Number', 'output-type': 'String'}),
+                 node('concat', 'failure-count/', right=''), node('create-folder', '')]
+        links = [link(0, 1, 'files', 'items'), link(1, 3, 'item'), link(3, 4, 'files', 'result'),
+                 link(4, 5, 'failures', 'failures'), link(5, 7), link(6, 7, 'value', 'value'), link(4, 8, 'result'),
+                 link(5, 9, 'groups', 'groups'), link(9, 11), link(10, 11, 'value', 'value'),
+                 link(5, 12, 'count', 'value'), link(12, 13, 'value', 'right'), link(13, 14, 'value', 'value')]
+        before = self.save(nodes, links)
+        for mixed in (False, True):
+            with self.subTest(mixed=mixed):
+                if mixed:
+                    collision.write_bytes(b'occupied')
+                result = self.run_cli('run', self.project)
+                self.assertEqual(int(mixed), result.returncode, result.stderr)
+                self.assertEqual(b'other', (self.folder / 'successful/other.txt').read_bytes())
+                self.assertFalse((self.folder / 'unused').exists())
+                self.assertEqual(mixed, (self.folder / 'recovered').exists())
+                self.assertEqual(mixed, (self.folder / 'failure-count').exists())
+                if mixed:
+                    self.assertTrue((self.folder / 'failure-count/1').is_dir())
+                    self.assertIn('original.txt): Failed:', result.stderr)
+                    self.assertIn('On Failure (node 6) / Files: 1 file output.', result.stdout)
+                    self.assertRegex(result.stdout, r'On Failure \(node 6\) / Details / iteration \d+ \(original.txt\):')
+                    self.assertEqual(b'occupied', collision.read_bytes())
+                    self.assertEqual(b'original contents', (self.folder / 'recovered/original.txt').read_bytes())
+                    self.assertFalse((self.folder / 'recovered/other.txt').exists())
+                else:
+                    self.assertEqual('', result.stderr)
+                    self.assertEqual(b'original contents', (self.folder / 'successful/original.txt').read_bytes())
+                    for folder in (self.output, self.folder / 'successful'):
+                        for file in folder.iterdir():
+                            file.unlink()
+                self.assertEqual(before, self.project.read_bytes())
+
+    def test_for_loop_can_create_folders_from_metadata_without_input_or_result(self):
+        loop_id = '2135f368-f392-4fb9-8dc8-171d86d42782'
+        nodes = [{'kind': 'for-loop-in', 'parameters': {'iterations': '2'}, 'loopId': loop_id},
+                 {'kind': 'for-loop-metadata', 'parameters': {}, 'loopId': loop_id},
+                 {'kind': 'for-loop-out', 'parameters': {}, 'loopId': loop_id},
+                 node('convert', '0', **{'input-type': 'Number', 'output-type': 'String'}),
+                 node('concat', 'output/', right=''), node('create-folder', '')]
+        self.save(nodes, [link(1, 3, 'index', 'value'), link(3, 4, 'value', 'right'), link(4, 5, 'value', 'value')])
+        result = self.run_cli('run', self.project)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual('', result.stderr)
+        self.assertIn('2 succeeded, 0 failed, 0 skipped.', result.stdout)
+        self.assertEqual(2, result.stdout.count('1 created.'))
+        self.assertEqual({'0', '1'}, {folder.name for folder in self.output.iterdir() if folder.is_dir()})
+
+    def test_for_loop_reports_literal_string_and_wired_file_results(self):
+        loop_id = '2135f368-f392-4fb9-8dc8-171d86d42782'
+        nodes = [node('goto', 'input'),
+                 {'kind': 'for-loop-in', 'parameters': {'value': 'true', 'iterations': '2'}, 'loopId': loop_id},
+                 {'kind': 'for-loop-metadata', 'parameters': {}, 'loopId': loop_id},
+                 {'kind': 'for-loop-out', 'parameters': {}, 'loopId': loop_id}]
+        result_link = link(1, 3, 'item', 'result')
+        for wired, output in ((False, 'Result: true'), (True, 'Result: 1 file output.')):
+            with self.subTest(wired=wired):
+                links = [result_link] + ([link(0, 1, 'files', 'value')] if wired else [])
+                before = self.save(nodes, links)
+                result = self.run_cli('run', self.project)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertIn('2 succeeded, 0 failed, 0 skipped.', result.stdout)
+                self.assertIn(f'For Loop Out (node 4) / {output}', result.stdout)
+                if wired:
+                    self.assertIn(str(self.original), result.stdout)
+                self.assertEqual(before, self.project.read_bytes())
+
+    def test_for_loop_rejects_drafts_with_the_removed_type_or_items_port(self):
+        loop_id = '2135f368-f392-4fb9-8dc8-171d86d42782'
+        for parameters, links in (({'type': 'Files'}, []), ({}, [link(0, 1, 'files', 'items')])):
+            with self.subTest(parameters=parameters):
+                self.save([node('goto', 'input'),
+                           {'kind': 'for-loop-in', 'parameters': parameters, 'loopId': loop_id},
+                           {'kind': 'for-loop-metadata', 'parameters': {}, 'loopId': loop_id},
+                           {'kind': 'for-loop-out', 'parameters': {}, 'loopId': loop_id}], links)
+                result = self.run_cli('run', self.project)
+                self.assertEqual(1, result.returncode, result.stdout)
+                self.assertIn('Could not load project:', result.stderr)
+
     def test_format_string_then_type_check_routes_files_in_a_saved_project(self):
         nodes = [node('goto', 'input'), node('format-string', 'shot12_take003', operation='2'),
                  node('regex', '', pattern=r'^12 (003)$', group='1'),

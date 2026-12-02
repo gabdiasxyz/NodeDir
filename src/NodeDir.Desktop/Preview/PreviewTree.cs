@@ -32,6 +32,19 @@ internal static class PreviewTree
         }
     }
 
+    public static IEnumerable<PreviewRow> Failures(NodeResult result)
+    {
+        if (result.Error is { } error)
+            yield return new("", error);
+        foreach (var failure in result.IterationFailures)
+        {
+            var name = failure.Name.Length == 0 ? "" : $" ({failure.Name})";
+            yield return new("", $"Iteration {failure.Index}{name}: {failure.Reason}");
+            foreach (var row in Groups(failure.OriginalItem).Concat(Format(failure.OriginalItem)).Concat(Values(failure.OriginalItem)))
+                yield return row;
+        }
+    }
+
     public static IEnumerable<PreviewRow> Values(NodeResult result)
     {
         if (result.Error is { } error)

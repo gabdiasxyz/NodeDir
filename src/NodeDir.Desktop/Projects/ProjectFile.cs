@@ -44,8 +44,9 @@ internal static class GraphPresentation
     {
         var staged = new WorkflowGraph { Depth = graph.Depth };
         var inserted = data.Nodes.Select(saved => staged.AddSaved(saved, offset)).ToArray();
+        staged.ApplyLoopPortTypes(data);
         foreach (var link in data.Links)
-            if (!staged.Connect(inserted[link.From].OutputPort(link.Source)!, inserted[link.To].InputPort(link.Target)!))
+            if (!staged.Connect(inserted[link.From].OutputPort(link.Source)!, inserted[link.To].InputPort(link.Target)!, validateScope: false))
                 throw new InvalidOperationException("Could not attach a validated project connection.");
         return graph.Import(staged);
     }

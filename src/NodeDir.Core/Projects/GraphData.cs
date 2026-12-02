@@ -3,12 +3,18 @@ namespace NodeDir.Core;
 public sealed record ProjectOptions(bool Autosave = false, bool AutomaticPreview = true, bool FitOnOpen = true);
 public sealed record SavedNode(string Kind, double X, double Y, Dictionary<string, string> Parameters,
     PortType VariableType = PortType.String, bool EncodedFolderPath = false, string? Name = null,
-    GraphData? Network = null, BoundaryPort? Port = null, string? TemplateId = null);
+    GraphData? Network = null, BoundaryPort? Port = null, string? TemplateId = null, Guid? LoopId = null);
 public sealed record SavedLink(int From, int To, string Source, string Target);
 public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
 {
     public const int MaxSubnetDepth = 8;
-    internal bool HasBranch => Nodes.Any(node => node.Kind == BranchNode.Id || node.Network?.HasBranch == true);
+    internal static bool HasConditionalOutputs(SavedNode node) => node.Kind == BranchNode.Id ||
+        (NodeRegistry.Contains(node.Kind) && NodeRegistry.Get(node.Kind).GatesOutputsByResult) ||
+        node.Network?.HasConditionalRouting == true;
+
+    internal bool HasConditionalRouting => Nodes.Any(HasConditionalOutputs);
+
+    internal bool HasLoops => Nodes.Any(node => node.LoopId.HasValue || node.Network?.HasLoops == true);
 
     public void Validate() => Validate(0);
     public void ValidateAtDepth(int depth)
@@ -20,8 +26,9 @@ public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
     internal void Validate(int depth)
     {
         ValidateNodes(depth);
-        var inputs = Nodes.Select(node => GraphPorts.Inputs(node).ToDictionary(port => port.Id)).ToArray();
-        var outputs = Nodes.Select(node => GraphPorts.Outputs(node).ToDictionary(port => port.Id)).ToArray();
+        var loopTypes = GraphPorts.ResolveLoopTypes(this);
+        var inputs = Nodes.Select((node, index) => GraphPorts.Inputs(node, loopTypes.GetValueOrDefault(index, PortType.String)).ToDictionary(port => port.Id)).ToArray();
+        var outputs = Nodes.Select((node, index) => GraphPorts.Outputs(node, loopTypes.GetValueOrDefault(index, PortType.String)).ToDictionary(port => port.Id)).ToArray();
         var targets = new HashSet<(int, string)>();
         var dependents = Nodes.Select(_ => new List<int>()).ToArray();
         var dependencies = new int[Nodes.Length];
@@ -30,7 +37,8 @@ public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
             if (link is not { Source: not null, Target: not null } || (uint)link.From >= Nodes.Length ||
                 (uint)link.To >= Nodes.Length || !outputs[link.From].TryGetValue(link.Source, out var source) ||
                 !inputs[link.To].TryGetValue(link.Target, out var target) ||
-                !GraphPorts.AcceptsSource(source.Type, target.Type, target.Parameter?.AcceptsAnyValueType == true) ||
+                !GraphPorts.AcceptsSource(source.Type, target.Type, target.Parameter?.AcceptsAnyValueType == true,
+                    ForLoopInNode.IsValuePort(Nodes[link.To].Kind, link.Target)) ||
                 !targets.Add((link.To, link.Target)))
                 throw new InvalidDataException("The project contains an invalid connection.");
             dependents[link.From].Add(link.To);
@@ -49,6 +57,8 @@ public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
         }
         if (visited != Nodes.Length)
             throw new InvalidDataException("The project contains a connection cycle.");
+        if (Nodes.Any(node => node.LoopId.HasValue))
+            LoopScopes.Analyze(this);
     }
 
     private void ValidateNodes(int depth)
@@ -63,6 +73,8 @@ public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
             if (node is not { Kind: not null, Parameters: not null } || !double.IsFinite(node.X) || !double.IsFinite(node.Y) ||
                 node.VariableType is not (PortType.String or PortType.Number or PortType.Boolean))
                 throw InvalidNode();
+            if (LoopScopes.IsBoundary(node.Kind) != node.LoopId.HasValue || node.LoopId == Guid.Empty)
+                throw InvalidNode();
             switch (node.Kind)
             {
                 case GraphPorts.Subnet:
@@ -74,7 +86,7 @@ public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
                     if (depth == 0 || node.Network is not null || node.Name is not null || node.Port is not { } port ||
                         string.IsNullOrWhiteSpace(port.Id) || string.IsNullOrWhiteSpace(port.Label) || !Enum.IsDefined(port.Type) ||
                         !boundaries.Add((node.Kind, port.Id)) || (port.Parameter is { } p &&
-                        (node.Kind != GraphPorts.Input || port.Type.IsFileFlow() || p.Id != port.Id || p.Type != port.Type || p.AcceptsAnyValueType ||
+                        (node.Kind != GraphPorts.Input || port.Type is PortType.IterationFailures || port.Type.IsFileFlow() || p.Id != port.Id || p.Type != port.Type || p.AcceptsAnyValueType ||
                          string.IsNullOrWhiteSpace(p.Label) || p.DefaultValue is null || !p.AcceptsChoiceValue(p.DefaultValue) || !p.Connectable ||
                          (p.IsFolder && p.Type != PortType.String) || (p.Type == PortType.Boolean && p.DefaultValue is not ("true" or "false")))))
                         throw InvalidNode();

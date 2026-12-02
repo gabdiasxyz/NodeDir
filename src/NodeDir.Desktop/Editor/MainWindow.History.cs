@@ -153,6 +153,7 @@ public partial class MainWindow
         _boundCanvas.SettingChanging += BeforeSettingEdit;
         ((INotifyCollectionChanged)_boundCanvas.Nodes).CollectionChanged += CheckPendingOutput;
         DataContext = _boundCanvas;
+        LoopOutlines.Bind(Editor, _boundCanvas);
         UpdateHistoryMenu();
     }
 

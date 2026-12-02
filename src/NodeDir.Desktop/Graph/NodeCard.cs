@@ -24,6 +24,7 @@ public sealed class NodeCard : INotifyPropertyChanged
         Network = network;
         TemplateId = network is null ? null : node.TemplateId;
         Boundary = node.Port;
+        LoopId = node.LoopId;
         _variableType = node.VariableType;
         _hasConfigurablePorts = Definition.Parameters.Any(p => p.TypeSelector is not null) ||
             Definition.PrimaryInput?.ResolveType is not null || Definition.PrimaryOutput?.ResolveType is not null || Definition.ExtraOutputs?.Any(p => p.ResolveType is not null) == true;
@@ -44,12 +45,15 @@ public sealed class NodeCard : INotifyPropertyChanged
         _ => Definition.Id
     };
     public BoundaryPort? Boundary { get; }
+    internal Guid? LoopId { get; }
     internal bool EncodedFolderPath { get; set; }
     public bool IsVariable => Definition.HasVariableOutput;
     public bool HasFileInput => PlainInputs.Count > 0;
     public bool HasOutput => Outputs.Count > 0;
     public bool HasPortRow => HasFileInput || HasOutput;
     public IReadOnlyList<NodeField> Fields { get; private set; } = [];
+    public IEnumerable<NodeField> VisibleFields => Definition.Id is ForEachInNode.Id or ForEachOutNode.Id
+        ? Fields.Where(setting => setting.Definition.Id != ForEachInNode.Type) : Fields;
     public IReadOnlyList<NodePort> Inputs { get; private set; } = [];
     public IReadOnlyList<NodePort> Outputs { get; private set; } = [];
     private IReadOnlyList<NodePort> PlainInputs { get; set; } = [];
@@ -86,7 +90,7 @@ public sealed class NodeCard : INotifyPropertyChanged
     {
         var boundaries = Network!.Nodes.Where(n => n.Boundary is not null).Select(n => n.CaptureNode()).ToArray();
         ConfigurePorts(new(GraphPorts.Subnet, 0, 0, new(), Name: Definition.Name, Network: new(boundaries, [])));
-        foreach (var property in new[] { nameof(Fields), nameof(Inputs), nameof(Outputs), nameof(Input), nameof(Output),
+        foreach (var property in new[] { nameof(Fields), nameof(VisibleFields), nameof(Inputs), nameof(Outputs), nameof(Input), nameof(Output),
             nameof(ExtraInputs), nameof(ExtraOutputs), nameof(HasFileInput), nameof(HasOutput), nameof(HasPortRow) })
             PropertyChanged?.Invoke(this, new(property));
     }
@@ -106,7 +110,7 @@ public sealed class NodeCard : INotifyPropertyChanged
     }
 
     internal SavedNode CaptureNode() => new(Definition.Id, Location.X, Location.Y, CaptureParameters(), VariableType, EncodedFolderPath,
-        Network is null ? null : Definition.Name, Network?.CaptureData(), Boundary, TemplateId);
+        Network is null ? null : Definition.Name, Network?.CaptureData(), Boundary, TemplateId, LoopId);
     internal Dictionary<string, string> CaptureParameters() => Fields.ToDictionary(field => field.Definition.Id, field => field.Value);
     internal void SetParameters(IReadOnlyDictionary<string, string> values)
     {
@@ -221,7 +225,8 @@ public sealed class NodePort(NodeCard node, string id, PortType type, bool IsOut
     public string Label { get; } = Label;
     public PortType Type => type;
     public PortType? DisplayType => acceptsAnyValueType ? null : type;
-    internal bool AcceptsSource(NodePort source) => GraphPorts.AcceptsSource(source.Type, Type, acceptsAnyValueType);
+    internal bool AcceptsSource(NodePort source) => GraphPorts.AcceptsSource(source.Type, Type, acceptsAnyValueType,
+        ForLoopInNode.IsValuePort(Node.Definition.Id, Id));
     public bool IsEditable { get; private set; } = true;
 
     internal bool SetType(PortType value)

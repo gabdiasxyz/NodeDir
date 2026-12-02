@@ -7,20 +7,22 @@ public sealed partial class WorkflowGraph
 {
     internal int Depth { get; init; }
     private WorkflowGraph? ParentNetwork { get; set; }
-    private bool HasBranch => Nodes.Any(node => node.Definition.Id == BranchNode.Id || node.Network?.HasBranch == true);
+    private bool HasConditionalRouting => Nodes.Any(HasConditionalOutputs);
 
-    private bool IsConnectedToBranch(IEnumerable<NodeCard> selection, NodeCard? containingSubnet = null)
+    private static bool HasConditionalOutputs(NodeCard node) => node.Definition.Id == BranchNode.Id ||
+        node.Definition.GatesOutputsByResult || node.Network?.HasConditionalRouting == true;
+
+    private bool IsConnectedToConditionalRouting(IEnumerable<NodeCard> selection, NodeCard? containingSubnet = null)
     {
-        if (ConnectedNodes(selection).Any(node => node != containingSubnet &&
-            (node.Definition.Id == BranchNode.Id || node.Network?.HasBranch == true)))
+        if (ConnectedNodes(selection).Any(node => node != containingSubnet && HasConditionalOutputs(node)))
             return true;
 
-        // A parent Branch may gate this entire subnet, even without a Branch on this canvas.
+        // A parent gate can disable this entire subnet, even without a gate on this canvas.
         return ParentNetwork is { } parent && parent.Nodes.FirstOrDefault(node => node.Network == this) is { } owner &&
-            parent.IsConnectedToBranch([owner], containingSubnet: owner);
+            parent.IsConnectedToConditionalRouting([owner], containingSubnet: owner);
     }
 
-    private bool UsesConditionalSchedule => ParentNetwork?.UsesConditionalSchedule ?? HasBranch;
+    private bool UsesConditionalSchedule => ParentNetwork?.UsesConditionalSchedule ?? HasConditionalRouting;
 
     private static bool MayAffectFileOrder(NodeCard node) =>
         node.Boundary is not null || // A boundary can reach file operations on another canvas, even through a scalar port.
@@ -47,6 +49,8 @@ public sealed partial class WorkflowGraph
 
     internal NodeCard AddSaved(SavedNode saved, Vector offset)
     {
+        if (ParentNetwork is not null && saved.Network?.HasLoops == true)
+            EnsureLoopInsertionAllowed();
         var node = CreateCard(saved, offset);
         Attach(node);
         return node;
@@ -101,14 +105,16 @@ public sealed partial class WorkflowGraph
         if (indexes.Length == 0 || indexes.Any(i => cards[i].Boundary is not null))
             throw new InvalidDataException("Select one or more nodes other than Input or Output.");
         var selectedCards = indexes.Select(i => cards[i]);
-        if (IsConnectedToBranch(selectedCards))
-            throw new InvalidDataException("Cannot collapse nodes in a branch containing a Branch node. Select nodes outside that branch.");
+        if (ConnectedNodes(selectedCards).Any(node => node.LoopId.HasValue || node.Network?.CaptureData().HasLoops == true))
+            throw new InvalidDataException("Cannot collapse a connected part of the graph containing a loop.");
+        if (IsConnectedToConditionalRouting(selectedCards))
+            throw new InvalidDataException("Cannot collapse nodes in a branch containing a Branch or On Failure node. Select nodes outside that branch.");
         var conditional = UsesConditionalSchedule;
-        // A Branch anywhere in the project changes execution to terminal scheduling. A new
+        // Conditional routing anywhere in the project changes execution to terminal scheduling. A new
         // subnet can delay file work even in a disconnected component; the eager order check
         // cannot establish safety there. Isolated scalar work cannot reschedule file operations.
         if (conditional && ConnectedNodes(selectedCards).Any(MayAffectFileOrder))
-            throw new InvalidDataException("Cannot guarantee the workflow execution order after collapsing these nodes in a project with a Branch node. Select nodes independent of file operations and subnet boundaries.");
+            throw new InvalidDataException("Cannot guarantee the workflow execution order after collapsing these nodes in a project with a Branch or On Failure node. Select nodes independent of file operations and subnet boundaries.");
         var original = this.CaptureData();
         var inside = indexes.Select(i => original.Nodes[i]).ToList();
         var innerIndex = indexes.Select((outer, i) => (outer, i)).ToDictionary(p => p.outer, p => p.i);

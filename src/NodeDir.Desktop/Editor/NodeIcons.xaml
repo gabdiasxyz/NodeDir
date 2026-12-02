@@ -6,6 +6,33 @@
     <Pen x:Key="NodeIconStroke" Brush="{StaticResource NodeIcon}" Thickness="1.5"
          StartLineCap="Round" EndLineCap="Round" LineJoin="Round" />
 
+    <DrawingImage x:Key="NodeIcon.for-each-in">
+        <DrawingImage.Drawing><GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,1 V15 M6,5 L10,8 L6,11 M10,8 H15" /></DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.for-each-out">
+        <DrawingImage.Drawing><GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M14,1 V15 M2,8 H11 M7,4 L11,8 L7,12" /></DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.for-each-metadata">
+        <DrawingImage.Drawing><GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M5,2 L3,14 M12,2 L10,14 M1,6 H15 M1,10 H15" /></DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.for-loop-in">
+        <DrawingImage.Drawing><GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,4 H12 V12 H5 M5,9 L2,12 L5,15 M2,4 V7" /></DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.for-loop-out">
+        <DrawingImage.Drawing><GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,4 H11 V13 H2 Z M11,9 H16 M13,6 L16,9 L13,12" /></DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.for-loop-metadata">
+        <DrawingImage.Drawing><GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M3,3 H14 V13 H3 Z M6,6 H11 M6,10 H9" /></DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.for-each-file">
+        <DrawingImage.Drawing><GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,1 H9 L13,5 V15 H2 Z M9,1 V5 H13 M5,9 H10 M5,12 H10" /></DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.for-each-group">
+        <DrawingImage.Drawing><GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,5 V2 H6 L8,4 H13 V6 M1,7 H15 V14 H1 Z M5,10 H11" /></DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.for-loop">
+        <DrawingImage.Drawing><GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M13,4 A6,6 0 1 0 14,11 M13,1 V5 H9" /></DrawingImage.Drawing>
+    </DrawingImage>
     <DrawingImage x:Key="NodeIcon.default">
         <DrawingImage.Drawing>
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M8,1 L15,5 V13 L8,17 L1,13 V5 Z M1,5 L8,9 L15,5 M8,9 V17" />
@@ -210,6 +237,11 @@
         </DrawingImage.Drawing>
     </DrawingImage>
 
+    <DrawingImage x:Key="NodeIcon.on-failure">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,2 H9 V9 H2 Z M5.5,4 V6 M5,7.5 H6 M5.5,9 V13 H14 M11,10 L14,13 L11,16" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
     <DrawingImage x:Key="NodeIcon.group">
         <DrawingImage.Drawing>
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,3 H14 V13 H2 Z M5,6 H11 M5,10 H11" />
@@ -286,6 +318,16 @@
         <Setter Property="IsHitTestVisible" Value="False" />
         <Setter Property="Source" Value="{StaticResource NodeIcon.default}" />
         <Style.Triggers>
+            <Trigger Property="Tag" Value="for-each-in"><Setter Property="Source" Value="{StaticResource NodeIcon.for-each-in}" /></Trigger>
+            <Trigger Property="Tag" Value="for-each-out"><Setter Property="Source" Value="{StaticResource NodeIcon.for-each-out}" /></Trigger>
+            <Trigger Property="Tag" Value="for-each-metadata"><Setter Property="Source" Value="{StaticResource NodeIcon.for-each-metadata}" /></Trigger>
+            <Trigger Property="Tag" Value="for-loop-in"><Setter Property="Source" Value="{StaticResource NodeIcon.for-loop-in}" /></Trigger>
+            <Trigger Property="Tag" Value="for-loop-out"><Setter Property="Source" Value="{StaticResource NodeIcon.for-loop-out}" /></Trigger>
+            <Trigger Property="Tag" Value="for-loop-metadata"><Setter Property="Source" Value="{StaticResource NodeIcon.for-loop-metadata}" /></Trigger>
+            <Trigger Property="Tag" Value="for-each-file"><Setter Property="Source" Value="{StaticResource NodeIcon.for-each-file}" /></Trigger>
+            <Trigger Property="Tag" Value="for-each-group"><Setter Property="Source" Value="{StaticResource NodeIcon.for-each-group}" /></Trigger>
+            <Trigger Property="Tag" Value="for-loop"><Setter Property="Source" Value="{StaticResource NodeIcon.for-loop}" /></Trigger>
+            <Trigger Property="Tag" Value="on-failure"><Setter Property="Source" Value="{StaticResource NodeIcon.on-failure}" /></Trigger>
             <Trigger Property="Tag" Value="palette-folder"><Setter Property="Source" Value="{StaticResource NodeIcon.palette-folder}" /></Trigger>
             <Trigger Property="Tag" Value="palette-back"><Setter Property="Source" Value="{StaticResource NodeIcon.palette-back}" /></Trigger>
             <Trigger Property="Tag" Value="{x:Static local:NodeKind.GoTo}"><Setter Property="Source" Value="{StaticResource NodeIcon.goto}" /></Trigger>

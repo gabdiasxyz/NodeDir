@@ -127,7 +127,7 @@
                             <ComboBox Margin="0,2,0,6" ItemsSource="{x:Static local:NodeCard.VariableTypes}"
                                       SelectedItem="{Binding VariableType, Mode=TwoWay, NotifyOnSourceUpdated=True}"
                                       Visibility="{Binding IsVariable, Converter={StaticResource ShowWhenTrue}}" AutomationProperties.Name="Variable type" />
-                            <ItemsControl ItemsSource="{Binding Fields}">
+                            <ItemsControl ItemsSource="{Binding VisibleFields}">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
                                         <StackPanel>
@@ -324,6 +324,7 @@
                 <ColumnDefinition Width="320" MinWidth="180" />
             </Grid.ColumnDefinitions>
             <Grid Background="{StaticResource CanvasDots}">
+                <local:LoopOutlineLayer x:Name="LoopOutlines" IsHitTestVisible="False" ClipToBounds="True" />
                 <local:GraphEditor x:Name="Editor" Background="Transparent" BorderThickness="0" FocusVisualStyle="{x:Null}"
                                      ItemsSource="{Binding Nodes}" Connections="{Binding Links}" CanSelectMultipleConnections="True"
                                      SelectionChanged="SelectionChanged" ConnectionCompletedCommand="{Binding ConnectCommand, RelativeSource={RelativeSource AncestorType=Window}}"

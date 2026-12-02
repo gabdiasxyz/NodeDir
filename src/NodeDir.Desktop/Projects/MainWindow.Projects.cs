@@ -242,14 +242,18 @@ public partial class MainWindow
 
     private void CopyNodes(bool cut)
     {
-        var nodes = SelectedNodes();
-        if (nodes.Length == 0)
-            return;
-        var sourceFolder = ProjectFolder(_active);
-        try { _clipboard = (Core.ProjectFile.ResolveWorkingPaths(_graph.CaptureData(nodes), sourceFolder, _graph.Depth), sourceFolder); }
-        catch (Exception error) when (IsDocumentError(error)) { ReportError(cut ? "Cut Nodes" : "Copy Nodes", error); return; }
-        if (cut)
-            DeleteNodes(nodes);
+        try
+        {
+            var nodes = _graph.IncludeSelectedLoopBodies(SelectedNodes());
+            if (nodes.Length == 0)
+                return;
+            var sourceFolder = ProjectFolder(_active);
+            var data = Core.ProjectFile.ResolveWorkingPaths(_graph.CaptureClipboardData(nodes), sourceFolder, _graph.Depth);
+            if (cut)
+                DeleteNodes(nodes);
+            _clipboard = (data, sourceFolder);
+        }
+        catch (Exception error) when (IsDocumentError(error)) { ReportError(cut ? "Cut Nodes" : "Copy Nodes", error); }
     }
 
     private void PasteNodes()
@@ -264,7 +268,9 @@ public partial class MainWindow
         try
         {
             // Boundary IDs are interface identities, not transferable links to the original parent.
-            data = data with { Nodes = data.Nodes.Select(n => n.Port is { } p ? NewBoundaryIdentity(n, p) : n).ToArray() };
+            var loopIds = data.Nodes.Select(node => node.LoopId).OfType<Guid>().Distinct().ToDictionary(id => id, _ => Guid.NewGuid());
+            data = data with { Nodes = data.Nodes.Select(n => n.Port is { } p ? NewBoundaryIdentity(n, p)
+                : n.LoopId is { } id ? n with { LoopId = loopIds[id] } : n).ToArray() };
             data = Core.ProjectFile.ResolveWorkingPaths(data, sourceFolder, _graph.Depth, ProjectFolder(_active));
             inserted = data.Insert(_graph, anchor - origin);
         }
@@ -293,11 +299,11 @@ public partial class MainWindow
             return;
 
         var before = CaptureEdit();
+        try { _graph.RemoveNodes(nodes); }
+        catch (InvalidDataException error) { ReportError("Delete Selection", error); return; }
         Editor.UnselectAllConnections();
         foreach (var link in links)
             _graph.Remove(link);
-        foreach (var node in nodes)
-            _graph.Remove(node);
         CommitEdit(before);
     }
 
@@ -306,8 +312,7 @@ public partial class MainWindow
         if (nodes.Length == 0)
             return;
         var before = CaptureEdit();
-        foreach (var node in nodes)
-            _graph.Remove(node);
+        _graph.RemoveNodes(nodes);
         CommitEdit(before);
     }
 

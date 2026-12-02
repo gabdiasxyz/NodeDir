@@ -4,9 +4,9 @@ namespace NodeDir.Core;
 
 internal static class RunQueueSchedule
 {
-    internal sealed record Schedule(int[] Roots, int?[] Priorities);
+    internal sealed record Schedule(int[] Roots, int?[] Priorities, int[] OuterRoots, int?[] OuterPriorities);
 
-    public static Schedule? Plan(GraphData graph, CancellationToken token, bool conditional)
+    public static Schedule? Plan(GraphData graph, CancellationToken token, bool conditional, LoopScope[] loops)
     {
         if (!graph.Nodes.Any(node => node.Kind == RunQueueNode.Id))
             return null;
@@ -14,8 +14,10 @@ internal static class RunQueueSchedule
         var count = graph.Nodes.Length;
         var outgoing = graph.Nodes.Select(_ => new List<int>()).ToArray();
         var incoming = new int[count];
-        var fileNodes = graph.Nodes.Select(node => GraphPorts.Outputs(node).Any(port => port.Type.IsFileFlow())).ToArray();
-        var fileInputs = graph.Nodes.Select(node => GraphPorts.Inputs(node).Where(port => port.Type.IsFileFlow())
+        var loopTypes = GraphPorts.ResolveLoopTypes(graph);
+        var fileNodes = graph.Nodes.Select((node, index) => GraphPorts.Outputs(node, loopTypes.GetValueOrDefault(index, PortType.String))
+            .Any(port => port.Type.IsFileFlow())).ToArray();
+        var fileInputs = graph.Nodes.Select((node, index) => GraphPorts.Inputs(node, loopTypes.GetValueOrDefault(index, PortType.String)).Where(port => port.Type.IsFileFlow())
             .Select(port => port.Id).ToHashSet()).ToArray();
         foreach (var link in graph.Links)
         {
@@ -60,23 +62,36 @@ internal static class RunQueueSchedule
         }
         // Stable terminal order breaks ties. A subnet's own markers schedule its local graph.
         var filePriorities = orders.Select(order => order?.Value).ToArray();
-        var priorities = joins is null ? filePriorities : ContinueThroughValues(graph, filePriorities, joins, token);
-        var roots = Enumerable.Range(0, count).Where(i => (fileNodes[i] && outgoing[i].Count == 0)
-                || (conditional && priorities[i].HasValue))
-            .OrderBy(i => !priorities[i].HasValue).ThenBy(i => priorities[i]).ToArray();
-        return new(roots, priorities);
+        var priorities = joins is null ? filePriorities : ContinueThroughValues(graph, filePriorities, joins, [], token);
+        var roots = Roots(priorities, conditional);
+        if (loops.Length == 0)
+            return new(roots, priorities, roots, priorities);
+
+        // The outer evaluator opens a loop at Out, even when no Result wire leads
+        // there. Include body demand in that priority without changing local order.
+        var outerPriorities = ContinueThroughValues(graph, filePriorities, joins ?? [], loops, token);
+        return new(roots, priorities, Roots(outerPriorities, true), outerPriorities);
+
+        int[] Roots(int?[] order, bool includeValueNodes) => Enumerable.Range(0, count)
+            .Where(i => (fileNodes[i] && outgoing[i].Count == 0) || (includeValueNodes && order[i].HasValue))
+            .OrderBy(i => !order[i].HasValue).ThenBy(i => order[i]).ToArray();
     }
 
     // Conditional evaluation starts at actual consumers, which may end in scalar outputs.
     // Carry priority along those demand paths too. A scalar fan-in may have independent
     // queues; use the earliest priority, without overriding an explicit file-chain order
     // or treating that fan-in as a file-branch conflict.
-    private static int?[] ContinueThroughValues(GraphData graph, int?[] filePriorities, HashSet<int> joins, CancellationToken token)
+    private static int?[] ContinueThroughValues(GraphData graph, int?[] filePriorities, HashSet<int> joins,
+        LoopScope[] loops, CancellationToken token)
     {
         var priorities = filePriorities.ToArray();
-        var outgoing = graph.Links.ToLookup(link => link.From, link => link.To);
+        var loopEdges = loops.Where(loop => loop.RepeatCount != 0)
+            .SelectMany(loop => loop.Members.Where(member => member != loop.Out).Select(member => (From: member, To: loop.Out)));
+        var edges = graph.Links.Select(link => (link.From, link.To)).Concat(loopEdges).ToArray();
+        var outgoing = edges.ToLookup(link => link.From, link => link.To);
+        var loopEnds = loops.Select(loop => loop.Out).ToHashSet();
         var incoming = new int[priorities.Length];
-        foreach (var link in graph.Links)
+        foreach (var link in edges)
             incoming[link.To]++;
         var ready = new Queue<int>(Enumerable.Range(0, priorities.Length).Where(index => incoming[index] == 0));
         while (ready.TryDequeue(out var node))
@@ -84,7 +99,7 @@ internal static class RunQueueSchedule
             token.ThrowIfCancellationRequested();
             foreach (var next in outgoing[node])
             {
-                if (filePriorities[next] is null && !joins.Contains(next) && priorities[node] is { } priority &&
+                if ((filePriorities[next] is null || loopEnds.Contains(next)) && !joins.Contains(next) && priorities[node] is { } priority &&
                     (priorities[next] is null || priority < priorities[next]))
                     priorities[next] = priority;
                 if (--incoming[next] == 0)
@@ -100,7 +115,7 @@ internal static class RunQueueSchedule
     {
         var outgoing = graph.Links.ToLookup(link => link.From, link => link.To);
         var pending = new Queue<int>(Enumerable.Range(0, graph.Nodes.Length).Where(index =>
-            graph.Nodes[index].Kind is BranchNode.Id or GraphPorts.Input || graph.Nodes[index].Network?.HasBranch == true));
+            graph.Nodes[index].Kind == GraphPorts.Input || GraphData.HasConditionalOutputs(graph.Nodes[index])));
         var visited = new HashSet<int>();
         var joins = new HashSet<int>();
         while (pending.TryDequeue(out var node))

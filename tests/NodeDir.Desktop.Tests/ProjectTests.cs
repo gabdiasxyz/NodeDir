@@ -74,6 +74,40 @@ public sealed class ProjectTests
     }
 
     [Fact]
+    public void CountedLoopTypesAreRestoredBeforeAttachingSavedWires()
+    {
+        var directory = Directory.CreateTempSubdirectory("nodedir-loop-project-");
+        try
+        {
+            var graph = new WorkflowGraph();
+            var second = graph.AddLoop(NodePaletteCatalog.ForLoop, default);
+            var secondEnd = graph.Nodes[2];
+            var first = graph.AddLoop(NodePaletteCatalog.ForLoop, default);
+            var firstEnd = graph.Nodes[5];
+            var number = graph.Add(NodeKind.Variable);
+            number.Value = "7";
+            number.VariableType = PortType.Number;
+            Assert.True(graph.Connect(number.Output, first.ValuePort));
+            Assert.True(graph.Connect(first.Output, firstEnd.Input));
+            Assert.True(graph.Connect(firstEnd.Output, second.ValuePort));
+            Assert.True(graph.Connect(second.Output, secondEnd.Input));
+            var add = graph.Add("add");
+            Assert.True(graph.Connect(secondEnd.Output, add.ValuePort));
+            var saved = graph.CaptureData();
+            var file = Path.Combine(directory.FullName, "loop.ndir");
+            Core.ProjectFile.Save(file, saved with { Links = saved.Links.Reverse().ToArray() }, new(), directory.FullName);
+            var reopened = ProjectFile.Load(file).Graph;
+            Assert.Equal(saved.Links.Reverse(), reopened.CaptureData().Links);
+            Assert.Equal(PortType.Number, reopened.Nodes[2].Output.Type);
+            Assert.Equal("7", reopened.Capture(directory.FullName)()[reopened.Nodes[7]].Scalar);
+            Assert.True(reopened.Remove(reopened.Links.Last()));
+            Assert.Equal(PortType.String, reopened.Nodes[2].Output.Type);
+            Assert.DoesNotContain(reopened.Links, wire => wire.To.Node == reopened.Nodes[7]);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
     public void PastingASelectionCopiesOnlyItsInternalLinksAndOffsetsTheNodes()
     {
         var source = new WorkflowGraph();
@@ -91,6 +125,166 @@ public sealed class ProjectTests
         Assert.Same(pasted[0], link.From.Node);
         Assert.Same(pasted[1], link.To.Node);
     }
+
+    [Fact]
+    public Task CopyingAndDeletingALoopBoundaryKeepsTheWholeScopeAtomic() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            window.Show();
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var source = graph.Add(NodeKind.GoTo);
+            var start = graph.AddLoop("for-each-file", new Point(240, 0));
+            var end = graph.Nodes.Last();
+            var body = graph.Add(NodeKind.Scan);
+            Assert.True(graph.Connect(source.Output, start.Input));
+            Assert.True(graph.Connect(start.Output, body.Input));
+            Assert.True(graph.Connect(body.Output, end.Input));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            editor.SelectedItems!.Add(start);
+            ClickMenu(window, "Copy");
+            ClickMenu(window, "Paste");
+            Assert.Equal(9, graph.Nodes.Count);
+            var saved = graph.CaptureData();
+            saved.Validate();
+            Assert.Equal(2, saved.Nodes.Where(node => node.LoopId.HasValue).Select(node => node.LoopId).Distinct().Count());
+            var duplicate = graph.Nodes[5];
+            Assert.True(duplicate.Input.IsEditable);
+            editor.SelectedItems.Clear();
+            editor.SelectedItems.Add(duplicate);
+            editor.Focus();
+            var delete = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(editor)!, 0, Key.Delete)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+            editor.RaiseEvent(delete);
+            Assert.True(delete.Handled);
+            Assert.Equal(5, graph.Nodes.Count);
+            Assert.Contains(source, graph.Nodes);
+            Assert.Contains(body, graph.Nodes);
+            graph.CaptureData().Validate();
+            ClickMenu(window, "Undo");
+            var restored = Assert.IsType<WorkflowGraph>(window.DataContext);
+            Assert.Equal(9, restored.Nodes.Count);
+            Assert.Equal(saved.Links, restored.CaptureData().Links);
+        }
+        finally
+        {
+            var undo = Assert.IsType<MenuItem>(window.FindName("UndoMenu"));
+            while (undo.IsEnabled)
+                ClickMenu(window, "Undo");
+            window.Close();
+        }
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task ClipboardPreservesCountedLoopWiresWithoutCopyingTheExternalSupplier(bool cut) => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            window.Show();
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var source = graph.Add(NodeKind.Variable);
+            source.VariableType = PortType.Number;
+            source.Value = "77";
+            var start = graph.AddLoop(NodePaletteCatalog.ForLoop, new Point(240, 0));
+            start.Value = "fallback";
+            var end = graph.Nodes.Last();
+            var add = graph.Add("add", new Point(480, 140));
+            Assert.True(graph.Connect(source.Output, start.ValuePort));
+            Assert.True(graph.Connect(start.Output, add.ValuePort));
+            Assert.True(graph.Connect(add.Output, end.Input));
+
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            editor.SelectedItems!.Add(end);
+            if (cut)
+                typeof(MainWindow).GetMethod("CopyNodes", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                    .Invoke(window, [true]);
+            else
+                ClickMenu(window, "Copy");
+            Assert.Equal(cut ? 1 : 5, graph.Nodes.Count);
+            Assert.Contains(source, graph.Nodes);
+            ClickMenu(window, "Paste");
+
+            Assert.Equal(cut ? 6 : 10, graph.Nodes.Count);
+            var pasted = graph.Nodes.TakeLast(5).ToArray();
+            var pasteStart = pasted.Single(node => node.Definition.Id == "for-loop-in");
+            var pasteEnd = pasted.Single(node => node.Definition.Id == "for-loop-out");
+            var pasteAdd = pasted.Single(node => node.Definition.Id == "add");
+            var anchor = pasted.Single(node => node.Definition.Id == "variable");
+            Assert.NotEqual(start.LoopId, pasteStart.LoopId);
+            Assert.Equal("fallback", pasteStart.Value);
+            Assert.Equal(PortType.Number, anchor.VariableType);
+            Assert.Equal("", anchor.Value);
+            Assert.Contains(graph.Links, wire => wire.From == anchor.Output && wire.To == pasteStart.ValuePort);
+            Assert.Contains(graph.Links, wire => wire.From == pasteStart.Output && wire.To == pasteAdd.ValuePort);
+            Assert.Contains(graph.Links, wire => wire.From == pasteAdd.Output && wire.To == pasteEnd.Input);
+            graph.CaptureData().Validate();
+            Assert.NotNull(graph.Capture(Environment.CurrentDirectory)()[pasteEnd].Error);
+            Assert.True(graph.Connect(source.Output, pasteStart.ValuePort));
+            Assert.Equal("77", graph.Capture(Environment.CurrentDirectory)()[pasteEnd].Scalar);
+        }
+        finally
+        {
+            while (Assert.IsType<MenuItem>(window.FindName("UndoMenu")).IsEnabled)
+                ClickMenu(window, "Undo");
+            window.Close();
+        }
+    });
+
+    [Theory]
+    [InlineData("compare", PortType.Boolean, "variable")]
+    [InlineData("select-range", PortType.Files, "file-set-operations")]
+    [InlineData("group-by-attribute", PortType.FileGroups, "group-set-operations")]
+    public void OmittedCountedLoopSourcesUseUnconfiguredPlaceholders(string sourceKind, PortType type, string placeholder)
+    {
+        var graph = new WorkflowGraph();
+        var source = graph.Add(sourceKind);
+        var start = graph.AddLoop(NodePaletteCatalog.ForLoop, default);
+        var end = graph.Nodes.Last();
+        Assert.True(graph.Connect(source.Output, start.ValuePort));
+        Assert.True(graph.Connect(start.Output, end.Input));
+        var data = graph.CaptureClipboardData(graph.IncludeSelectedLoopBodies([start]));
+        data.Validate();
+
+        var pasted = new WorkflowGraph();
+        var inserted = data.Insert(pasted, default);
+        Assert.Equal(placeholder, inserted[3].Definition.Id);
+        Assert.Equal(type, inserted[2].Output.Type);
+        Assert.NotNull(pasted.Capture(Environment.CurrentDirectory)()[inserted[2]].Error);
+    }
+
+    [Theory]
+    [InlineData("CopyNodes")]
+    [InlineData("DeleteSelection")]
+    public Task BoundaryCommandsReportAnInvalidScopeWithoutMutatingIt(string method) => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var start = graph.AddLoop(NodePaletteCatalog.ForEachFile, default);
+            var subnet = graph.AddSaved(SubnetTemplate.Move(), default);
+            subnet.Network!.AddLoop(NodePaletteCatalog.ForLoop, default);
+            // Inject a stale invalid scope by bypassing the normal authoring guard.
+            Assert.True(graph.Connect(start.Output, subnet.Input, validateScope: false));
+            var before = graph.CaptureData();
+            Assert.Throws<InvalidDataException>(() => before.Validate());
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            editor.SelectedItems!.Add(start);
+            typeof(MainWindow).GetMethod(method, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                .Invoke(window, method == "CopyNodes" ? [false] : []);
+
+            Assert.Contains("Nested or overlapping loops are not supported", Assert.IsType<Run>(window.FindName("ErrorBannerMessage")).Text);
+            Assert.Equal(before.Nodes.Length, graph.Nodes.Count);
+            Assert.Equal(before.Links, graph.CaptureData().Links);
+            Assert.Contains(start, editor.SelectedItems.OfType<NodeCard>());
+            Assert.False(Assert.IsType<MenuItem>(window.FindName("UndoMenu")).IsEnabled);
+        }
+        finally { window.Close(); }
+    });
 
     [Fact]
     public Task CrossProjectPasteRejectsComputedFoldersWithoutInsertingNodes() => RunOnSta(VerifyCrossProjectPaste);

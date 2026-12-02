@@ -2,6 +2,10 @@ namespace NodeDir.Core;
 
 public sealed class PreviewDeferredException(string message, Exception? cause = null) : IOException(message, cause);
 
+public sealed record IterationFailure(int Index, string Name, NodeResult OriginalItem, string Reason);
+public sealed record LoopIteration(int Index, string Name, NodeResult OriginalItem, NodeResult? Output,
+    IterationFailure? Failure, IReadOnlyDictionary<int, NodeResult> Nodes);
+
 public sealed record NodeDiagnostic(string Path, string Reason, bool Skipped);
 public sealed record NodeEffect(string Action, string Verb, int Succeeded, IReadOnlyList<NodeDiagnostic> Diagnostics);
 public sealed record ValueRow(string SourcePath, IComparable? Value)
@@ -29,8 +33,11 @@ public sealed record NodeResult(IReadOnlyList<string> Files, string? Error = nul
     internal NodeResult AsSelection() => this with
     {
         Effect = null, InvalidatedPaths = [], PlannedRemovals = [], PlannedRemovalAttributes = [], Children = null,
-        Ports = new Dictionary<string, NodeResult>()
-    };
+        Ports = new Dictionary<string, NodeResult>(), Iterations = [], IsIterationInspection = false
+            };
+    public IReadOnlyList<IterationFailure> IterationFailures { get; init; } = [];
+    public IReadOnlyList<LoopIteration> Iterations { get; init; } = [];
+    public bool IsIterationInspection { get; internal init; }
     public IReadOnlyList<FileGroup> Groups { get; init; } = [];
     internal int? SelectionEpoch { get; init; }
     public ValueSeries? Series { get; init; }
@@ -92,7 +99,13 @@ public sealed record NodeResult(IReadOnlyList<string> Files, string? Error = nul
 
     public IEnumerable<NodeResult> DescendantsAndSelf()
     {
+        if (IsIterationInspection)
+            yield break;
         yield return this;
+        foreach (var iteration in Iterations)
+            foreach (var node in iteration.Nodes.Values)
+                foreach (var result in node.DescendantsAndSelf())
+                    yield return result;
         if (Children is not null)
             foreach (var child in Children.Values)
                 foreach (var result in child.DescendantsAndSelf())

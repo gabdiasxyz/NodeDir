@@ -69,24 +69,44 @@ internal sealed class ProjectPaths
 
     private Paths Build(GraphData graph)
     {
-        var nodes = graph.Nodes.Select(BuildNode).ToArray();
+        var loopTypes = GraphPorts.ResolveLoopTypes(graph);
+        var wiredValues = graph.Links.Where(link => link.Target == ForLoopInNode.Value).Select(link => link.To).ToHashSet();
+        var nodes = graph.Nodes.Select((node, index) => BuildNode(node, loopTypes.GetValueOrDefault(index, PortType.String),
+            wiredValues.Contains(index))).ToArray();
         foreach (var link in graph.Links)
             if (nodes[link.To].Inputs.TryGetValue(link.Target, out var target) && nodes[link.From].Outputs.TryGetValue(link.Source, out var source))
                 target.Sources.Add(source);
+        foreach (var loop in LoopScopes.Analyze(graph).Where(loop => loop.RepeatCount.HasValue))
+        {
+            var start = nodes[loop.In];
+            var end = nodes[loop.Out];
+            if (!start.Outputs.TryGetValue(ForEachInNode.Item, out var item))
+                continue;
+            var returned = end.Inputs[ForEachOutNode.Result];
+            item.Sources.Add(start.Inputs[ForLoopInNode.Value]);
+            start.Outputs[ForEachInNode.Previous].Sources.Add(returned);
+            end.Outputs[ForEachOutNode.Result].Sources.Add(returned);
+        }
         return new(graph, nodes);
     }
 
-    private NodePaths BuildNode(SavedNode node)
+    private NodePaths BuildNode(SavedNode node, PortType loopType, bool wiredValue)
     {
-        var inputs = GraphPorts.Inputs(node).Where(p => p.Type == PortType.String).ToDictionary(p => p.Id, _ => new Slot());
-        var outputs = GraphPorts.Outputs(node).Where(p => p.Type == PortType.String).ToDictionary(p => p.Id, _ => new Slot());
+        var inputs = GraphPorts.Inputs(node, loopType).Where(p => p.Type == PortType.String).ToDictionary(p => p.Id, _ => new Slot());
+        var outputs = GraphPorts.Outputs(node, loopType).Where(p => p.Type == PortType.String).ToDictionary(p => p.Id, _ => new Slot());
         var definition = GraphPorts.Describe(node);
-        if (node.Kind is not ("variable" or GraphPorts.Subnet or GraphPorts.Input or GraphPorts.Output))
+        if (node.Kind is not ("variable" or GraphPorts.Subnet or GraphPorts.Input or GraphPorts.Output or ForLoopInNode.Id or ForLoopOutNode.Id))
             _computedTexts.AddRange(outputs.Where(pair => !definition.PrimaryOutputIsAbsolutePath || pair.Key != definition.OutputId)
                 .Select(pair => pair.Value));
         var literals = new Dictionary<string, Slot>();
         foreach (var parameter in definition.Parameters.Where(p => p.Type == PortType.String && p.Choices is null))
         {
+            if (ForLoopInNode.IsValuePort(node.Kind, parameter.Id))
+            {
+                // The literal is dormant under any wire; otherwise trace how Item is used.
+                literals.Add(parameter.Id, wiredValue ? new() : inputs[parameter.Id]);
+                continue;
+            }
             var slot = definition.HasVariableOutput && parameter.Id == "value" ? outputs.GetValueOrDefault("value") ?? new()
                 : inputs.GetValueOrDefault(parameter.Id) ?? new();
             if (parameter.IsFolder)
@@ -133,8 +153,8 @@ internal sealed class ProjectPaths
             var values = new Dictionary<string, string>(node.Parameters);
             var encoded = false;
             foreach (var (operand, slot) in pathsForNode.Literals)
-                if (!string.IsNullOrWhiteSpace(values[operand]))
-                    (values[operand], encoded) = convert(node, operand, slot.Use, values[operand]);
+                if (values.TryGetValue(operand, out var value) && !string.IsNullOrWhiteSpace(value))
+                    (values[operand], encoded) = convert(node, operand, slot.Use, value);
             var port = node.Port;
             if (storing && port?.Parameter is { IsFolder: true } parameter)
                 port = port with { Parameter = parameter with { DefaultValue = "" } };

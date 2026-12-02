@@ -13,8 +13,17 @@ internal sealed class PaletteBack
 
 internal static class NodePaletteCatalog
 {
+    internal const string ForEachFile = "for-each-file", ForEachGroup = "for-each-group", ForLoop = "for-loop";
+
+    internal static IReadOnlyList<NodeDefinition> LoopEntries { get; } =
+    [
+        ForEachInNode.Definition with { Id = ForEachFile, Name = "For Each File", Description = "Process an ordered selection one file at a time" },
+        ForEachInNode.Definition with { Id = ForEachGroup, Name = "For Each Group", Description = "Process named file groups one group at a time" },
+        ForLoopInNode.Definition with { Id = ForLoop, Name = "For Loop", Description = "Repeat a block a fixed number of times with an optional typed input" }
+    ];
+
     public static IReadOnlyList<NodeDefinition> Nodes { get; } =
-        [..NodeRegistry.All, SubnetTemplate.MovePaletteEntry, SubnetTemplate.HasFilesPaletteEntry];
+        [..NodeRegistry.All.Where(node => !LoopScopes.IsBoundary(node.Id)), SubnetTemplate.MovePaletteEntry, SubnetTemplate.HasFilesPaletteEntry, .. LoopEntries];
 
     private static readonly Dictionary<string, NodeDefinition> ById = Nodes.ToDictionary(node => node.Id);
 
@@ -28,6 +37,7 @@ internal static class NodePaletteCatalog
         Folder("Conditional", "compare", "split", "branch", "is-string", "is-number", "is-bool", "and", "or", "not", SubnetTemplate.HasFilesPaletteId),
         Folder("String", "concat", "regex", "format-string", "trim-string"),
         Folder("Utilities", "variable", "convert", "run-queue"),
+        Folder("Loops", ForEachFile, ForEachGroup, ForLoop, OnFailureNode.Id),
         Folder("Subnet", GraphPorts.Input, GraphPorts.Output),
     ];
 

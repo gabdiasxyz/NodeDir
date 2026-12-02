@@ -11,7 +11,9 @@ public static class NodeRegistry
         MinNode.Definition, MaxNode.Definition, ModuloNode.Definition, AbsNode.Definition, RegexNode.Definition, FormatStringNode.Definition, TrimStringNode.Definition,
         IsStringNode.Definition, IsNumberNode.Definition, IsBoolNode.Definition,
         AndNode.Definition, OrNode.Definition, NotNode.Definition, ConvertNode.Definition, CompareNode.Definition, BranchNode.Definition,
-        GroupNode.Definition, GroupSetOperationsNode.Definition, SelectGroupNode.Definition, GroupByAttributeNode.Definition, RenameGroupNode.Definition];
+        GroupNode.Definition, GroupSetOperationsNode.Definition, SelectGroupNode.Definition, GroupByAttributeNode.Definition, RenameGroupNode.Definition,
+        ForEachInNode.Definition, ForEachOutNode.Definition, ForEachMetadataNode.Definition,
+        ForLoopInNode.Definition, ForLoopOutNode.Definition, ForLoopMetadataNode.Definition, OnFailureNode.Definition];
 
     private static readonly Dictionary<string, NodeDefinition> ById = All.ToDictionary(node => node.Id);
 

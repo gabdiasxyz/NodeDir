@@ -243,6 +243,11 @@ public partial class MainWindow
             var template = definition.Id == SubnetTemplate.MovePaletteId ? SubnetTemplate.Move() : SubnetTemplate.HasFiles();
             selected = _graph.AddSaved(template, (Vector)request.Location);
         }
+        else if (definition.Id is NodePaletteCatalog.ForEachFile or NodePaletteCatalog.ForEachGroup or NodePaletteCatalog.ForLoop)
+        {
+            try { selected = _graph.AddLoop(definition.Id, request.Location); }
+            catch (System.IO.InvalidDataException error) { ReportError("Add Node", error); return; }
+        }
         else if (definition.Id is GraphPorts.Input or GraphPorts.Output)
             selected = CreateBoundary(definition.Id, request.Location);
         else

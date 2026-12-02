@@ -266,11 +266,14 @@ public partial class MainWindow : Window
         var result = node is null ? null : _results.GetValueOrDefault(node);
         var multipleExports = node is { Network: not null, Outputs.Count: > 1 } && result?.Children is not null;
         var branch = node?.Definition.Id == BranchNode.Id && result?.Ports.ContainsKey(BranchNode.False) == true;
+        var loop = node?.LoopId is not null && result is { Error: null, IsInactive: false };
+        var loopOut = loop && node!.Definition.Id is ForEachOutNode.Id or ForLoopOutNode.Id;
+        var recovery = node?.Definition.Id == OnFailureNode.Id && result?.Ports.ContainsKey(OnFailureNode.Details) == true;
         if (!ReferenceEquals(_displayedResult, result))
         {
             _displayedResult = result;
             PreviewFiles.ItemsSource = node is null || result is null ? null
-                : multipleExports || branch ? MultiOutputPreviewRows(node, result, branch).ToArray()
+                : multipleExports || branch || loop || recovery ? MultiOutputPreviewRows(node, result, branch || loop || recovery).ToArray()
                 : result.Error is null ? PreviewRows(node, result).ToArray() : null;
         }
         if (_previewError is not null)
@@ -298,6 +301,13 @@ public partial class MainWindow : Window
         var plannedCount = result.PlannedFiles is { } planned ? result.Files.Count(planned.Contains) : 0;
         var showsGroups = ShowsGroups(node);
         PreviewStatus.Text = multipleExports ? SubnetPreviewStatus(result)
+            : loopOut ? LoopStatus(result)
+            : recovery ? result.Ports[OnFailureNode.Details].IterationFailures.Count switch
+            {
+                0 => "No failed iterations",
+                1 => "1 failed iteration",
+                var count => $"{count:N0} failed iterations"
+            }
             : branch ? (result.IsInactive ? "False arm active" : "True arm active")
             : result.IsInactive ? "Inactive"
             : result.Error is not null ? "Output unavailable" : showsGroups ? GroupCount(result) : node.Definition.Id == "split" &&
@@ -310,7 +320,7 @@ public partial class MainWindow : Window
         {
             var count = result.PlannedRemovals.Count;
             var removal = $"{count:N0} {(count == 1 ? "file" : "files")} to remove";
-            PreviewStatus.Text = string.IsNullOrEmpty(PreviewStatus.Text) || (!multipleExports && !showsGroups && result.Files.Count == 0)
+            PreviewStatus.Text = string.IsNullOrEmpty(PreviewStatus.Text) || (!loopOut && !multipleExports && !showsGroups && result.Files.Count == 0)
                 ? removal : $"{PreviewStatus.Text} · {removal}";
         }
         AppendMessage(result.Error ?? (branch && result.IsInactive ? result.Ports[BranchNode.False].Warning : result.Warning));
@@ -337,11 +347,18 @@ public partial class MainWindow : Window
         var count => $"{count:N0} groups"
     };
 
-    private static IEnumerable<PreviewRow> MultiOutputPreviewRows(NodeCard node, NodeResult result, bool branch)
+    private static string LoopStatus(NodeResult result)
+    {
+        var failed = result.Iterations.Count(iteration => iteration.Failure is not null);
+        var succeeded = result.Iterations.Count(iteration => iteration.Output is not null);
+        return $"{result.Iterations.Count:N0} iterations · {succeeded:N0} succeeded · {failed:N0} failed · {result.Iterations.Count - failed - succeeded:N0} skipped";
+    }
+
+    private static IEnumerable<PreviewRow> MultiOutputPreviewRows(NodeCard node, NodeResult result, bool primaryIsResult)
     {
         foreach (var port in node.Outputs)
         {
-            var output = branch && port == node.Output ? result : result.Ports.GetValueOrDefault(port.Id);
+            var output = primaryIsResult && port == node.Output ? result : result.Ports.GetValueOrDefault(port.Id);
             if (output is null)
                 continue;
             if (output.IsInactive)
@@ -354,7 +371,8 @@ public partial class MainWindow : Window
             yield return new("", filesAvailable ? $"{port.Label} ({output.Files.Count:N0})"
                 : groupsAvailable ? $"{port.Label} ({GroupCount(output)})" : port.Label);
             foreach (var row in filesAvailable ? PreviewTree.Format(output with { PlannedRemovals = [] })
-                : groupsAvailable ? PreviewTree.Groups(output) : PreviewTree.Values(output))
+                : groupsAvailable ? PreviewTree.Groups(output) : port.Type == PortType.IterationFailures
+                    ? PreviewTree.Failures(output) : PreviewTree.Values(output))
                 yield return row;
         }
         if (result.PlannedRemovals.Count > 0)
@@ -410,6 +428,9 @@ public partial class MainWindow : Window
             summary += $" {operation.Key.Action}: {operation.Sum(effect => effect.Succeeded):N0} {operation.Key.Verb}, " +
                 $"{diagnostics.Count(item => item.Skipped):N0} skipped, {diagnostics.Count(item => !item.Skipped):N0} failed.";
         }
+        var iterationFailures = allResults.Sum(result => result.Ports.GetValueOrDefault(ForEachOutNode.Failures)?.IterationFailures.Count ?? 0);
+        if (iterationFailures > 0)
+            summary += $" Loop failures: {iterationFailures:N0}.";
         var errors = allResults.Count(result => result.Error is not null ||
             (result.Children is null && result.Ports.Values.Any(port => port.Error is not null)));
         return errors == 0 ? summary : $"{summary} Node errors: {errors:N0}.";

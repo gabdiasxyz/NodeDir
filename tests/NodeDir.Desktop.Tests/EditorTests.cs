@@ -2013,7 +2013,9 @@ public sealed class EditorTests
     [Fact]
     public void PaletteFoldersAssignEachNodeAndBuiltInTemplateExactlyOnce()
     {
-        var expected = NodeRegistry.All.Append(SubnetTemplate.MovePaletteEntry).Append(SubnetTemplate.HasFilesPaletteEntry);
+        var expected = NodeRegistry.All.Where(node => !node.Id.StartsWith("for-each-", StringComparison.Ordinal) &&
+                !node.Id.StartsWith("for-loop-", StringComparison.Ordinal))
+            .Append(SubnetTemplate.MovePaletteEntry).Append(SubnetTemplate.HasFilesPaletteEntry).Concat(NodePaletteCatalog.LoopEntries);
         var folders = NodePaletteCatalog.Folders;
         Assert.Equal(expected.Select(node => node.Id).Order(StringComparer.Ordinal),
             folders.SelectMany(folder => folder.Nodes).Select(node => node.Id).Order(StringComparer.Ordinal));
@@ -2083,6 +2085,295 @@ public sealed class EditorTests
             Assert.Equal(NodeKind.Variable, graph.Nodes.Last().Definition.Id);
         }
         finally { window.Close(); }
+    });
+
+    [Theory]
+    [InlineData("For Each File", "for-each-in", PortType.Files)]
+    [InlineData("For Each Group", "for-each-in", PortType.FileGroups)]
+    [InlineData("For Loop", "for-loop-in", PortType.String)]
+    public Task LoopPaletteInsertsThreeLinkedCardsInOneUndoWithoutMovingTheViewport(string label, string kind, PortType type) => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            editor.ViewportZoom = 1.5;
+            editor.ViewportLocation = new Point(20, -50);
+            window.OpenNodePalette(new Point(80, 100));
+            Assert.IsType<TextBox>(window.FindName("NodeSearch")).Text = label;
+            var matches = Assert.IsType<ListBox>(window.FindName("NodeMatches"));
+            ClickPaletteRow(matches, label);
+
+            Assert.Equal(3, graph.Nodes.Count);
+            var start = Assert.Single(graph.Nodes, node => node.Definition.Id == kind);
+            Assert.All(graph.Nodes, node => Assert.Null(node.Network));
+            Assert.Same(start, editor.SelectedItem);
+            Assert.Equal(new Point(20, -50) + new Vector(80, 100) / 1.5, start.Location);
+            Assert.True(graph.Nodes.Single(node => node.Definition.Id.EndsWith("-out")).Location.X > start.Location.X);
+            Assert.True(graph.Nodes.Single(node => node.Definition.Id.EndsWith("-metadata")).Location.Y > start.Location.Y);
+            Assert.DoesNotContain(matches.Items.OfType<NodeDefinition>(), node => node.Id.EndsWith("-out") || node.Id.EndsWith("-metadata") || node.Id.EndsWith("-in"));
+            Assert.Equal(type, start.Output.Type);
+            Assert.Equal(1.5, editor.ViewportZoom);
+            Assert.Equal(new Point(20, -50), editor.ViewportLocation);
+            var undo = Assert.IsType<MenuItem>(window.FindName("UndoMenu"));
+            undo.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Assert.Empty(Assert.IsType<WorkflowGraph>(window.DataContext).Nodes);
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public Task OnFailurePaletteWiresFailuresAndPreviewShowsOnlyFailedOriginals() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-recovery-preview-");
+        var window = new MainWindow();
+        try
+        {
+            var sourceFolder = folder.CreateSubdirectory("source");
+            var occupied = folder.CreateSubdirectory("occupied");
+            File.WriteAllText(Path.Combine(sourceFolder.FullName, "failed.txt"), "original");
+            File.WriteAllText(Path.Combine(sourceFolder.FullName, "success.txt"), "success");
+            File.WriteAllText(Path.Combine(occupied.FullName, "failed.txt"), "occupied");
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var start = graph.AddLoop(NodePaletteCatalog.ForEachFile, new Point(200, 100));
+            var end = graph.Nodes[2];
+            var source = graph.Add(NodeKind.GoTo);
+            source.Value = sourceFolder.FullName;
+            var copy = graph.Add(NodeKind.Copy);
+            copy.Value = occupied.FullName;
+            Assert.True(graph.Connect(source.Output, start.Input));
+            Assert.True(graph.Connect(start.Output, copy.Input));
+            Assert.True(graph.Connect(copy.Output, end.Input));
+
+            window.OpenNodePalette(new Point(80, 100));
+            var matches = Assert.IsType<ListBox>(window.FindName("NodeMatches"));
+            ClickPaletteRow(matches, "Loops");
+            ClickPaletteRow(matches, "On Failure");
+            var recovery = Assert.Single(graph.Nodes, node => node.Definition.Id == "on-failure");
+            Assert.Same(window.FindResource("NodeIcon.on-failure"), window.FindResource($"NodeIcon.{recovery.IconId}"));
+            Assert.Equal(PortType.IterationFailures, recovery.Input.Type);
+            Assert.Equal(new[] { PortType.Files, PortType.FileGroups, PortType.Number, PortType.IterationFailures }, recovery.Outputs.Select(port => port.Type));
+            Assert.False(graph.Connect(end.Output, recovery.Input));
+            Assert.True(graph.Connect(end.OutputPort("failures")!, recovery.Input));
+            var project = Path.Combine(folder.FullName, "Recovery.ndir");
+            ProjectFile.Save(project, graph, new(AutomaticPreview: false), folder.FullName);
+            window.OpenProject(project);
+            var active = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            var opened = Assert.Single(active.Nodes, node => node.Definition.Id == "on-failure");
+            Assert.Equal("failures", Assert.Single(active.Links, wire => wire.To.Node == opened).From.Id);
+            PumpUntil(window.Dispatcher, () => editor.Items.Contains(opened));
+            editor.SelectedItem = opened;
+            Assert.IsType<MenuItem>(window.FindName("RunButton")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+            var status = Assert.IsType<TextBlock>(window.FindName("PreviewStatus"));
+            PumpUntil(window.Dispatcher, () => list.Items.Count > 0);
+            var rows = list.Items.Cast<PreviewRow>().Select(row => row.Text).ToArray();
+            Assert.Equal("1 failed iteration", status.Text);
+            Assert.Contains("Files (1)", rows);
+            Assert.Contains("File Groups (inactive)", rows);
+            Assert.Contains("Count", rows);
+            Assert.Contains("Details", rows);
+            Assert.Contains(rows, row => row.Contains("Iteration 0 (failed.txt):") && row.Contains("already"));
+            Assert.DoesNotContain(rows, row => row.Contains("success.txt"));
+            Assert.False(File.Exists(Path.Combine(occupied.FullName, "success.txt")));
+        }
+        finally
+        {
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Fact]
+    public Task LoopOutlineSpansTheGapsAlongItsOuterSilhouette() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            window.Show();
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var layer = Assert.IsType<LoopOutlineLayer>(window.FindName("LoopOutlines"));
+            var start = graph.AddLoop(NodePaletteCatalog.ForEachFile, new Point(375, 160));
+            PumpUntil(window.Dispatcher, () => layer.Outlines.Count == 1);
+            var outline = Assert.Single(layer.Outlines);
+            Assert.True(outline.FillContains(start.Location + new Vector(230, -5)));
+            Assert.True(outline.FillContains(start.Location + new Vector(230, 195)));
+            Assert.False(outline.FillContains(start.Location + new Vector(440, 245)));
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public Task LoopOutlineFollowsScopedCardsWithoutIncludingAnExternalDependency() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            window.Show();
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            var layer = Assert.IsType<LoopOutlineLayer>(window.FindName("LoopOutlines"));
+            var start = graph.AddLoop(NodePaletteCatalog.ForEachFile, new Point(375, 160));
+            var end = graph.Nodes[2];
+            var copy = graph.Add(NodeKind.Copy, new Point(390, 450));
+            // The independent card actually sits inside the outline's bounding box.
+            var external = graph.Add("variable", new Point(610, 320));
+            Assert.True(graph.Connect(start.Output, copy.Input));
+            Assert.True(graph.Connect(copy.Output, end.Input));
+            Assert.True(graph.Connect(external.Output, copy.ValuePort));
+            Assert.False(layer.IsHitTestVisible);
+            PumpUntil(window.Dispatcher, () => layer.Outlines.Count == 1 && editor.ItemContainerGenerator.ContainerFromItem(copy) is ItemContainer);
+            var outline = Assert.Single(layer.Outlines);
+            Assert.True(outline.FillContains(copy.Location + new Vector(25, 24)));
+            var externalCenter = external.Location + new Vector(96, 45);
+            Assert.True(outline.Bounds.Contains(externalCenter));
+            Assert.False(outline.FillContains(externalCenter));
+            var view = Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(copy));
+            var moved = new Point(850, 520);
+            view.SetCurrentValue(ItemContainer.LocationProperty, moved);
+            editor.ViewportZoom = 0.65;
+            editor.ViewportLocation = new Point(-110, 65);
+            PumpUntil(window.Dispatcher, () => layer.Outlines[0].FillContains(moved + new Vector(25, 24)));
+            Assert.False(layer.Outlines[0].FillContains(externalCenter));
+        }
+        finally { window.Close(); }
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task ForLoopPaletteRejectsInsertionInsideAForEachBodySubnet(bool deeper) => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            window.Show();
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var start = graph.AddLoop(NodePaletteCatalog.ForEachFile, default);
+            var end = graph.Nodes[2];
+            var subnet = graph.AddSaved(SubnetTemplate.Move(), new Vector(260, 0));
+            var child = subnet.Network!;
+            Assert.True(graph.Connect(start.Output, subnet.Input));
+            Assert.True(graph.Connect(subnet.Output, end.Input));
+            var enterSubnet = typeof(MainWindow).GetMethod("EnterSubnet", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            if (deeper)
+            {
+                var inner = child.AddSaved(SubnetTemplate.Move(), new Vector(260, 0));
+                Assert.True((bool)enterSubnet.Invoke(window, [subnet])!);
+                subnet = inner;
+                child = inner.Network!;
+            }
+            Assert.True((bool)enterSubnet.Invoke(window, [subnet])!);
+            var before = child.Nodes.ToArray();
+            window.OpenNodePalette(new Point(275, 180));
+            var search = Assert.IsType<TextBox>(window.FindName("NodeSearch"));
+            PumpUntil(window.Dispatcher, () => PresentationSource.FromVisual(search) is not null);
+            search.Text = "For Loop";
+            ClickPaletteRow(Assert.IsType<ListBox>(window.FindName("NodeMatches")), "For Loop");
+
+            Assert.Equal(before, child.Nodes);
+            Assert.False(ActionItem(window, "Undo").IsEnabled);
+            Assert.Contains("Nested or overlapping loops are not supported", Assert.IsType<Run>(window.FindName("ErrorBannerMessage")).Text);
+            graph.CaptureData().Validate();
+        }
+        finally
+        {
+            while (ActionItem(window, "Undo").IsEnabled)
+                ClickAction(window, "Undo");
+            window.Close();
+        }
+    });
+
+    [Fact]
+    public Task ForLoopPaletteAdoptsACompatibleLooseWireAndUndoesItWithTheBlock() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            window.Show();
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            ResetCanvasViewport(editor);
+            var source = graph.Add("add", new Point(60, 120));
+            var connector = BoundConnector(editor, source.Output);
+            ClickCanvas(connector);
+            Assert.True(connector.IsPendingConnection);
+            window.OpenNodePalette(new Point(275, 180));
+            var search = Assert.IsType<TextBox>(window.FindName("NodeSearch"));
+            PumpUntil(window.Dispatcher, () => PresentationSource.FromVisual(search) is not null);
+            search.Text = "For Loop";
+            ClickPaletteRow(Assert.IsType<ListBox>(window.FindName("NodeMatches")), "For Loop");
+            Assert.Equal(4, graph.Nodes.Count);
+            Assert.Equal(PortType.Number, graph.Nodes[3].Output.Type);
+            var wire = Assert.Single(graph.Links);
+            Assert.Same(source.Output, wire.From);
+            Assert.Same(graph.Nodes[1].ValuePort, wire.To);
+            ClickAction(window, "Undo");
+            var restored = Assert.IsType<WorkflowGraph>(window.DataContext);
+            Assert.Single(restored.Nodes);
+            Assert.Empty(restored.Links);
+        }
+        finally
+        {
+            if (ActionItem(window, "Undo").IsEnabled)
+                ClickAction(window, "Undo");
+            window.Close();
+        }
+    });
+
+    [Fact]
+    public Task ForLoopValueRetypesLivePortsAndRestoresTheLiteralOnDisconnect() => RunOnSta(() =>
+    {
+        var graph = new WorkflowGraph();
+        var start = graph.AddLoop(NodePaletteCatalog.ForLoop, default);
+        var end = graph.Nodes[2];
+        Assert.Equal(new[] { "VALUE", "ITERATIONS" }, start.VisibleFields.Select(field => field.DisplayLabel));
+        Assert.Empty(end.VisibleFields);
+        Assert.Equal(PortType.String, start.Output.Type);
+        var previous = start.OutputPort("previous")!;
+        var item = start.Output;
+        var result = end.Output;
+        var window = new MainWindow();
+        TextBox field;
+        try
+        {
+            var presenter = new ContentPresenter { Content = start,
+                ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
+            field = FindParameterField(presenter, "VALUE");
+            Assert.True(field.IsEnabled);
+            field.Text = "  true  ";
+            Assert.Equal("  true  ", start.Value);
+            Assert.DoesNotContain(VisualDescendants(presenter).OfType<ComboBox>(), box => box.Visibility == Visibility.Visible);
+        }
+        finally { window.Close(); }
+        Assert.True(graph.Connect(item, end.Input));
+        var source = graph.Add(NodeKind.Variable);
+        source.Value = "2";
+        source.VariableType = PortType.Number;
+        Assert.True(graph.Connect(source.Output, start.ValuePort));
+        Assert.False(field.IsEnabled);
+        Assert.All(new[] { item, previous, end.Input, result }, port => Assert.Equal(PortType.Number, port.Type));
+        var add = graph.Add("add");
+        Assert.True(graph.Connect(result, add.ValuePort));
+        var boolean = graph.Add("is-bool");
+        Assert.True(graph.Connect(result, boolean.ValuePort));
+        Assert.Equal("false", graph.Capture(Environment.CurrentDirectory)()[boolean].Scalar);
+        source.Value = "true";
+        source.VariableType = PortType.Boolean;
+        Assert.DoesNotContain(graph.Links, link => link.To == add.ValuePort);
+        Assert.All(new[] { item, previous, end.Input, result }, port => Assert.Equal(PortType.Boolean, port.Type));
+        Assert.Same(item, start.Output);
+        Assert.Same(result, end.Output);
+        Assert.Equal("true", graph.Capture(Environment.CurrentDirectory)()[boolean].Scalar);
+        Assert.True(graph.Disconnect(start.ValuePort));
+        Assert.True(field.IsEnabled);
+        Assert.Equal("  true  ", field.Text);
+        Assert.All(new[] { item, previous, end.Input, result }, port => Assert.Equal(PortType.String, port.Type));
+        var preview = graph.Capture(Environment.CurrentDirectory)();
+        Assert.Equal("  true  ", preview[end].Scalar);
+        Assert.Equal("false", preview[boolean].Scalar);
     });
 
     [Fact]
@@ -2546,7 +2837,7 @@ public sealed class EditorTests
                     Assert.NotNull(Assert.IsType<Image>(dialog.FindName("ApplicationIcon")).Source);
                     Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(dialog.FindName("TitleText")).FontWeight);
                     var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
-                    Assert.Equal("NodeDir version 0.0.017", message.Text);
+                    Assert.Equal("NodeDir version 0.0.018", message.Text);
                     Assert.Equal(FontWeights.Normal, message.FontWeight);
                     var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
                     Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);
@@ -2884,7 +3175,8 @@ public sealed class EditorTests
             var move = graph.AddSaved(SubnetTemplate.Move(), default);
             foreach (var (kind, node, entry) in NodeRegistry.All.Select(node => node.Id)
                 .Where(kind => kind is not (GraphPorts.Input or GraphPorts.Output))
-                .Select(kind => (kind, graph.Add(kind), NodeRegistry.Get(kind)))
+                .Select(kind => (kind, kind.StartsWith("for-each-", StringComparison.Ordinal) || kind.StartsWith("for-loop-", StringComparison.Ordinal)
+                    ? graph.AddSaved(new SavedNode(kind, 0, 0, new()), default) : graph.Add(kind), NodeRegistry.Get(kind)))
                 .Concat(new[] { GraphPorts.Input, GraphPorts.Output }.Select(kind =>
                     (kind, move.Network!.Nodes.First(node => node.Definition.Id == kind), NodeRegistry.Get(kind))))
                 .Append(("move", move, SubnetTemplate.MovePaletteEntry))

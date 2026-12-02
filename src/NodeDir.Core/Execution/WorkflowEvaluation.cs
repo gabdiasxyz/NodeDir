@@ -15,32 +15,36 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
     public IReadOnlyDictionary<int, NodeResult> Evaluate(GraphData graph)
     {
         graph.Validate();
-        var conditional = graph.HasBranch;
+        var conditional = graph.HasConditionalRouting;
         var plan = Compile(graph, token, conditional);
         _preview = execute ? null : new(_keys);
-        return conditional ? RunConditional(plan) : Run(plan, new Dictionary<string, Signal>()).Results;
+        return conditional || graph.HasLoops ? RunConditional(plan) : Run(plan, new Dictionary<string, Signal>()).Results;
     }
 
     private static Plan Compile(GraphData graph, CancellationToken token, bool conditional = false)
     {
         token.ThrowIfCancellationRequested();
-        var nodes = graph.Nodes.Select(node =>
+        var loopTypes = GraphPorts.ResolveLoopTypes(graph);
+        var nodes = graph.Nodes.Select((node, index) =>
         {
             var definition = GraphPorts.Describe(node);
-            var inputs = GraphPorts.Inputs(node);
+            var type = loopTypes.GetValueOrDefault(index, PortType.String);
+            var inputs = GraphPorts.Inputs(node, type);
             if (definition.ReferencedInputs?.Invoke(node.Parameters) is { } referenced)
                 inputs = inputs.Where(port => referenced.Contains(port.Id)).ToArray();
-            return new Settings(node, definition, inputs, GraphPorts.Outputs(node),
+            return new Settings(node, definition, inputs, GraphPorts.Outputs(node, type),
                 node.Network is { } network ? Compile(network, token, conditional) : null);
         }).ToArray();
         var activeLinks = graph.Links.Where(link => nodes[link.To].Inputs.Any(port => port.Id == link.Target)).ToArray();
         var inputs = activeLinks.ToDictionary(link => (link.To, link.Target));
         var savedOrder = Enumerable.Range(0, nodes.Length);
-        var queue = RunQueueSchedule.Plan(graph with { Links = activeLinks }, token, conditional);
-        var roots = queue?.Roots.Concat(savedOrder) ?? savedOrder;
+        var loops = LoopScopes.Analyze(graph);
+        var queue = RunQueueSchedule.Plan(graph with { Links = activeLinks }, token, conditional, loops);
+        var roots = (queue?.Roots.Concat(savedOrder) ?? savedOrder).ToArray();
+        var outerRoots = loops.Length > 0 && queue is not null ? queue.OuterRoots.Concat(savedOrder).ToArray() : roots;
         // An ignored wire must not turn its producer into an independent terminal in a conditional run.
         var producers = graph.Links.Select(link => link.From).ToHashSet();
-        return new(nodes, inputs, roots.ToArray(), producers, queue?.Priorities);
+        return new(nodes, inputs, roots, outerRoots, producers, queue, loops, !conditional);
     }
 
     internal static void ValidateCollapseOrder(GraphData original, GraphData candidate, int[] selected)
@@ -230,8 +234,10 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         {
             // Keep child effects out of the wrapper; reporting walks actual operators once.
             Effect = null, InvalidatedPaths = [], Children = results,
-            PlannedRemovals = _preview is null ? [] : results.Values.SelectMany(output => output.PlannedRemovals).ToArray(),
-            PlannedRemovalAttributes = _preview is null ? [] : results.Values.SelectMany(output => output.PlannedRemovalAttributes).ToArray(),
+            PlannedRemovals = _preview is null ? [] : results.Values.Where(output => !output.IsIterationInspection)
+                .SelectMany(output => output.PlannedRemovals).ToArray(),
+            PlannedRemovalAttributes = _preview is null ? [] : results.Values.Where(output => !output.IsIterationInspection)
+                .SelectMany(output => output.PlannedRemovalAttributes).ToArray(),
             Ports = exports.ToDictionary(pair => pair.Key, pair => pair.Value.Result)
         };
 
@@ -361,7 +367,28 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         public bool ShortCircuitsInputs => Child is null && Node.Kind != GraphPorts.Output;
     }
     private sealed record Plan(Settings[] Nodes, Dictionary<(int, string), SavedLink> Links, int[] Roots,
-        HashSet<int> Producers, int?[]? QueuePriorities);
+        int[] OuterRoots, HashSet<int> Producers, RunQueueSchedule.Schedule? Queue, LoopScope[] Loops, bool Eager)
+    {
+        public Dictionary<int, LoopScope> Owners { get; } = Loops.SelectMany(loop => loop.Members.Select(node => (node, loop)))
+            .ToDictionary(entry => entry.node, entry => entry.loop);
+        public Dictionary<string, int> OutputNodes { get; } = Nodes.Select((data, index) => (data.Node, index))
+            .Where(entry => entry.Node.Kind == GraphPorts.Output).ToDictionary(entry => entry.Node.Port!.Id, entry => entry.index);
+        private int[]? _outerTerminals;
+        private readonly Dictionary<int, int[]> _loopTerminals = [];
+
+        public int[] Terminals(LoopScope? loop)
+        {
+            if (loop is null)
+                return _outerTerminals ??= OuterRoots.Where(index => (Eager || !Producers.Contains(index)) &&
+                    Nodes[index].Node.Kind != GraphPorts.Input && (!Owners.TryGetValue(index, out var owner) || owner.Out == index))
+                    .Distinct().ToArray();
+            // Body operators run only when reached by an active terminal. Out is the local
+            // return boundary even when its result is connected on the parent canvas.
+            return _loopTerminals.TryGetValue(loop.Out, out var terminals) ? terminals
+                : _loopTerminals[loop.Out] = Roots.Where(index => index == loop.Out || (loop.Members.Contains(index) &&
+                    index != loop.In && index != loop.Metadata && !Producers.Contains(index))).Distinct().ToArray();
+        }
+    }
     private sealed record Signal(NodeResult Result, int Epoch);
     private sealed record NetworkResult(Dictionary<int, NodeResult> Results, Dictionary<string, Signal> Exports);
     private sealed class Frame(int node)

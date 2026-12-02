@@ -100,6 +100,28 @@ internal static class FileSetOperationsNode
 
 internal static class FileSelectionCombiner
 {
+    public static NodeResult CombineRows(IEnumerable<NodeResult> selections, CancellationToken token) =>
+        Combine(selections.Select(selection => UseRowAttributes(selection, token)).ToArray(), token);
+
+    // Repeated paths can carry distinct attributes or an absent value in different selections.
+    private static NodeResult UseRowAttributes(NodeResult selection, CancellationToken token)
+    {
+        var rows = new FileRowAttributes();
+        foreach (var name in (selection.Attributes?.Keys ?? []).Concat(selection.RowAttributes?.Keys.AsEnumerable() ?? [])
+            .Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var values = new Dictionary<int, IComparable>();
+            for (var index = 0; index < selection.Files.Count; index++)
+            {
+                token.ThrowIfCancellationRequested();
+                if (selection.AttributeAt(name, index) is { } value)
+                    values.Add(index, value);
+            }
+            rows.Add(name, values);
+        }
+        return selection with { RowAttributes = rows, Attributes = null };
+    }
+
     public static NodeResult Combine(IReadOnlyList<NodeResult> selections, CancellationToken cancellationToken)
     {
         var planned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
