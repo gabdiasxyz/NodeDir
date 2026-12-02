@@ -555,6 +555,42 @@ public class FileWorkflowTests
     }
 
     [Fact]
+    public void SelectRangeUsesAnInclusivePositiveIntervalFromTheStartIndex()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            for (var i = 0; i <= 10; i++)
+                File.WriteAllText(Path.Combine(folder.FullName, $"file-{i:00}.txt"), "data");
+            var graph = new GraphData([
+                new("goto", 0, 0, new() { ["value"] = folder.FullName }),
+                new("select-range", 0, 0, new() { ["value"] = "0", ["end"] = "10", ["interval"] = "2" }),
+                new("select-range", 0, 0, new() { ["value"] = "1", ["end"] = "10", ["interval"] = "3" }),
+                new("select-range", 0, 0, new() { ["value"] = "2", ["end"] = "10", ["interval"] = "2147483647" })
+            ], [new(0, 1, "files", "files"), new(0, 2, "files", "files"), new(0, 3, "files", "files")]);
+            var output = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName);
+            Assert.Equal(new[] { "file-00.txt", "file-02.txt", "file-04.txt", "file-06.txt", "file-08.txt", "file-10.txt" }, output[1].Files.Select(Path.GetFileName));
+            Assert.Equal(new[] { "file-01.txt", "file-04.txt", "file-07.txt", "file-10.txt" }, output[2].Files.Select(Path.GetFileName));
+            Assert.Equal("file-02.txt", Path.GetFileName(Assert.Single(output[3].Files)));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("0", false)]
+    [InlineData("-2", false)]
+    [InlineData("1.5", true)]
+    public void SelectRangeRejectsInvalidIntervals(string interval, bool connected)
+    {
+        var folder = Path.GetTempPath();
+        var graph = new GraphData([
+            new("variable", 0, 0, new() { ["value"] = interval }, PortType.Number),
+            new("select-range", 0, 0, new() { ["value"] = "0", ["end"] = "2", ["interval"] = connected ? "1" : interval })
+        ], connected ? [new(0, 1, "value", "interval")] : []);
+        Assert.Contains("positive whole number", WorkflowRunner.Preview(graph, folder, folder)[1].Error);
+    }
+
+    [Fact]
     public void SelectRangeRejectsAFractionalNumberWireWithoutTruncating()
     {
         var folder = Path.GetTempPath();

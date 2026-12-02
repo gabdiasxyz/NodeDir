@@ -472,12 +472,14 @@ class ProjectRunTests(unittest.TestCase):
         (self.source / 'b-big.jpg').write_bytes(b'22222')
         (self.source / 'c-medium.jpg').write_bytes(b'333')
         nodes = [node('goto', 'input'), node('scan', '.jpg'), node('sort', 'System.Size', descending='true'),
-                 node('select-range', '0', end='1'), node('copy', 'output')]
-        self.save(nodes, [link(i, i + 1) for i in range(len(nodes) - 1)])
+                 node('select-range', '0', end='1'), node('copy', 'output'),
+                 node('select-range', '0', end='2', interval='2'), node('copy', 'stepped')]
+        self.save(nodes, [link(i, i + 1) for i in range(4)] + [link(2, 5), link(5, 6)])
         result = self.run_cli('run', self.project)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, '')
         self.assertEqual({p.name for p in self.output.iterdir()}, {'b-big.jpg', 'c-medium.jpg'})
+        self.assertEqual({p.name for p in (self.folder / 'stepped').iterdir()}, {'b-big.jpg', 'a-small.JPG'})
 
     @unittest.skipUnless(os.name == 'nt', 'Windows file property handlers required')
     def test_sort_reports_missing_and_empty_metadata_without_failing(self):
