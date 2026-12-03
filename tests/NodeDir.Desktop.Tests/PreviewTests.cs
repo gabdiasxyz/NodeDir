@@ -50,6 +50,39 @@ public sealed class PreviewTests
         finally { folder.Delete(recursive: true); }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EffectfulSubnetPaintsAnExportedRemovedOccurrenceRedOnlyOnce(bool throughRelatedCopies)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(folder.FullName, "sample.txt");
+            File.WriteAllText(path, "original");
+            SavedNode[] nodes = [new("input", 0, 0, new()) { Port = new("source", "Source", PortType.Files) },
+                new("copy", 0, 0, new() { ["value"] = "out" }), new("remove", 0, 0, new()),
+                new("output", 0, 0, new()) { Port = new("files", "Files", PortType.Files) }];
+            var inner = throughRelatedCopies
+                ? new GraphData([.. nodes, new("remove", 0, 0, new())],
+                    [new(0, 1, "port", "files"), new(1, 2, "copied-sources", "files"), new(2, 4, "related", "files"), new(1, 3, "files", "port")])
+                : new GraphData(nodes, [new(0, 1, "port", "files"), new(1, 2, "files", "files"), new(1, 3, "files", "port")]);
+            var graph = new GraphData([new("goto", 0, 0, new() { ["value"] = folder.FullName }),
+                new("subnet", 0, 0, new()) { Name = "Copy and remove", Network = inner }],
+                [new(0, 1, "files", "source")]);
+            var result = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName)[1];
+            var rows = PreviewTree.Format(result).Where(row => row.Name == "sample.txt").ToArray();
+            Assert.Equal(throughRelatedCopies ? 2 : 1, rows.Length);
+            Assert.All(rows, row => Assert.True(row.IsRemoved));
+            var row = rows[^1];
+            Assert.True(row.IsRemoved);
+            Assert.False(row.IsPlanned);
+            Assert.Equal("original", File.ReadAllText(path));
+            Assert.False(Directory.Exists(Path.Combine(folder.FullName, "out")));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
     [Fact]
     public void WatchPlaceholdersShowSyntheticMoveEffectsAndLeaveTheRealFileAndDefaultsUntouched()
     {
@@ -68,7 +101,7 @@ public sealed class PreviewTests
             var sampleRows = PreviewTree.Format(results[1]).Where(row => row.IsPlaceholder).ToArray();
             Assert.Contains(sampleRows, row => row.Name == "shared.txt" && row.IsPlanned);
             Assert.Contains(sampleRows, row => row.Name == "shared.txt" && row.IsRemoved);
-            Assert.Contains(PreviewTree.Format(results[2]), row => row.Name == "changed.txt" && row.IsPlaceholder && row.IsPlanned);
+            Assert.Contains(PreviewTree.Format(results[2]), row => row.Name == "changed.txt" && row.IsPlaceholder && row.IsChanged);
             Assert.Contains(PreviewTree.Format(results[0]), row => row.Name == "shared.txt" && row.IsPlaceholder && !row.IsPlanned && !row.IsRemoved);
             Assert.False(Directory.Exists(Path.Combine(folder.FullName, "out")));
             Assert.Equal("real contents", File.ReadAllText(original));

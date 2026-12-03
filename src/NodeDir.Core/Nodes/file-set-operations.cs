@@ -22,9 +22,10 @@ internal static class FileSetOperationsNode
         var left = current.SelectRows(a.Select(row => row.Index).ToArray());
         var right = second.SelectRows(b.Select(row => row.Index).ToArray());
         var selection = operation == SetOperation.Append
-            ? MarkDuplicates(FileSelectionCombiner.CombineRows([left, right], token), key, token)
+            ? MarkDuplicates(FileSelectionCombiner.CombineRows([left, right], token, context.ObservesPreviewSelection), key, token)
             : left.Placeholders is not null || right.Placeholders is not null
-                ? FileSelectionCombiner.CombineRows([left, right], token) : FileSelectionCombiner.Combine([left, right], token);
+                ? FileSelectionCombiner.CombineRows([left, right], token, context.ObservesPreviewSelection)
+                : FileSelectionCombiner.Combine([left, right], token, context.ObservesPreviewSelection);
         if (operation is SetOperation.Union or SetOperation.Intersection)
             selection = MergeCommonAttributes(selection, left, second, key, token);
         return selection with { Warning = context.Selection(current.Files, [], second.Warning).Warning };
@@ -121,8 +122,8 @@ internal static class FileSetOperationsNode
 
 internal static class FileSelectionCombiner
 {
-    public static NodeResult CombineRows(IEnumerable<NodeResult> selections, CancellationToken token) =>
-        Combine(selections.Select(selection => UseRowAttributes(selection, token)).ToArray(), token);
+    public static NodeResult CombineRows(IEnumerable<NodeResult> selections, CancellationToken token, bool preserveEpochs = false) =>
+        Combine(selections.Select(selection => UseRowAttributes(selection, token)).ToArray(), token, preserveEpochs);
 
     // Repeated paths can carry distinct attributes or an absent value in different selections.
     private static NodeResult UseRowAttributes(NodeResult selection, CancellationToken token)
@@ -143,21 +144,25 @@ internal static class FileSelectionCombiner
         return selection with { RowAttributes = rows, Attributes = null };
     }
 
-    public static NodeResult Combine(IReadOnlyList<NodeResult> selections, CancellationToken cancellationToken)
+    public static NodeResult Combine(IReadOnlyList<NodeResult> selections, CancellationToken cancellationToken, bool preserveEpochs = false)
     {
         var planned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var related = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var relatedRoots = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var relatedOccurrences = new Dictionary<string, PreviewFileOccurrence>(StringComparer.OrdinalIgnoreCase);
         var witnesses = new Dictionary<string, FileIdentity.CopyWitness>(StringComparer.OrdinalIgnoreCase);
         var plannedRelatedSources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var relatedEpochs = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var attributes = new Dictionary<string, Dictionary<string, IComparable>>(StringComparer.OrdinalIgnoreCase);
         var files = new List<string>();
+        List<int>? fileEpochs = preserveEpochs ? [] : null;
         var roots = selections.Any(input => input.FileRoots is not null) ? new List<string?>() : null;
         FileRowAttributes? rows = null;
         var placeholders = selections.Any(input => input.Placeholders is not null) ? new List<PlaceholderFile?>() : null;
         var occurrences = placeholders is null ? null : new HashSet<object>();
         var fileOccurrences = new List<object?>();
+        var previewOccurrences = selections.Any(input => input.PreviewOccurrences is not null) ? new List<PreviewFileOccurrence?>() : null;
+        var seenPreviewOccurrences = previewOccurrences is null ? null : new Dictionary<PreviewFileOccurrence, int>();
         var firstByPath = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var seenOccurrences = new HashSet<object>();
         var hasFileOccurrences = false;
@@ -205,7 +210,23 @@ internal static class FileSelectionCombiner
                 hasFileOccurrences |= occurrence is not null;
                 fileOccurrences.Add(occurrence);
             }
+            if (previewOccurrences is not null)
+                for (var row = 0; row < input.Files.Count; row++)
+                {
+                    var occurrence = input.PreviewOccurrenceAt(row);
+                    if (occurrence is not null && !seenPreviewOccurrences!.TryAdd(occurrence, previewOccurrences.Count))
+                    {
+                        var first = seenPreviewOccurrences[occurrence];
+                        if (ReferenceEquals(previewOccurrences[first], occurrence))
+                            previewOccurrences[first] = new(occurrence);
+                        occurrence = new(occurrence);
+                    }
+                    previewOccurrences.Add(occurrence);
+                }
             files.AddRange(input.Files);
+            if (fileEpochs is not null)
+                for (var row = 0; row < input.Files.Count; row++)
+                    fileEpochs.Add(input.FileEpochAt(row, input.SelectionEpoch!.Value));
             if (roots is not null)
                 roots.AddRange(input.FileRoots ?? Enumerable.Repeat<string?>(null, input.Files.Count));
             Collect(input, input.Files);
@@ -216,12 +237,13 @@ internal static class FileSelectionCombiner
             PlannedFiles = planned,
             RelatedFiles = related.Count > 0 ? related : null,
             RelatedFileRoots = relatedRoots.Count > 0 ? relatedRoots : null,
+            RelatedPreviewOccurrences = relatedOccurrences.Count > 0 ? relatedOccurrences : null,
             CopyWitnesses = witnesses,
             PlannedRelatedSources = plannedRelatedSources,
             RelatedSourceEpochs = relatedEpochs,
             Attributes = attributes.ToDictionary(pair => pair.Key, pair => (IReadOnlyDictionary<string, IComparable>)pair.Value, StringComparer.OrdinalIgnoreCase),
             RowAttributes = rows, FileRoots = roots, Placeholders = placeholders,
-            FileOccurrences = hasFileOccurrences ? fileOccurrences : null
+            FileOccurrences = hasFileOccurrences ? fileOccurrences : null, PreviewOccurrences = previewOccurrences, FileEpochs = fileEpochs
         };
 
         void Collect(NodeResult input, IReadOnlyList<string> files)
@@ -238,6 +260,8 @@ internal static class FileSelectionCombiner
                     continue;
                 if (input.RelatedFileRoots?.GetValueOrDefault(file) is { } root)
                     relatedRoots.Add(file, root);
+                if (input.RelatedPreviewOccurrences?.GetValueOrDefault(file) is { } occurrence)
+                    relatedOccurrences.Add(file, occurrence);
                 if (input.CopyWitnesses?.TryGetValue(file, out var witness) == true)
                     witnesses.Add(file, witness);
                 if (input.PlannedRelatedSources?.Contains(file) == true)

@@ -519,7 +519,7 @@
                         <TextBlock x:Name="PreviewStatus" Foreground="{StaticResource Muted}" TextWrapping="Wrap" />
                         <TextBlock x:Name="PreviewMessage" Foreground="#C8C8C8" TextWrapping="Wrap" />
                     </StackPanel>
-                    <ListBox x:Name="PreviewFiles" Background="Transparent" BorderThickness="0" Padding="0" FocusVisualStyle="{x:Null}"
+                    <ListBox x:Name="PreviewFiles" Foreground="#F0F0F0" Background="Transparent" BorderThickness="0" Padding="0" FocusVisualStyle="{x:Null}"
                              KeyboardNavigation.TabNavigation="Continue"
                              ScrollViewer.HorizontalScrollBarVisibility="Auto" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
                         <ListBox.ItemContainerStyle>
@@ -541,12 +541,15 @@
                                         </Style>
                                     </StackPanel.Style>
                                     <TextBlock Text="{Binding Prefix}" VerticalAlignment="Center" />
-                                    <TextBlock Text="{Binding Name}" VerticalAlignment="Center">
+                                    <TextBlock x:Name="FileName" Text="{Binding Name}" VerticalAlignment="Center">
                                         <TextBlock.Style>
                                             <Style TargetType="TextBlock">
                                                 <Style.Triggers>
                                                     <DataTrigger Binding="{Binding IsPlaceholder}" Value="True">
                                                         <Setter Property="Foreground" Value="#A0A0A0" />
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding IsChanged}" Value="True">
+                                                        <Setter Property="Foreground" Value="#E6C870" />
                                                     </DataTrigger>
                                                     <DataTrigger Binding="{Binding IsPlanned}" Value="True">
                                                         <Setter Property="Foreground" Value="#78D69B" />

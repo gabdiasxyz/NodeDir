@@ -128,7 +128,8 @@ internal static class SplitNode
                 unassociatedSamples = true;
                 continue;
             }
-            if (sample is null && context.IsCurrentAtEpoch?.Invoke(row.SourcePath, series.SourceEpoch) == false)
+            if (sample is null && !context.IsCurrentAssociation(row.SourcePath, row.FileEpoch ?? series.SourceEpoch,
+                input.FileEpochAt(index, context.FileSelectionEpoch)))
                 return new([], $"The Boolean value's source file '{Path.GetFileName(path)}' is no longer current. Read the values again from the selected files.");
             if (row.Value is not (null or bool))
                 return new([], "Split needs a Boolean value or a per-file Boolean series.");

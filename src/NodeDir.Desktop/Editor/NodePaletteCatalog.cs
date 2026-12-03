@@ -39,7 +39,7 @@ internal static class NodePaletteCatalog
             "any-true", "template:all-true", SubnetTemplate.HasFilesPaletteId),
         Folder("String", "concat", "regex", "replace-match", "regex-replace", "format-string", "trim-string",
             "template:prepend-text", "template:append-text", "template:trim-whitespace"),
-        Folder("Utilities", "variable", "convert", "run-queue", ThrowMessageNode.Id),
+        Folder("Utilities", "variable", "convert", "run-queue", NullNode.Id, ThrowMessageNode.Id),
         Folder("Loops", ForEachFile, ForEachGroup, ForLoop, OnFailureNode.Id),
         Folder("Subnet", GraphPorts.Input, GraphPorts.Output),
     ];

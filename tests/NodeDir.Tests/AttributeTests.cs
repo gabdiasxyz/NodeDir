@@ -281,6 +281,210 @@ public sealed class AttributeTests : IDisposable
     }
 
     [Fact]
+    public void SiblingMoveAndRenameDoNotHideOriginalPropertiesInPreview()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        var original = FileIn("input", "original.txt");
+        byte[] bytes = [0, 42, 255, 10];
+        File.WriteAllBytes(original, bytes);
+        var moved = Path.Combine(Folder, "output", "original.txt");
+        var renamed = Path.Combine(Folder, "output", "foto_001.txt");
+        var move = SubnetTemplate.Move();
+        move.Parameters["destination"] = "output";
+        var graph = new GraphData([Source("input"), move, Rename("^.+$", "foto_{###}"),
+            Node("read-property", ("value", "System.Size"), ("attribute", "Size"), ("type", "Auto"))],
+            [new(0, 1, "files", "source"), new(1, 2, "moved", "files"), FileLink(0, 3)]);
+
+        var preview = WorkflowRunner.Preview(graph, Folder, Folder);
+        Assert.Equal([moved], preview[1].Files);
+        Assert.Equal([original], preview[1].PlannedRemovals);
+        Assert.Equal([renamed], preview[2].Files);
+        Assert.Equal(bytes, File.ReadAllBytes(original));
+        Assert.False(Directory.Exists(Path.GetDirectoryName(moved)));
+        var reader = preview[3];
+        Assert.Null(reader.Error);
+        Assert.Null(reader.Warning);
+        Assert.Equal([original], reader.Files);
+        Assert.Equal((decimal)bytes.Length, reader.AttributeAt("Size", 0));
+        var row = Assert.Single(reader.Ports["attribute"].Series!.Rows);
+        Assert.Equal(original, row.SourcePath);
+        Assert.Equal((decimal)bytes.Length, row.Value);
+
+        var run = WorkflowRunner.Run(graph, Folder, Folder);
+        Assert.Equal([renamed], run[2].Files);
+        Assert.Empty(run[3].Files);
+        Assert.NotNull(run[3].Warning);
+        Assert.False(File.Exists(original));
+        Assert.False(File.Exists(moved));
+        Assert.Equal(bytes, File.ReadAllBytes(renamed));
+    }
+
+    [Fact]
+    public void SiblingRenameAcrossSubnetDoesNotHideOriginalSelectionFromSortOrReadText()
+    {
+        var original = FileIn("input", "original.txt");
+        var renamed = Path.Combine(Folder, "input", "renamed.txt");
+        var inner = new GraphData([
+            Node("input") with { Port = new("source", "Source", PortType.Files) },
+            Rename("^.+$", "renamed"),
+            Node("output") with { Port = new("files", "Files", PortType.Files) },
+            Node("output") with { Port = new("original", "Original", PortType.Files) }],
+            [new(0, 1, "port", "files"), new(1, 2, "files", "port"), new(0, 3, "port", "port")]);
+        var subnet = Node("subnet") with { Name = "Nested Rename", Network = inner };
+        var graph = new GraphData([Source("input"), subnet, Node("select-range", ("value", "0"), ("end", "2")), Node("null"),
+            Node("sort", ("value", "Name"), ("descending", "false")), Node("read-text"), Node("read-text"),
+            Rename("^.+$", "second")],
+            [new(0, 1, "files", "source"), new(1, 2, "original", "files"), new(2, 3, "files", "input"),
+                new(3, 4, "result", "files"), FileLink(4, 5), FileLink(1, 6), FileLink(5, 7)]);
+
+        var preview = WorkflowRunner.Preview(graph, Folder, Folder);
+        Assert.Equal([renamed], preview[1].Files);
+        Assert.Equal([original], preview[4].Files);
+        Assert.Equal("original.txt", preview[5].AttributeAt("Text", 0));
+        Assert.True(preview[6].PreviewDeferred);
+        Assert.True(preview[7].PreviewDeferred);
+        Assert.Contains("Use Run", preview[7].Error);
+        Assert.False(File.Exists(renamed));
+        Assert.Equal("original.txt", File.ReadAllText(original));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AJoinDoesNotRestoreAnOldSelectionWhenRenameIsAnActualDependency(bool conditional)
+    {
+        var original = FileIn("input", "original.txt");
+        var renamed = Path.Combine(Folder, "input", "renamed.txt");
+        var graph = conditional
+            ? new GraphData([Source("input"), Rename("^.+$", "renamed"), Node("file-set-operations"), Node("branch", ("condition", "true"))],
+                [FileLink(0, 1), FileLink(0, 2), FileLink(1, 3), new(3, 2, "true", "files-b")])
+            : new GraphData([Source("input"), Rename("^.+$", "renamed"), Node("file-set-operations")],
+                [FileLink(0, 1), FileLink(0, 2), new(1, 2, "files", "files-b")]);
+        var preview = WorkflowRunner.Preview(graph, Folder, Folder);
+        Assert.Equal([renamed], preview[2].Files);
+        Assert.NotNull(preview[2].Warning);
+        Assert.True(File.Exists(original));
+    }
+
+    [Fact]
+    public void SiblingRenameDoesNotChangeReadPropertyPreviewOfOriginalSelection()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        var original = FileIn("input", "original.txt");
+        var renamed = Path.Combine(Folder, "input", "renamed.txt");
+        var graph = new GraphData([Source("input"), Rename("^original$", "renamed"),
+            ReadProperty("System.Size", "Bytes"), Node("replace-text")],
+            [FileLink(0, 1), FileLink(0, 2), FileLink(2, 3)]);
+        var preview = WorkflowRunner.Preview(graph, Folder, Folder);
+        Assert.Equal([renamed], preview[1].Files);
+        Assert.Equal([original], preview[2].Files);
+        Assert.Equal(12m, Assert.Single(preview[2].Ports["attribute"].Series!.Rows).Value);
+        Assert.Null(preview[2].Warning);
+        Assert.True(preview[3].PreviewDeferred);
+        Assert.Contains("Use Run", preview[3].Error);
+        Assert.Equal("original.txt", File.ReadAllText(original));
+        Assert.False(File.Exists(renamed));
+        var run = WorkflowRunner.Run(graph, Folder, Folder);
+        Assert.Empty(run[2].Files);
+        Assert.NotNull(run[2].Warning);
+        Assert.Equal("original.txt", File.ReadAllText(renamed));
+    }
+
+    [Fact]
+    public void SiblingPropertyPreviewThroughNullDoesNotAuthorizeAWriteToTheOriginalPath()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        var original = FileIn("input", "original.txt");
+        var renamed = Path.Combine(Folder, "input", "renamed.txt");
+        var graph = new GraphData([Source("input"), Rename("^original$", "renamed"), Node("null"),
+            ReadProperty("Name", "Text"), Node("replace-text")],
+            [FileLink(0, 1), new(0, 2, "files", "input"), new(2, 3, "result", "files"), FileLink(3, 4)]);
+        var preview = WorkflowRunner.Preview(graph, Folder, Folder);
+        Assert.Equal([original], preview[3].Files);
+        Assert.True(preview[4].PreviewDeferred);
+        Assert.Contains("Use Run", preview[4].Error);
+        Assert.Equal("original.txt", File.ReadAllText(original));
+        Assert.False(File.Exists(renamed));
+        var run = WorkflowRunner.Run(graph, Folder, Folder);
+        Assert.Empty(run[3].Files);
+        Assert.Equal("original.txt", File.ReadAllText(renamed));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SiblingRenameKeepsLocallyAssociatedSeries(bool split)
+    {
+        var original = FileIn("input", "original.txt");
+        var graph = split
+            ? new GraphData([Source("input"), Set("Flag", "Boolean", "true"), Rename("^original$", "renamed"),
+                Node("read-attribute", ("attribute", "Flag"), ("type", "Boolean")), Node("split", ("value", ""))],
+                [FileLink(0, 1), FileLink(0, 2), FileLink(1, 3), FileLink(0, 4), new(3, 4, "attribute", "condition")])
+            : new GraphData([Source("input"), Rename("^original$", "renamed"), ReadProperty("Name", "Filename"),
+                Node("null"), Set("Seen", literal: "")], [FileLink(0, 1), FileLink(0, 2), new(2, 3, "attribute", "input"),
+                FileLink(0, 4), new(3, 4, "result", "value")]);
+        var preview = WorkflowRunner.Preview(graph, Folder, Folder)[4];
+        Assert.Null(preview.Error);
+        Assert.Equal([original], preview.Files);
+        if (!split)
+            Assert.Equal("original.txt", preview.AttributeAt("Seen", 0));
+        Assert.True(File.Exists(original));
+        Assert.Empty(WorkflowRunner.Run(graph, Folder, Folder)[4].Files);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SiblingContentWriterDoesNotChangeAnIndependentRead(bool rename)
+    {
+        var original = FileIn("input", "sample.txt");
+        var graph = new GraphData([Source("input"), Set("Text", literal: "edited"), Node("replace-text"),
+            Rename("^.+$", "renamed"), Node("read-text"), Node("read-text")],
+            new SavedLink[] { FileLink(0, 1), FileLink(1, 2), FileLink(0, 4), FileLink(2, 5) }
+                .Concat(rename ? [FileLink(2, 3)] : []).ToArray());
+        // The unwired Rename in the first variant has no filesystem effect.
+        var preview = WorkflowRunner.Preview(graph, Folder, Folder);
+        Assert.Equal("sample.txt", preview[4].AttributeAt("Text", 0));
+        Assert.True(preview[5].PreviewDeferred);
+        Assert.Equal("sample.txt", File.ReadAllText(original));
+    }
+
+    [Fact]
+    public void ReadPropertyDownstreamOfRenameObservesTheNewPathOrDefers()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        var original = FileIn("input", "original.txt");
+        var renamed = Path.Combine(Folder, "input", "renamed.txt");
+        var graph = new GraphData([Source("input"), Rename("^original$", "renamed"),
+            ReadProperty("System.Size", "Bytes"), ReadProperty("Name", "Filename")],
+            [FileLink(0, 1), FileLink(1, 2), FileLink(1, 3)]);
+        var preview = WorkflowRunner.Preview(graph, Folder, Folder);
+        Assert.True(preview[2].PreviewDeferred);
+        Assert.Equal([renamed], preview[3].Files);
+        Assert.False(File.Exists(renamed));
+        Assert.Equal("original.txt", File.ReadAllText(original));
+        var run = WorkflowRunner.Run(graph, Folder, Folder);
+        Assert.Equal([renamed], run[2].Files);
+        Assert.Equal(12m, Assert.Single(run[2].Ports["attribute"].Series!.Rows).Value);
+    }
+
+    [Fact]
+    public void SiblingRenameCannotMakeAnOverwrittenSelectionReadableInPreview()
+    {
+        var original = FileIn("input", "sample.txt");
+        var graph = new GraphData([Source("input"), Set("Text", literal: "edited"), Node("replace-text"),
+            Rename("^.+$", "renamed"), Node("read-text")], [FileLink(0, 1), FileLink(1, 2), FileLink(2, 3), FileLink(2, 4)]);
+        var preview = WorkflowRunner.Preview(graph, Folder, Folder);
+        Assert.Equal([Path.Combine(Folder, "input", "renamed.txt")], preview[3].Files);
+        Assert.True(preview[4].PreviewDeferred);
+        Assert.Equal("sample.txt", File.ReadAllText(original));
+    }
+
+    [Fact]
     public void ReplaceTextPublishesTheNewEpochAfterReadingTextDirectly()
     {
         var file = FileIn("input", "sample.txt");
@@ -316,7 +520,52 @@ public sealed class AttributeTests : IDisposable
     }
 
     [Fact]
-    public void ReplaceTextOnlyReturnsEligibleRowsAndAnEmptyStringClearsTheFile()
+    public void ReplaceTextMixedPreviewRetainsKnownRowsAndDoesNotFeedDownstreamPlans()
+    {
+        var upstream = FileIn("source", "planned.txt");
+        var good = FileIn("mixed", "good.md");
+        var blocked = FileIn("mixed", "blocked.txt");
+        var planned = Path.Combine(Folder, "copied", "planned.txt");
+        File.SetAttributes(blocked, FileAttributes.ReadOnly);
+        try
+        {
+            var graph = new GraphData([Source("source"), Node("copy", ("value", "copied")), Source("mixed"),
+                Node("file-set-operations"), Set("Text", literal: "edited"), Node("replace-text"),
+                Node("copy", ("value", "copied")), Node("copy", ("value", "free")), Node("copy", ("value", "later"))],
+                [FileLink(0, 1), FileLink(1, 3), new(2, 3, "files", "files-b"), FileLink(3, 4), FileLink(4, 5),
+                    FileLink(0, 6), FileLink(0, 7), FileLink(5, 8)]);
+            var preview = WorkflowRunner.Preview(graph, Folder, Folder);
+            Assert.True(preview[5].PreviewDeferred);
+            Assert.Equal(new[] { planned, blocked, good }, preview[5].Files);
+            Assert.Equal(PreviewFileEffect.Changed, preview[5].PreviewEffectAt(2));
+            Assert.Equal(PreviewFileEffect.None, preview[5].PreviewEffectAt(1));
+            Assert.Contains(preview[5].Effect!.Diagnostics, item => item.Path == blocked && !item.Skipped);
+            Assert.Contains("non-.txt", preview[5].Warning);
+            Assert.Null(preview[6].Error);
+            Assert.Contains("already exists", Assert.Single(preview[6].Effect!.Diagnostics).Reason);
+            Assert.Equal([Path.Combine(Folder, "free", "planned.txt")], preview[7].Files);
+            Assert.True(preview[8].PreviewDeferred);
+            Assert.False(File.Exists(planned));
+            Assert.Equal("good.md", File.ReadAllText(good));
+            Assert.Equal("blocked.txt", File.ReadAllText(blocked));
+            Assert.Equal("planned.txt", File.ReadAllText(upstream));
+            var run = WorkflowRunner.Run(graph, Folder, Folder);
+            Assert.Equal(2, run[5].Effect!.Succeeded);
+            Assert.Equal("edited", File.ReadAllText(planned));
+            Assert.Equal("edited", File.ReadAllText(good));
+            Assert.Equal("blocked.txt", File.ReadAllText(blocked));
+        }
+        finally
+        {
+            File.SetAttributes(blocked, FileAttributes.Normal);
+            var copiedBlocked = Path.Combine(Folder, "later", "blocked.txt");
+            if (File.Exists(copiedBlocked))
+                File.SetAttributes(copiedBlocked, FileAttributes.Normal);
+        }
+    }
+
+    [Fact]
+    public void ReplaceTextRetainsFailedRowsAndAnEmptyStringClearsTheFile()
     {
         var target = FileIn("input", "clear.TXT");
         var readOnly = FileIn("input", "readonly.json");
@@ -343,7 +592,8 @@ public sealed class AttributeTests : IDisposable
                 var result = NodeRegistry.Get("replace-text").Evaluate(new(Folder, Folder,
                     new Dictionary<string, string> { ["attribute"] = "Edited" }, input, preview, default));
                 Assert.Null(result.Warning);
-                Assert.Equal(target, Assert.Single(result.Files));
+                Assert.Equal(input.Files, result.Files);
+                Assert.Equal("duplicate", result.AttributeAt("Tag", 6));
                 Assert.Equal("kept", result.AttributeAt("Tag", 0));
                 Assert.Equal("", result.AttributeAt("Edited", 0));
                 Assert.Equal(new[] { readOnly, wrong, binary, missing, unattached, target }, result.Effect!.Diagnostics.Select(d => d.Path));
@@ -365,14 +615,19 @@ public sealed class AttributeTests : IDisposable
         var left = FileIn("input", "a.txt");
         var right = FileIn("input", "b.txt");
         var graph = new GraphData([Source("input"), Set("Text", literal: "stale"), Rename("^a$", "c"), Rename("^b$", "a"),
-            Node("replace-text")], [FileLink(0, 1), FileLink(0, 2), FileLink(2, 3), FileLink(1, 4)]);
-        var preview = WorkflowRunner.Preview(graph, Folder, Folder)[4];
-        Assert.Empty(preview.Files);
+            Node("replace-text"), Node("null"), Node("remove")],
+            [FileLink(0, 1), FileLink(0, 2), FileLink(2, 3), FileLink(1, 4), new(4, 5, "files", "input"), new(5, 6, "result", "files")]);
+        var plans = WorkflowRunner.Preview(graph, Folder, Folder);
+        var preview = plans[4];
+        Assert.Equal([left, right], preview.Files);
+        Assert.Empty(plans[6].PlannedRemovals);
         Assert.Equal("a.txt", File.ReadAllText(left));
         Assert.Equal("b.txt", File.ReadAllText(right));
-        var run = WorkflowRunner.Run(graph, Folder, Folder)[4];
-        Assert.Empty(run.Files);
+        var results = WorkflowRunner.Run(graph, Folder, Folder);
+        var run = results[4];
+        Assert.Equal([left, right], run.Files);
         Assert.All(run.Effect!.Diagnostics, item => Assert.True(item.Skipped));
+        Assert.Equal(0, results[6].Effect!.Succeeded);
         Assert.Equal("b.txt", File.ReadAllText(left));
         Assert.Equal("a.txt", File.ReadAllText(Path.Combine(Folder, "input", "c.txt")));
     }
@@ -384,12 +639,12 @@ public sealed class AttributeTests : IDisposable
         var graph = new GraphData([Node("watch-folder", ("value", "input")), Set("Text", literal: "do not write"),
             Node("replace-text")], [FileLink(0, 1), FileLink(1, 2)]);
         var preview = WorkflowRunner.Preview(graph, Folder, Folder, watchPlaceholders: "same.txt")[2];
-        Assert.Empty(preview.Files);
+        Assert.Equal([sample, sample], preview.Files);
         Assert.Contains(preview.Effect!.Diagnostics, item => item.Skipped && item.Reason.Contains("placeholder"));
         Assert.Contains(preview.Effect.Diagnostics, item => !item.Skipped && item.Reason.Contains("watched folder"));
         var watched = new WatchRun(0, new([sample]), [Path.GetDirectoryName(sample)!]);
         var run = new WorkflowEvaluation(Folder, Folder, execute: true, default, watch: watched).Evaluate(graph)[2];
-        Assert.Empty(run.Files);
+        Assert.Equal([sample], run.Files);
         Assert.Contains("watched folder", Assert.Single(run.Effect!.Diagnostics).Reason);
         Assert.Equal("same.txt", File.ReadAllText(sample));
     }
@@ -492,7 +747,7 @@ public sealed class AttributeTests : IDisposable
     }
 
     [Fact]
-    public void HashFilesDoesNotHashAReplacementAtACachedPath()
+    public void HashFilesPreviewsTheOriginalButNeverHashesItsReplacementOnRun()
     {
         var path = FileIn("input", "a.txt");
         var replacement = FileIn("input", "replacement.txt");
@@ -500,19 +755,19 @@ public sealed class AttributeTests : IDisposable
             Rename("^replacement$", "a"), Node("hash-files")],
             [FileLink(0, 1), FileLink(0, 2), FileLink(2, 3), FileLink(1, 4)]);
 
-        AssertRejected(WorkflowRunner.Preview(graph, Folder, Folder)[4]);
+        var preview = WorkflowRunner.Preview(graph, Folder, Folder)[4];
+        Assert.Equal([path, replacement], preview.Files);
+        var originalDigest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path)));
+        Assert.Equal(originalDigest, preview.AttributeAt("Hash", 0));
+        Assert.Empty(preview.Effect!.Diagnostics);
         Assert.Equal("a.txt", File.ReadAllText(path));
         Assert.Equal("replacement.txt", File.ReadAllText(replacement));
-        AssertRejected(WorkflowRunner.Run(graph, Folder, Folder)[4]);
+        var run = WorkflowRunner.Run(graph, Folder, Folder)[4];
+        Assert.False(run.PreviewDeferred);
+        Assert.Empty(run.Files);
+        Assert.Empty(run.AttributesFor(path));
+        Assert.Contains(run.Effect!.Diagnostics, diagnostic => diagnostic.Path == path && diagnostic.Reason.Contains("changed"));
         Assert.Equal("replacement.txt", File.ReadAllText(path));
-
-        void AssertRejected(NodeResult output)
-        {
-            Assert.False(output.PreviewDeferred);
-            Assert.Empty(output.Files);
-            Assert.Empty(output.AttributesFor(path));
-            Assert.Contains(output.Effect!.Diagnostics, diagnostic => diagnostic.Path == path && diagnostic.Reason.Contains("changed"));
-        }
     }
 
     [Theory]

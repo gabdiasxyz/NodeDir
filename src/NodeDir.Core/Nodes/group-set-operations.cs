@@ -42,19 +42,21 @@ internal static class GroupSetOperationsNode
         {
             if (matches.Count == 1)
                 return matches[0];
-            // A combined selection can have only one epoch. Never refresh an old selection
-            // until its own paths have been checked, even if the same name now exists again.
+            // Check each member against its own epoch before combining the selections.
             var selections = matches.Select(group =>
             {
+                context.CheckPreviewMembers(group.Selection);
+                var isCurrent = context.IsVisibleAtEpoch ?? context.IsCurrentAtEpoch;
                 var rows = Enumerable.Range(0, group.Selection.Files.Count).Where(row =>
                 {
                     context.CancellationToken.ThrowIfCancellationRequested();
-                    return group.Selection.IsPlaceholderAt(row) || context.IsCurrentAtEpoch?.Invoke(group.Selection.Files[row], group.Epoch) != false;
+                    return group.Selection.IsPlaceholderAt(row) || isCurrent?.Invoke(group.Selection.Files[row], group.Selection.FileEpochAt(row, group.Epoch)) != false;
                 }).ToArray();
                 stale |= rows.Length != group.Selection.Files.Count;
-                return group.Selection.SelectRows(rows);
+                var selection = group.Selection.SelectRows(rows);
+                return context.ObservesPreviewSelection ? selection with { SelectionEpoch = group.Epoch } : selection;
             }).ToArray();
-            return new(matches[0].Name, FileSelectionCombiner.CombineRows(selections, context.CancellationToken)) { Epoch = context.CurrentEpoch };
+            return new(matches[0].Name, FileSelectionCombiner.CombineRows(selections, context.CancellationToken, context.ObservesPreviewSelection)) { Epoch = context.CurrentEpoch };
         }
     }
 }

@@ -18,6 +18,19 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
     internal Func<string, int, bool>? IsPreviewTreeEmpty { get; init; }
     internal int CurrentEpoch { get; init; }
     internal Func<string, int, bool>? IsCurrentAtEpoch { get; init; }
+    internal Func<string, int, bool>? IsVisibleAtEpoch { get; init; }
+    internal Predicate<NodeResult>? PreviewMembersUncertain { get; init; }
+    internal void CheckPreviewMembers(NodeResult selection)
+    {
+        if (PreviewMembersUncertain?.Invoke(selection) == true)
+            throw new PreviewDeferredException(WorkflowEvaluation.AfterDeferred);
+    }
+    internal Func<string, int, int, bool>? ChangedBetweenEpochs { get; init; }
+
+    internal bool IsCurrentAssociation(string path, int valueEpoch, int selectionEpoch) =>
+        (IsVisibleAtEpoch ?? IsCurrentAtEpoch)?.Invoke(path, valueEpoch) != false &&
+        ChangedBetweenEpochs?.Invoke(path, valueEpoch, selectionEpoch) != true;
+    internal Predicate<string>? HasAncestorContentChange { get; init; }
     internal IReadOnlyDictionary<string, PortType> OutputTypes { get; init; } = new Dictionary<string, PortType>();
     internal IComparable ReadValue(string id) => TypedValue.Parse(Value(id), ValueTypes[id]);
     internal ValueSeries? ReadSeries(string id) => SeriesInputs.GetValueOrDefault(id);
@@ -27,6 +40,18 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
     public PathReservations? Preview { get; } = preview;
     public CancellationToken CancellationToken { get; } = cancellationToken;
     public Predicate<string>? IsCurrent { get; } = isCurrent;
+    internal bool ObservesPreviewSelection => IsVisibleAtEpoch is not null;
+    internal bool HasPlannedContentChange(string path, string? key = null) =>
+        HasAncestorContentChange is { } observed ? observed(path) :
+        Preview is { } planning && (key is null ? planning.HasPlannedContentChangeForPath(path) : planning.HasPlannedContentChange(key));
+    internal bool HasPlannedContentChanges(NodeResult selection, IEnumerable<int> rows) =>
+        Preview is not null && rows.Any(row => !selection.IsPlaceholderAt(row) && HasPlannedContentChange(selection.Files[row]));
+    internal bool IsCurrentFile(int row, string? path = null)
+    {
+        path ??= Input!.Files[row];
+        var check = IsVisibleAtEpoch ?? IsCurrentAtEpoch;
+        return (check?.Invoke(path, Input!.FileEpochAt(row, FileSelectionEpoch)) ?? IsCurrent?.Invoke(path)) != false;
+    }
     internal bool IsRelatedCurrent(string source, string destination) =>
         (IsCurrentAtEpoch?.Invoke(destination, Input?.RelatedEpochFor(source) ?? FileSelectionEpoch)
             ?? isRelatedCurrent?.Invoke(destination)) != false;
@@ -40,14 +65,14 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
         : IsCurrent is null ? Input.Files : ReadFileRows().Select(row => Input.Files[row]).ToArray();
 
     internal int[] ReadFileRows() => Input is { } input
-        ? Enumerable.Range(0, input.Files.Count).Where(row => input.IsPlaceholderAt(row) || IsCurrent?.Invoke(input.Files[row]) != false).ToArray()
+        ? Enumerable.Range(0, input.Files.Count).Where(row => input.IsPlaceholderAt(row) || IsCurrentFile(row)).ToArray()
         : [];
 
     internal NodeResult SelectionRows(IReadOnlyList<int> current, IReadOnlyList<int> output, params string?[] warnings) =>
         CreateSelection(current.Count, output.Select(row => Input!.Files[row]).ToArray(), output, warnings);
 
     public NodeResult Selection(IReadOnlyList<string> current, IReadOnlyList<string> output, params string?[] warnings) =>
-        CreateSelection(current.Count, output, Input is not null && (Input.FileRoots is not null || Input.RowAttributes is not null || Input.FileOccurrences is not null)
+        CreateSelection(current.Count, output, Input is not null && (Input.FileRoots is not null || Input.RowAttributes is not null || Input.FileOccurrences is not null || Input.FileEpochs is not null || Input.PreviewOccurrences is not null)
             ? MatchRows(Input, current, output)
             : [], warnings);
 
@@ -70,9 +95,10 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
         {
             PlannedFiles = Input?.PlannedFiles, RelatedFiles = Input?.RelatedFiles, RelatedFileRoots = Input?.RelatedFileRoots,
             PlannedRelatedSources = Input?.PlannedRelatedSources, RelatedEpoch = Input?.RelatedEpoch,
-            RelatedSourceEpochs = Input?.RelatedSourceEpochs, CopyWitnesses = Input?.CopyWitnesses, Attributes = Input?.Attributes,
+            RelatedSourceEpochs = Input?.RelatedSourceEpochs, RelatedPreviewOccurrences = Input?.RelatedPreviewOccurrences, CopyWitnesses = Input?.CopyWitnesses, Attributes = Input?.Attributes,
             RowAttributes = Input?.RowAttributes?.Select(rows), FileRoots = Input?.SelectFileRoots(rows),
-            Placeholders = Input?.SelectPlaceholders(rows), FileOccurrences = Input?.SelectFileOccurrences(rows)
+            Placeholders = Input?.SelectPlaceholders(rows), FileOccurrences = Input?.SelectFileOccurrences(rows), FileEpochs = Input?.SelectFileEpochs(rows),
+            PreviewOccurrences = Input?.SelectPreviewOccurrences(rows), SelectionEpoch = ObservesPreviewSelection ? Input?.SelectionEpoch : null
         };
         return Input is null && output.Count > 0 ? result.WithFileRoot(Path.GetFullPath(DefaultFolder)) : result;
     }

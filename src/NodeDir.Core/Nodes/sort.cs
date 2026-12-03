@@ -24,7 +24,7 @@ internal static class SortNode
                 Warning(absent.Select(row => input.Files[row]).ToArray(), "Some files do not have this attribute"));
         }
         if (context.Input is { } selection && !PlaceholderFile.IsPathAlias(property) &&
-            context.Preview?.HasPlannedContentChanges(selection, context.ReadFileRows()) == true)
+            context.HasPlannedContentChanges(selection, context.ReadFileRows()))
             throw new PreviewDeferredException("Sort needs the overwritten files. Use Run to see the sorted output.");
         if (context.Input is { } samples && (samples.Placeholders is not null || PlaceholderFile.IsPathAlias(property)))
         {

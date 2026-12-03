@@ -297,7 +297,8 @@ public partial class MainWindow : Window
             _displayedResult = result;
             PreviewFiles.ItemsSource = node is null || result is null ? null
                 : multipleExports || branch || loop || recovery ? MultiOutputPreviewRows(node, result, branch || loop || recovery).ToArray()
-                : result.Error is null ? PreviewRows(node, result).ToArray() : null;
+                : result.Error is null || result.PreviewDeferred && result.Files.Count > 0
+                    ? PreviewRows(node, result).ToArray() : null;
         }
         if (_previewError is not null)
         {
@@ -321,7 +322,8 @@ public partial class MainWindow : Window
                 : _results.Count > 0 ? "Not evaluated" : "Choose Project → Run Preview. No files will be changed.";
             return;
         }
-        var plannedCount = Enumerable.Range(0, result.Files.Count).Count(result.IsFilePlannedAt);
+        var plannedCount = Enumerable.Range(0, result.Files.Count)
+            .Count(row => result.PreviewEffectAt(row) is PreviewFileEffect.Changed or PreviewFileEffect.Destination);
         var showsGroups = ShowsGroups(node);
         PreviewStatus.Text = multipleExports ? SubnetPreviewStatus(result)
             : loopOut ? LoopStatus(result)
@@ -339,7 +341,8 @@ public partial class MainWindow : Window
             : result.Error is not null ? "Output unavailable" : showsGroups ? GroupCount(result) : node.Definition.Id == "split" &&
             result.Ports.GetValueOrDefault("unmatched") is { } unmatched
             ? $"{result.Files.Count:N0} matched · {unmatched.Files.Count:N0} unmatched" : result.Scalar is not null ? ""
-            : result.Series is { } series ? $"{series.Rows.Count:N0} per-file values" : result.Files.Count == 0
+            : result.Series is { } series ? $"{series.Rows.Count:N0} per-file values"
+            : ShowsFailures(node) ? $"{result.IterationFailures.Count:N0} failed iterations" : result.Files.Count == 0
             ? "No matching files" : plannedCount > 0 ? $"{result.Files.Count:N0} {(result.Files.Count == 1 ? "file" : "files")} ({plannedCount:N0} planned)"
             : $"{result.Files.Count:N0} {(result.Files.Count == 1 ? "file" : "files")}";
         if (result.PlannedRemovals.Count > 0 && (multipleExports || result.Error is null))
@@ -350,7 +353,9 @@ public partial class MainWindow : Window
                 ? removal : $"{PreviewStatus.Text} · {removal}";
         }
         AppendMessage(result.Notice?.DisplayText);
-        AppendMessage(result.Error ?? (branch && result.IsInactive ? result.Ports[BranchNode.False].Warning : result.Warning));
+        AppendMessage(result.Error);
+        if (result.Error is null || result.PreviewDeferred)
+            AppendMessage(branch && result.IsInactive ? result.Ports[BranchNode.False].Warning : result.Warning);
         if (result.Effect is { Diagnostics.Count: > 0 } effect)
             AppendMessage(FormatDiagnostics(effect));
         if (result.Children is not null)
@@ -366,6 +371,8 @@ public partial class MainWindow : Window
     }
 
     private static bool ShowsGroups(NodeCard node) => (node.Output?.Type ?? node.Boundary?.Type) == PortType.FileGroups;
+
+    private static bool ShowsFailures(NodeCard node) => (node.Output?.Type ?? node.Boundary?.Type) == PortType.IterationFailures;
 
     private static string GroupCount(NodeResult result) => result.Groups.Count switch
     {
@@ -383,6 +390,7 @@ public partial class MainWindow : Window
 
     private static IEnumerable<PreviewRow> MultiOutputPreviewRows(NodeCard node, NodeResult result, bool primaryIsResult)
     {
+        var displayedSelections = new List<NodeResult>();
         foreach (var port in node.Outputs)
         {
             var output = primaryIsResult && port == node.Output ? result : result.Ports.GetValueOrDefault(port.Id);
@@ -393,19 +401,28 @@ public partial class MainWindow : Window
                 yield return new("", $"{port.Label} (inactive)");
                 continue;
             }
-            var filesAvailable = port.Type == PortType.Files && output.Error is null;
-            var groupsAvailable = port.Type == PortType.FileGroups && output.Error is null;
-            yield return new("", filesAvailable ? $"{port.Label} ({output.Files.Count:N0})"
+            var partial = output.PreviewDeferred && (port.Type == PortType.Files && output.Files.Count > 0
+                || port.Type == PortType.FileGroups && output.Groups.Count > 0);
+            var filesAvailable = port.Type == PortType.Files && (output.Error is null || partial);
+            var groupsAvailable = port.Type == PortType.FileGroups && (output.Error is null || partial);
+            yield return new("", partial ? $"{port.Label} (incomplete)" : filesAvailable ? $"{port.Label} ({output.Files.Count:N0})"
                 : groupsAvailable ? $"{port.Label} ({GroupCount(output)})" : port.Label);
+            if (filesAvailable)
+                displayedSelections.Add(output);
+            if (groupsAvailable)
+                displayedSelections.AddRange(output.Groups.Select(group => group.Selection));
             foreach (var row in filesAvailable ? PreviewTree.Format(output with { PlannedRemovals = [] })
                 : groupsAvailable ? PreviewTree.Groups(output) : port.Type == PortType.IterationFailures
                     ? PreviewTree.Failures(output) : PreviewTree.Values(output))
                 yield return row;
+            if (partial && output.Error is { } error)
+                yield return new("", error);
         }
-        if (result.PlannedRemovals.Count > 0)
+        var remainingRemovals = PreviewTree.Format(result with { Files = [], PlannedFiles = null }, displayedSelections);
+        if (remainingRemovals.Count > 0)
         {
             yield return new("", "Planned removals");
-            foreach (var row in PreviewTree.Format(result with { Files = [], PlannedFiles = null }))
+            foreach (var row in remainingRemovals)
                 yield return row;
         }
     }
@@ -413,7 +430,9 @@ public partial class MainWindow : Window
     private static IEnumerable<PreviewRow> PreviewRows(NodeCard node, NodeResult result)
     {
         if (ShowsGroups(node))
-            return PreviewTree.Groups(result).Concat(PreviewTree.Format(result));
+            return PreviewTree.Groups(result).Concat(PreviewTree.Format(result, result.Groups.Select(group => group.Selection).Prepend(result)));
+        if (ShowsFailures(node))
+            return PreviewTree.Failures(result);
         if (node.Definition.Id == "split" && result.Ports.GetValueOrDefault("unmatched") is { } unmatched)
             return new PreviewRow[] { new("", $"Matched ({result.Files.Count:N0})") }
                 .Concat(PreviewTree.Format(result)).Append(new("", $"Unmatched ({unmatched.Files.Count:N0})"))

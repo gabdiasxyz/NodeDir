@@ -44,9 +44,11 @@ internal sealed partial class WorkflowEvaluation
             // Every simulation starts from the same disk, with no effects from its peers.
             _preview = new(_keys);
             _lastChange.Clear();
+            _previewChanges.Clear();
             _changedFolders.Clear();
             _epoch = 0;
             _deferredMutation = false;
+            _deferredFileChanges.Clear();
         }
     }
 
@@ -193,13 +195,22 @@ internal sealed partial class WorkflowEvaluation
         }
 
         bool? active = true;
+        var uncertain = false;
+        List<MutationAncestry?>? dependencies = execute || probeOnly ? null : [];
         if (data.Node.Kind == WatchFolderNode.Id && scope.EventNodes is { } eventNodes && !eventNodes.Contains(index))
             active = false;
         else if (output != NodeGate)
         {
             var nodeGate = new Request(scope, index, NodeGate, kind);
             yield return nodeGate;
+            dependencies?.Add(nodeGate.ObservedGate);
             active = nodeGate.Activation;
+            uncertain = nodeGate.Uncertain;
+            if (uncertain)
+            {
+                Complete(true);
+                yield break;
+            }
             if (active != false && data.Node.Kind == BranchNode.Id && scope.Source(index, data.Definition.InputId) is not null)
             {
                 if (scope.Source(index, BranchNode.Condition) is { } condition)
@@ -209,9 +220,15 @@ internal sealed partial class WorkflowEvaluation
                     else
                     {
                         yield return condition;
+                        dependencies?.Add(condition.Signal.Ancestry);
                         var result = condition.Signal.Result;
+                        // Publish the Branch diagnostic without demanding the payload.
+                        uncertain = result.HasLocalPreviewValues || result.PreviewDeferred;
+                        if (uncertain)
+                            yield return new(scope, index);
                         // A failed or non-scalar condition is an error on either output, not a choice.
-                        if (result is { Error: null, Series: null, Scalar: { } scalar } && bool.TryParse(scalar, out var chosen))
+                        if (!uncertain &&
+                            result is { Error: null, Series: null, Scalar: { } scalar } && bool.TryParse(scalar, out var chosen))
                             active = chosen == (output == BranchNode.True);
                     }
                 }
@@ -226,8 +243,11 @@ internal sealed partial class WorkflowEvaluation
                 {
                     // Some outputs are present only after their typed payload is known.
                     yield return new(scope, index);
-                    var result = scope.Values[(index, output!)].Result;
-                    active = !result.IsInactive && (result.Error is null || result.PreviewDeferred);
+                    var signal = scope.Values[(index, output!)];
+                    dependencies?.Add(signal.Ancestry);
+                    var result = signal.Result;
+                    uncertain = result.HasLocalPreviewValues;
+                    active = uncertain || !result.IsInactive && (result.Error is null || result.PreviewDeferred);
                 }
             }
             else if (active != false && data.Child is not null)
@@ -240,7 +260,9 @@ internal sealed partial class WorkflowEvaluation
                 {
                     var boundary = new Request(child, outputNode, NodeGate, kind);
                     yield return boundary;
+                    dependencies?.Add(boundary.ObservedGate);
                     active &= boundary.Activation;
+                    uncertain |= boundary.Uncertain;
                 }
             }
         }
@@ -250,7 +272,9 @@ internal sealed partial class WorkflowEvaluation
             {
                 var collection = source with { Kind = kind };
                 yield return collection;
+                dependencies?.Add(collection.ObservedGate);
                 active = collection.Activation;
+                uncertain = collection.Uncertain;
             }
         }
         else if (scope.IsIterationSeed(index))
@@ -261,7 +285,9 @@ internal sealed partial class WorkflowEvaluation
             {
                 source = source with { Kind = kind };
                 yield return source;
+                dependencies?.Add(source.ObservedGate);
                 active = source.Activation;
+                uncertain = source.Uncertain;
             }
         }
         else
@@ -281,11 +307,22 @@ internal sealed partial class WorkflowEvaluation
                 active = sources.Count == 0;
                 foreach (var (_, source) in ordered)
                 {
-                    yield return source;
-                    active |= source.Activation;
-                    if (active == true)
+                    if (uncertain && GateMayExecuteEffect(source))
                         break;
+                    yield return source;
+                    dependencies?.Add(source.ObservedGate);
+                    if (source.Uncertain)
+                        uncertain = true;
+                    else
+                        active |= source.Activation;
+                    if (active == true)
+                    {
+                        uncertain = false;
+                        break;
+                    }
                 }
+                if (uncertain)
+                    active = true;
             }
             else
             {
@@ -297,7 +334,10 @@ internal sealed partial class WorkflowEvaluation
                     if (watchSelections.Length > 0)
                     {
                         foreach (var (_, source) in watchSelections)
+                        {
                             yield return source;
+                            dependencies?.Add(source.ObservedGate);
+                        }
                         if (watchSelections.All(input => input.Source.Activation == false))
                         {
                             Complete(false);
@@ -305,7 +345,10 @@ internal sealed partial class WorkflowEvaluation
                         }
                     }
                     foreach (var (_, source) in selections.Except(watchSelections))
+                    {
                         yield return source;
+                        dependencies?.Add(source.ObservedGate);
+                    }
                     var left = selections[0].Source.Activation;
                     var right = selections[1].Source.Activation;
                     if ((left == false || right == false) && scope.EventNodes?.Contains(index) == true &&
@@ -318,15 +361,20 @@ internal sealed partial class WorkflowEvaluation
                         yield break;
                     }
                     active = left | right;
+                    uncertain = selections.Any(input => input.Source.Uncertain);
                     if (left is null || right is null)
                         active = null; // The operation may still be required.
                 }
-                if (selections.Length != 2 || selections.All(input => input.Source.Activation == true))
+                if (!uncertain && (selections.Length != 2 || selections.All(input => input.Source.Activation == true)))
                     foreach (var (port, source) in ordered)
                     {
                         if (selections.Length == 2 && port.Type.IsFileFlow())
                             continue;
+                        if (uncertain && GateMayExecuteEffect(source))
+                            break;
                         yield return source;
+                        dependencies?.Add(source.ObservedGate);
+                        uncertain |= source.Uncertain;
                         if (!data.Definition.MergeInactiveSelections || !port.Type.IsFileFlow())
                             active &= source.Activation;
                         if (active == false)
@@ -341,7 +389,13 @@ internal sealed partial class WorkflowEvaluation
             if (probeOnly)
                 scope.ProbeGates.Add((index, output!), result);
             else
+            {
                 scope.Gates.Add((index, output!), result == true);
+                if (dependencies is not null && MutationAncestry.Combine(dependencies) is { } ancestry)
+                    scope.GateAncestry.Add((index, output!), ancestry);
+                if (result == true && uncertain)
+                    scope.UncertainGates.Add((index, output!));
+            }
         }
     }
 
@@ -350,8 +404,10 @@ internal sealed partial class WorkflowEvaluation
         !(source.Scope.ProbeGates.TryGetValue((source.Node, source.Port!), out var known) && known.HasValue) &&
         MayExecuteEffect(source);
 
-    private bool MayExecuteEffect(Request request)
+    private bool MayExecuteEffect(Request request, bool unresolvedOnly = false)
     {
+        Dictionary<Request, bool>? unresolved = unresolvedOnly ? [] : null;
+        Dictionary<Request, bool> Cache(Request entry) => unresolved ?? entry.Scope.EffectDependencies;
         // Walk without evaluating operators. Memoize by scope, node and request kind
         // so this also works for deep or heavily shared graphs.
         var pending = new Stack<(Request Request, Request[]? Dependencies)>();
@@ -360,12 +416,18 @@ internal sealed partial class WorkflowEvaluation
         {
             token.ThrowIfCancellationRequested();
             var current = frame.Request;
-            var cache = current.Scope.EffectDependencies;
+            var cache = Cache(current);
             if (cache.ContainsKey(current))
                 continue;
+            if (unresolvedOnly && (current.Kind == RequestKind.Value ? current.Scope.HasValue(current.Node, current.Port)
+                : current.Scope.IsGateResolved(current.Node, current.Port!, current.Kind == RequestKind.Probe)))
+            {
+                cache.Add(current, false);
+                continue;
+            }
             if (frame.Dependencies is { } dependencies)
             {
-                cache.Add(current, dependencies.Any(dependency => dependency.Scope.EffectDependencies[dependency]));
+                cache.Add(current, dependencies.Any(dependency => Cache(dependency)[dependency]));
                 continue;
             }
             var data = current.Scope.Plan.Nodes[current.Node];
@@ -378,10 +440,10 @@ internal sealed partial class WorkflowEvaluation
             var next = EffectDependencies(current).ToArray();
             pending.Push((current, next));
             foreach (var dependency in next)
-                if (!dependency.Scope.EffectDependencies.ContainsKey(dependency))
+                if (!Cache(dependency).ContainsKey(dependency))
                     pending.Push((dependency, null));
         }
-        return request.Scope.EffectDependencies[request];
+        return Cache(request)[request];
     }
 
     private IEnumerable<Request> EffectDependencies(Request request)
@@ -454,9 +516,19 @@ internal sealed partial class WorkflowEvaluation
         var (scope, index, output, _) = request;
         var data = scope.Plan.Nodes[index];
         yield return new(scope, index, NodeGate, RequestKind.Gate);
+        var gateAncestry = scope.GateAncestry.GetValueOrDefault((index, NodeGate));
         if (!scope.IsActive(index, NodeGate))
         {
             Complete(new(NodeResult.Inactive, _epoch));
+            yield break;
+        }
+        if (scope.UncertainGates.Contains((index, NodeGate)))
+        {
+            // Preserve a diagnostic but do not execute other suppliers whose demand is unknown.
+            _deferredMutation |= MayExecuteEffect(request, unresolvedOnly: true);
+            var deferred = Defer(data, LocalPreviewOnly);
+            Complete(new(deferred with { Ports = data.Outputs.Skip(data.Child is null ? 1 : 0)
+                .ToDictionary(port => port.Id, _ => deferred) }, _epoch));
             yield break;
         }
         if (_inspectingPreviewParameter && data.Definition.HasEffects && !scope.IsPreviewSupplier(index))
@@ -539,6 +611,11 @@ internal sealed partial class WorkflowEvaluation
                     : new([], $"Fix the upstream node: {name}. {error}"), _epoch));
                 yield break;
             }
+            if (data.Node.Kind == BranchNode.Id && port.Id == BranchNode.Condition && signal.Result.HasLocalPreviewValues)
+            {
+                Complete(new(Defer(data, LocalPreviewOnly), _epoch));
+                yield break;
+            }
             if (data.Node.Kind == BranchNode.Id && port.Id == BranchNode.Condition && signal.Result.Series is not null)
             {
                 Complete(new(new([], "Branch does not support Boolean lists. Use Split for per-file conditions."), _epoch));
@@ -591,13 +668,15 @@ internal sealed partial class WorkflowEvaluation
         }
         else
         {
-            var evaluated = EvaluateOperator(scope.Plan, index, inputs);
+            var evaluated = EvaluateOperator(scope.Plan, index, inputs, gateAncestry);
             Complete(hasDisplayOverride && evaluated.Result.Error is { } error && !evaluated.Result.PreviewDeferred
                 ? new(Defer(data, $"Cannot apply the Preview-only input: {error}"), _epoch) : evaluated);
         }
 
         void Complete(Signal signal)
         {
+            if (gateAncestry is not null)
+                signal = signal with { Ancestry = MutationAncestry.Combine(new[] { signal.Ancestry, gateAncestry }) };
             var result = signal.Result;
             if (data.Node.Kind == GraphPorts.Output)
             {
@@ -612,7 +691,7 @@ internal sealed partial class WorkflowEvaluation
                     { PreviewDeferred = result.PreviewDeferred, IsInactive = result.IsInactive };
                 if (scope.OwnsLoopOut(index) is not null && i == 0)
                     value = value.AsSelection();
-                scope.Values.Add((index, id), new(value.WithoutNotice(), value.SelectionEpoch ?? signal.Epoch));
+                scope.Values.Add((index, id), new(value.WithoutNotice().WithoutPreviewEffects(), value.SelectionEpoch ?? signal.Epoch, signal.Ancestry));
             }
         }
     }
@@ -638,7 +717,10 @@ internal sealed partial class WorkflowEvaluation
         };
         foreach (var (path, epoch) in _lastChange)
             inspection._lastChange.Add(path, epoch);
+        foreach (var (path, change) in _previewChanges)
+            inspection._previewChanges.Add(path, change);
         inspection._changedFolders.UnionWith(_changedFolders);
+        inspection._deferredFileChanges.UnionWith(_deferredFileChanges);
 
         var chain = new Stack<Scope>();
         for (Scope? current = liveScope; current is not null; current = current.Parent)
@@ -667,6 +749,8 @@ internal sealed partial class WorkflowEvaluation
     {
         public bool? Activation => Kind == RequestKind.Probe ? Scope.ProbeGates[(Node, Port!)] : Active;
         public bool Active => Scope.IsActive(Node, Port!);
+        public MutationAncestry? ObservedGate => Kind == RequestKind.Gate ? Scope.GateAncestry.GetValueOrDefault((Node, Port!)) : null;
+        public bool Uncertain => Kind == RequestKind.Gate && Scope.UncertainGates.Contains((Node, Port!));
         public Signal Signal => Scope.Values[(Node, Port!)];
     }
 
@@ -708,6 +792,8 @@ internal sealed partial class WorkflowEvaluation
         public Dictionary<string, Signal> Exports { get; } = basis is null ? [] : new(basis.Exports);
         public Dictionary<Request, bool> EffectDependencies { get; } = [];
         public Dictionary<(int, string), bool> Gates { get; } = basis is null ? [] : new(basis.Gates);
+        public Dictionary<(int, string), MutationAncestry> GateAncestry { get; } = basis is null ? [] : new(basis.GateAncestry);
+        public HashSet<(int, string)> UncertainGates { get; } = basis is null ? [] : new(basis.UncertainGates);
         public Dictionary<(int, string), bool?> ProbeGates { get; } = basis is null ? [] : new(basis.ProbeGates);
         public bool IsGateResolved(int node, string port, bool probeOnly) => probeOnly
             ? ProbeGates.ContainsKey((node, port)) : Gates.ContainsKey((node, port));

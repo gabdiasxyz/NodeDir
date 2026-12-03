@@ -7,6 +7,7 @@ internal sealed record PreviewRow(string Prefix, string Name, bool IsPlanned = f
     public string Text => Prefix + Name;
     public IReadOnlyList<PreviewInline>? Inline { get; init; }
     public bool IsAttributeSuffix { get; init; }
+    public bool IsChanged { get; init; }
 }
 
 internal sealed record PreviewInline(string Text, PreviewAttribute? Attribute = null);
@@ -21,18 +22,29 @@ internal static class PreviewTree
 {
     private const int InlineLimit = 40;
 
-    public static IReadOnlyList<PreviewRow> Format(NodeResult result)
+    public static IReadOnlyList<PreviewRow> Format(NodeResult result, IEnumerable<NodeResult>? displayedSelections = null)
     {
-        var files = Enumerable.Range(0, result.Files.Count).Where(result.IsFileVisibleAt).ToArray();
-        var removals = Enumerable.Range(0, result.PlannedRemovals.Count).Where(result.IsRemovalVisibleAt).ToArray();
+        var display = result.PreviewDisplayRows;
+        var files = Enumerable.Range(0, display?.Count ?? result.Files.Count)
+            .Where(index => display?[index].IsVisible ?? result.IsFileVisibleAt(index)).ToArray();
+        var removals = PreviewFileEffects.VisibleRemovals(result, displayedSelections ?? [result]);
         return Format(
-            files.Select(index => result.Files[index]).ToArray(),
+            files.Select(index => display?[index].Path ?? result.Files[index]).ToArray(),
             removals.Select(index => result.PlannedRemovals[index]).ToArray(), (path, index, removed, row) =>
             {
-                var values = removed ? result.AttributesFor(path, removals[index]) : result.AttributesAt(files[index]);
+                var values = removed ? result.AttributesFor(path, removals[index])
+                    : display?[files[index]].Attributes ?? result.AttributesAt(files[index]);
+                if (!removed)
+                {
+                    var effect = display?[files[index]].Effect ?? result.PreviewEffectAt(files[index]);
+                    row = row with { IsChanged = effect == PreviewFileEffect.Changed, IsPlanned = effect == PreviewFileEffect.Destination,
+                        IsRemoved = effect == PreviewFileEffect.Removed };
+                }
                 return WithFileAttributes(row, values);
-            }, index => result.IsFilePlannedAt(files[index]), index => files[index] + 1,
-            (index, removed) => removed ? result.IsPlaceholderRemovalAt(removals[index]) : result.IsPlaceholderAt(files[index]));
+            }, index => files[index] + 1,
+            (index, removed) => removed ? result.IsPlaceholderRemovalAt(removals[index])
+                : display?[files[index]].IsPlaceholder ?? result.IsPlaceholderAt(files[index]),
+            display is null ? "Output order" : "Preview order");
     }
 
     private static string Display(string value) => value.Length == 0 ? "\"\"" : value;
@@ -118,11 +130,11 @@ internal static class PreviewTree
     }
 
     // Paths may include planned outputs that do not exist yet.
-    public static IReadOnlyList<PreviewRow> Format(IReadOnlyList<string> paths) => Format(paths, null, null, null, null, null);
+    public static IReadOnlyList<PreviewRow> Format(IReadOnlyList<string> paths) => Format(paths, null, null, null, null);
 
     private static IReadOnlyList<PreviewRow> Format(IReadOnlyList<string> paths,
         IReadOnlyList<string>? removals, Func<string, int, bool, PreviewRow, PreviewRow>? decorate,
-        Func<int, bool>? plannedAt, Func<int, int>? displayPosition, Func<int, bool, bool>? placeholderAt)
+        Func<int, int>? displayPosition, Func<int, bool, bool>? placeholderAt, string orderLabel = "Output order")
     {
         var outputCount = paths.Count;
         if (removals is { Count: > 0 })
@@ -159,13 +171,13 @@ internal static class PreviewTree
         var reordered = rows.Any(row => row.Position > 0 && row.Position <= outputCount && row.Position != ++position);
         var lines = new List<PreviewRow>(rows.Count + (reordered ? 1 : 0));
         if (reordered)
-            lines.Add(new("", "Output order is numbered:"));
+            lines.Add(new("", $"{orderLabel} is numbered:"));
         foreach (var row in rows)
         {
             var isOutput = row.Position > 0 && row.Position <= outputCount;
             var isRemoval = row.Position > outputCount;
             var line = new PreviewRow(reordered && isOutput ? $"{row.Prefix}[{displayPosition?.Invoke(row.Position - 1) ?? row.Position}] " : row.Prefix, row.Name,
-                isOutput && plannedAt?.Invoke(row.Position - 1) == true, IsRemoved: isRemoval,
+                IsRemoved: isRemoval,
                 IsPlaceholder: row.Position != 0 && IsPlaceholder(row.Position - 1));
             lines.Add(row.Position == 0 || decorate is null ? line
                 : decorate(paths[row.Position - 1], isRemoval ? row.Position - outputCount - 1 : row.Position - 1, isRemoval, line));

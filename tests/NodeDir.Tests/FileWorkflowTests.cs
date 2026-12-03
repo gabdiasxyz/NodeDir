@@ -5,6 +5,66 @@ namespace NodeDir.Tests;
 public class FileWorkflowTests
 {
     [Theory]
+    [InlineData(true, 1)]
+    [InlineData(true, 2)]
+    [InlineData(false, 1)]
+    public void SiblingRenameInspectionCannotDecideLiveEffects(bool branch, int files)
+    {
+        using var fixture = new FolderFixture();
+        var original = fixture.File("input", "original.txt");
+        if (files == 2)
+            fixture.File("input", "extra.txt");
+        var other = fixture.File("other", "b.txt");
+        var rename = new SavedNode("rename", 0, 0, new() { ["value"] = "^.+$", ["replacement"] = "renamed-{#}" });
+        var convert = new SavedNode("convert", 0, 0, new() { ["input-type"] = "Number", ["output-type"] = branch ? "Boolean" : "String", ["value"] = "0" });
+        var graph = branch
+            ? new GraphData([Node("goto", "input"), rename, new SavedNode("count-files", 0, 0, new()), convert, Node("goto", "other"),
+                new SavedNode("branch", 0, 0, new() { ["condition"] = "false" }), new SavedNode("remove", 0, 0, new())], [new(0, 1, "files", "files"), new(0, 2, "files", "files"),
+                new(2, 3, "value", "value"), new(3, 5, "value", "condition"), new(4, 5, "files", "files"), new(5, 6, "false", "files")])
+            : new GraphData([Node("goto", "input"), rename, new SavedNode("count-files", 0, 0, new()), convert, Node("create-folder", "")],
+                [new(0, 1, "files", "files"), new(0, 2, "files", "files"), new(2, 3, "value", "value"), new(3, 4, "value", "value")]);
+        var preview = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root);
+        Assert.Equal(files.ToString(), preview[2].Scalar);
+        Assert.True(preview[branch ? 5 : 4].PreviewDeferred);
+        Assert.Contains("Use Run", preview[branch ? 5 : 4].Error);
+        if (branch)
+            Assert.True(preview[6].PreviewDeferred);
+        Assert.True(File.Exists(original));
+        Assert.True(File.Exists(other));
+        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "1")));
+
+        var run = WorkflowRunner.Run(graph, fixture.Root, fixture.Root);
+        Assert.Equal("0", run[2].Scalar);
+        Assert.False(File.Exists(original));
+        Assert.Equal(!branch, File.Exists(other));
+        Assert.Equal(!branch, Directory.Exists(Path.Combine(fixture.Root, "0")));
+        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "1")));
+    }
+
+    [Fact]
+    public void UncertainBranchDoesNotActivateIndependentEffectsInsideItsSubnet()
+    {
+        using var fixture = new FolderFixture();
+        var original = fixture.File("input", "original.txt");
+        fixture.File("other", "b.txt");
+        var inner = new GraphData([new("input", 0, 0, new()) { Port = new("source", "Source", PortType.Files) },
+            new("output", 0, 0, new()) { Port = new("kept", "Kept", PortType.Files) }, Node("create-folder", "not-demanded")],
+            [new(0, 1, "port", "port")]);
+        var graph = new GraphData([Node("goto", "input"), new("rename", 0, 0, new() { ["value"] = "^original$", ["replacement"] = "renamed" }),
+            new("count-files", 0, 0, new()), new("convert", 0, 0, new() { ["input-type"] = "Number", ["output-type"] = "Boolean", ["value"] = "0" }),
+            Node("goto", "other"), new("branch", 0, 0, new() { ["condition"] = "false" }), new("subnet", 0, 0, new()) { Name = "Gated", Network = inner }],
+            [new(0, 1, "files", "files"), new(0, 2, "files", "files"), new(2, 3, "value", "value"), new(3, 5, "value", "condition"),
+                new(4, 5, "files", "files"), new(5, 6, "true", "source")]);
+        var preview = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root);
+        Assert.True(preview[6].PreviewDeferred);
+        Assert.DoesNotContain(preview[6].DescendantsAndSelf(), result => result.Effect?.Succeeded > 0);
+        Assert.True(File.Exists(original));
+        var run = WorkflowRunner.Run(graph, fixture.Root, fixture.Root);
+        Assert.True(run[6].IsInactive);
+        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "not-demanded")));
+    }
+
+    [Theory]
     [InlineData(0)]
     [InlineData(1)]
     [InlineData(2)]
@@ -1109,7 +1169,7 @@ public class FileWorkflowTests
             var preview = WorkflowRunner.Preview(graph, source.FullName, folder.FullName);
             Assert.True(File.Exists(file));
             Assert.False(Directory.Exists(Path.Combine(folder.FullName, "dest")));
-            Assert.Equal(hasFiles ? "1" : "0", preview[10].Scalar); // The queued Remove already vacated the file on False.
+            Assert.Equal("1", preview[10].Scalar); // The queued Remove is not a supplier of the count.
             Assert.Equal(hasFiles, preview[2].IsInactive);
             Assert.Equal(hasFiles, preview[3].IsInactive);
             Assert.Equal(!hasFiles, preview[1].IsInactive);

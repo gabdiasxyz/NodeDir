@@ -203,7 +203,58 @@ public sealed class EditorTests
     });
 
     [Fact]
-    public Task FileGroupsPreviewUsesTheNormalTreeAndKeepsPlannedCopiesReadOnly() => RunOnSta(() =>
+    public Task SelectedReadPropertyShowsOriginalFilesBesideMoveAndRenameInPreview() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-sibling-move-preview-");
+        var window = new MainWindow();
+        try
+        {
+            var file = Path.Combine(folder.CreateSubdirectory("input").FullName, "original.txt");
+            byte[] bytes = [0, 42, 255, 10];
+            File.WriteAllBytes(file, bytes);
+            var graph = new WorkflowGraph();
+            var source = graph.Add(NodeKind.GoTo);
+            source.Value = "input";
+            var template = NodeDir.Core.SubnetTemplate.Move();
+            template.Parameters["destination"] = "output";
+            var move = graph.AddSaved(template, default);
+            var rename = graph.Add("rename");
+            rename.Value = "^.+$";
+            rename.Replacement = "foto_{###}";
+            var reader = graph.Add("read-property");
+            Assert.True(graph.Connect(source.Output, move.InputPort("source")!));
+            Assert.True(graph.Connect(move.OutputPort("moved")!, rename.Input));
+            Assert.True(graph.Connect(source.Output, reader.Input));
+
+            var project = Path.Combine(folder.FullName, "SiblingMove.ndir");
+            ProjectFile.Save(project, graph, new(AutomaticPreview: true), folder.FullName);
+            window.OpenProject(project);
+            var active = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            PumpUntil(window.Dispatcher, () => editor.Items.Contains(active.Nodes[3]));
+            editor.SelectedItem = active.Nodes[3];
+            var automatic = Assert.IsType<ToggleButton>(window.FindName("AutomaticPreviewToggle"));
+            Assert.IsType<MenuItem>(window.FindName("RunButton")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+
+            var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+            PumpUntil(window.Dispatcher, () => list.Items.Count > 0);
+            Assert.True(automatic.IsChecked);
+            var status = Assert.IsType<TextBlock>(window.FindName("PreviewStatus"));
+            var message = Assert.IsType<TextBlock>(window.FindName("PreviewMessage"));
+            Assert.Equal("1 file", $"{status.Text}{(message.Text.Length == 0 ? "" : $" · {message.Text}")}");
+            var rows = list.Items.Cast<PreviewRow>().ToArray();
+            var original = Assert.Single(rows, row => row.Name == "original.txt");
+            Assert.Equal(" ( Size = 4 )", original.Suffix);
+            Assert.False(original.IsPlanned || original.IsChanged || original.IsRemoved);
+            Assert.Single(rows, row => row.Name == "Size = 4 (From: original.txt)");
+            Assert.Equal(bytes, File.ReadAllBytes(file));
+            Assert.False(Directory.Exists(Path.Combine(folder.FullName, "output")));
+        }
+        finally { window.Close(); folder.Delete(recursive: true); }
+    });
+
+    [Fact]
+    public Task FileGroupsPreviewUsesTheNormalTreeWithoutInheritedCopyTint() => RunOnSta(() =>
     {
         var folder = Directory.CreateTempSubdirectory("nodedir-groups-preview-");
         var window = new MainWindow();
@@ -246,9 +297,8 @@ public sealed class EditorTests
             var presenter = new ContentPresenter { Content = rows[2], ContentTemplate = list.ItemTemplate };
             Arrange(presenter);
             var text = VisualDescendants(presenter).OfType<TextBlock>().ToDictionary(block => block.Text);
-            Assert.Equal(Color.FromRgb(120, 214, 155), Assert.IsType<SolidColorBrush>(text["photo.png"].Foreground).Color);
+            Assert.Equal(text["└─ "].Foreground, text["photo.png"].Foreground);
             Assert.Equal(Color.FromRgb(114, 175, 245), Assert.IsType<SolidColorBrush>(text[" ( Size = 3 )"].Foreground).Color);
-            Assert.NotEqual(text["photo.png"].Foreground, text["└─ "].Foreground);
             Assert.False(rows[6].IsPlanned);
             Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(file));
             Assert.False(Directory.Exists(Path.Combine(folder.FullName, "output")));
@@ -488,6 +538,137 @@ public sealed class EditorTests
         finally { window.Close(); folder.Delete(recursive: true); }
     });
 
+    [Fact]
+    public Task PreviewFilenameBrushPrecedenceIsRemovalThenDestinationThenChange() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+            var row = new PreviewRow("└─ ", "same.txt") { IsChanged = true };
+            Assert.Equal(Color.FromRgb(230, 200, 112), Brush(row));
+            row = row with { IsPlanned = true };
+            Assert.Equal(Color.FromRgb(120, 214, 155), Brush(row));
+            Assert.Equal(Color.FromRgb(228, 124, 124), Brush(row with { IsRemoved = true }));
+            Color Brush(PreviewRow item) => Assert.IsType<SolidColorBrush>(RenderRow(list, item).Name.Foreground).Color;
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public Task PartialReplacePreviewKeepsDuplicateAttributesAndOnlyTintsTheSuccessfulOccurrence() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-partial-replace-");
+        var source = folder.CreateSubdirectory("source");
+        var mixed = folder.CreateSubdirectory("mixed");
+        var good = Path.Combine(mixed.FullName, "good.md");
+        var blocked = Path.Combine(mixed.FullName, "blocked.txt");
+        File.WriteAllText(Path.Combine(source.FullName, "pending.txt"), "pending");
+        File.WriteAllText(good, "good");
+        File.WriteAllText(blocked, "blocked");
+        File.SetAttributes(blocked, FileAttributes.ReadOnly);
+        var project = Path.Combine(folder.FullName, "Replace.ndir");
+        var graph = new GraphData([new("goto", 0, 0, new() { ["value"] = source.FullName }),
+            new("copy", 0, 0, new() { ["value"] = "copied" }), new("goto", 0, 0, new() { ["value"] = mixed.FullName }),
+            new("file-set-operations", 0, 0, new()), new("set-attribute", 0, 0, new() { ["attribute"] = "Text", ["type"] = "String", ["value"] = "edited" }),
+            new("set-attribute", 0, 0, new() { ["attribute"] = "Tag", ["type"] = "String", ["value"] = "unwritten" }),
+            new("file-set-operations", 0, 0, new()), new("replace-text", 0, 0, new())],
+            [new(0, 1, "files", "files"), new(1, 3, "files", "files"), new(2, 3, "files", "files-b"), new(3, 4, "files", "files"),
+                new(2, 5, "files", "files"), new(4, 6, "files", "files"), new(5, 6, "files", "files-b"), new(6, 7, "files", "files")]);
+        NodeDir.Core.ProjectFile.Save(project, graph, new(FitOnOpen: false));
+        var window = new MainWindow();
+        try
+        {
+            window.OpenProject(project);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+            var message = Assert.IsType<TextBlock>(window.FindName("PreviewMessage"));
+            PumpUntil(window.Dispatcher, () => editor.Items.Count == 8);
+            editor.SelectedItem = Assert.IsType<WorkflowGraph>(window.DataContext).Nodes[7];
+            Assert.IsType<MenuItem>(window.FindName("RunButton")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            PumpUntil(window.Dispatcher, () => list.Items.Cast<PreviewRow>().Count(row => row.Name == "good.md") == 2);
+            var copies = list.Items.Cast<PreviewRow>().Where(row => row.Name == "good.md").ToArray();
+            Assert.Equal(Color.FromRgb(230, 200, 112), Brush(Assert.Single(copies, row => row.Suffix.Contains("Text = edited"))));
+            Assert.Equal(Color.FromRgb(240, 240, 240), Brush(Assert.Single(copies, row => row.Suffix.Contains("Tag = unwritten"))));
+            Assert.All(list.Items.Cast<PreviewRow>().Where(row => row.Name == "blocked.txt"),
+                row => Assert.Equal(Color.FromRgb(240, 240, 240), Brush(row)));
+            Assert.Contains("Use Run", message.Text);
+            Assert.Contains("1 non-.txt", message.Text);
+            Assert.Contains($"Failed: {blocked}", message.Text);
+            Assert.Equal("good", File.ReadAllText(good));
+            Assert.Equal("blocked", File.ReadAllText(blocked));
+            Assert.False(Directory.Exists(Path.Combine(folder.FullName, "copied")));
+
+            Color Brush(PreviewRow row) => Assert.IsType<SolidColorBrush>(RenderRow(list, row).Name.Foreground).Color;
+        }
+        finally
+        {
+            window.Close();
+            File.SetAttributes(blocked, FileAttributes.Normal);
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task PreviewTintsOnlySuccessfullyChangedFilenames(bool replace) => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        var window = new MainWindow();
+        var changed = Path.Combine(folder.FullName, "a.txt");
+        var untouched = Path.Combine(folder.FullName, "b.txt");
+        File.WriteAllText(changed, "old contents");
+        File.WriteAllText(untouched, "untouched");
+        if (replace)
+            File.SetAttributes(untouched, FileAttributes.ReadOnly);
+        try
+        {
+            var graph = new WorkflowGraph();
+            var source = graph.Add("goto");
+            source.Value = folder.FullName;
+            var attribute = graph.Add("set-attribute");
+            attribute.Fields.Single(field => field.Definition.Id == "attribute").Value = "Text";
+            attribute.Value = "edited";
+            Assert.True(graph.Connect(source.Output, attribute.Input));
+            var effect = graph.Add(replace ? "replace-text" : "rename");
+            if (!replace)
+            {
+                effect.Value = "^a$";
+                effect.Fields.Single(field => field.Definition.Id == "replacement").Value = "a-new";
+            }
+            Assert.True(graph.Connect(attribute.Output, effect.Input));
+            var downstream = graph.Add("select-range");
+            Assert.True(graph.Connect(effect.Output, downstream.Input));
+            var results = graph.Capture(folder.FullName, pathBase: folder.FullName)();
+            var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+            var rows = PreviewTree.Format(results[effect]);
+            var edited = Assert.Single(rows, row => row.Name == (replace ? "a.txt" : "a-new.txt"));
+            var kept = Assert.Single(rows, row => row.Name == "b.txt");
+            Assert.Equal(" ( Text = edited )", kept.Suffix);
+            var editedText = RenderRow(list, edited);
+            var keptText = RenderRow(list, kept);
+            Assert.Equal(Color.FromRgb(230, 200, 112), ColorOf(editedText.Name));
+            Assert.Equal(Color.FromRgb(240, 240, 240), ColorOf(keptText.Name));
+            foreach (var row in PreviewTree.Format(results[downstream]).Where(row => row.Name.EndsWith(".txt")))
+            {
+                var plain = RenderRow(list, row);
+                Assert.Equal(ColorOf(plain.Prefix), ColorOf(plain.Name));
+            }
+            Assert.Equal("old contents", File.ReadAllText(changed));
+            Assert.Equal("untouched", File.ReadAllText(untouched));
+        }
+        finally
+        {
+            window.Close();
+            if (replace)
+                File.SetAttributes(untouched, FileAttributes.Normal);
+            folder.Delete(recursive: true);
+        }
+
+        static Color ColorOf(TextBlock text) => Assert.IsType<SolidColorBrush>(text.Foreground).Color;
+    });
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -511,6 +692,12 @@ public sealed class EditorTests
                 effect.Fields.Single().Value = "out";
             Assert.True(graph.Connect(goTo.Output, attribute.Input));
             Assert.True(graph.Connect(attribute.Output, effect.Input));
+            if (move)
+            {
+                var pass = graph.Add("null");
+                Assert.True(graph.Connect(effect.Output, pass.Input));
+                Assert.Equal(PortType.Files, pass.Output.Type);
+            }
 
             var project = Path.Combine(folder.FullName, "Removal.ndir");
             ProjectFile.Save(project, graph, new(), folder.FullName);
@@ -531,7 +718,18 @@ public sealed class EditorTests
             var removal = Assert.Single(rows, row => IsRed(ColorOf(row.Name)));
             Assert.False(IsRed(ColorOf(removal.Prefix)));
             if (move)
+            {
                 Assert.Single(rows, row => ColorOf(row.Name) is var color && color.G > color.R && color.G > color.B);
+                Assert.Equal(PortType.Files, active.Nodes[3].Output.Type);
+                Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor")).SelectedItem = active.Nodes[3];
+                PumpUntil(window.Dispatcher, () => list.Items.Cast<PreviewRow>().Count(row => row.Name == "photo.jpg") == 1);
+                var through = Assert.Single(list.Items.Cast<PreviewRow>(), row => row.Name == "photo.jpg");
+                Assert.Equal(" ( Month = 12 )", through.Suffix);
+                Assert.False(through.IsPlanned || through.IsRemoved);
+                var plain = RenderRow(list, through);
+                Assert.Equal(Color.FromRgb(240, 240, 240), ColorOf(plain.Name));
+                Assert.Equal("1 file", status.Text);
+            }
             Assert.Equal("original", File.ReadAllText(original));
             Assert.False(Directory.Exists(Path.Combine(folder.FullName, "out")));
         }
@@ -736,6 +934,264 @@ public sealed class EditorTests
         finally { window.Close(); folder.Delete(recursive: true); }
     });
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task SubnetTintsOnlyTheExportOfTheOverwrittenVersion(bool removeWrittenVersion) => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-subnet-overwrite-");
+        var window = new MainWindow();
+        try
+        {
+            var file = Path.Combine(folder.CreateSubdirectory("source").FullName, "sample.txt");
+            File.WriteAllText(file, "original");
+            var graph = new WorkflowGraph();
+            var source = graph.Add("goto");
+            source.Value = "source";
+            SavedNode[] nodes = [new("input", 0, 0, new()) { Port = new("source", "Source", PortType.Files) },
+                new("set-attribute", 0, 0, new() { ["attribute"] = "Text", ["type"] = "String", ["value"] = "edited" }),
+                new("replace-text", 0, 0, new()),
+                new("output", 0, 0, new()) { Port = new("original", "Original", PortType.Files) },
+                new("output", 0, 0, new()) { Port = new("written", "Written", PortType.Files) }];
+            SavedLink[] links = [new(0, 1, "port", "files"), new(1, 2, "files", "files"), new(0, 3, "port", "port"), new(2, 4, "files", "port")];
+            var subnet = graph.AddSaved(new("subnet", 0, 0, new())
+            {
+                Name = "Compare versions",
+                Network = removeWrittenVersion ? new([.. nodes, new("remove", 0, 0, new())], [.. links, new(2, 5, "files", "files")])
+                    : new(nodes, links)
+            }, default);
+            Assert.True(graph.Connect(source.Output, subnet.Input));
+
+            var (list, _) = OpenSavedPreview(window, folder.FullName, graph, 1);
+            var rows = list.Items.Cast<PreviewRow>().Where(row => row.Name == "sample.txt").ToArray();
+            Assert.Collection(rows,
+                original => Assert.Equal(Color.FromRgb(240, 240, 240), ColorOf(original)),
+                written => Assert.Equal(removeWrittenVersion ? Color.FromRgb(228, 124, 124) : Color.FromRgb(230, 200, 112), ColorOf(written)));
+            Assert.Equal("original", File.ReadAllText(file));
+
+            Color ColorOf(PreviewRow row) => Assert.IsType<SolidColorBrush>(RenderRow(list, row).Name.Foreground).Color;
+        }
+        finally { window.Close(); folder.Delete(recursive: true); }
+    });
+
+    [Fact]
+    public Task SubnetShowsKnownRowsInAPartiallyDeferredWriteExport() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-subnet-partial-write-");
+        var window = new MainWindow();
+        try
+        {
+            var pending = Path.Combine(folder.CreateSubdirectory("source").FullName, "pending.txt");
+            var known = Path.Combine(folder.CreateSubdirectory("existing").FullName, "known.txt");
+            File.WriteAllText(pending, "pending");
+            File.WriteAllText(known, "original");
+            var graph = new WorkflowGraph();
+            var source = graph.Add("goto");
+            source.Value = "source";
+            var subnet = graph.AddSaved(new("subnet", 0, 0, new())
+            {
+                Name = "Write mixed files",
+                Network = new GraphData([new("input", 0, 0, new()) { Port = new("source", "Source", PortType.Files) },
+                    new("copy", 0, 0, new() { ["value"] = "staged" }), new("goto", 0, 0, new() { ["value"] = "existing" }),
+                    new("file-set-operations", 0, 0, new()),
+                    new("set-attribute", 0, 0, new() { ["attribute"] = "Text", ["type"] = "String", ["value"] = "edited" }),
+                    new("replace-text", 0, 0, new()),
+                    new("output", 0, 0, new()) { Port = new("original", "Original", PortType.Files) },
+                    new("output", 0, 0, new()) { Port = new("written", "Written", PortType.Files) }],
+                    [new(0, 1, "port", "files"), new(1, 3, "files", "files"), new(2, 3, "files", "files-b"), new(3, 4, "files", "files"),
+                        new(4, 5, "files", "files"), new(0, 6, "port", "port"), new(5, 7, "files", "port")])
+            }, default);
+            var downstream = graph.Add("copy");
+            downstream.Value = "downstream";
+            Assert.True(graph.Connect(source.Output, subnet.Input));
+            Assert.True(graph.Connect(subnet.OutputPort("written")!, downstream.Input));
+
+            var result = graph.Capture(folder.FullName, pathBase: folder.FullName)();
+            Assert.True(result[subnet].Ports["written"].PreviewDeferred);
+            Assert.True(result[downstream].PreviewDeferred);
+            Assert.Empty(result[downstream].Files);
+            Assert.Null(result[downstream].Effect);
+
+            var (list, _) = OpenSavedPreview(window, folder.FullName, graph, 1);
+            var rows = list.Items.Cast<PreviewRow>().ToArray();
+            var row = Assert.Single(rows, item => item.Name == "known.txt");
+            Assert.True(row.IsChanged);
+            Assert.Contains(rows, item => item.Name == "Original (1)");
+            Assert.Contains(rows, item => item.Name == "Written (incomplete)");
+            Assert.Equal("Some outputs unavailable", Assert.IsType<TextBlock>(window.FindName("PreviewStatus")).Text);
+            Assert.Contains("Use Run", Assert.IsType<TextBlock>(window.FindName("PreviewMessage")).Text);
+            Assert.Equal("original", File.ReadAllText(known));
+            Assert.Equal("pending", File.ReadAllText(pending));
+            Assert.False(Directory.Exists(Path.Combine(folder.FullName, "staged")));
+            Assert.False(Directory.Exists(Path.Combine(folder.FullName, "downstream")));
+        }
+        finally { window.Close(); folder.Delete(recursive: true); }
+    });
+
+    [Fact]
+    public Task SingleFileGroupsExportShowsEachRemovalOnce() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-group-removals-");
+        var window = new MainWindow();
+        try
+        {
+            var exported = Path.Combine(folder.CreateSubdirectory("grouped").FullName, "grouped.txt");
+            var separate = Path.Combine(folder.CreateSubdirectory("separate").FullName, "separate.txt");
+            File.WriteAllText(exported, "grouped");
+            File.WriteAllText(separate, "separate");
+            var graph = new WorkflowGraph();
+            var source = graph.Add("goto");
+            source.Value = "grouped";
+            var subnet = graph.AddSaved(new("subnet", 0, 0, new())
+            {
+                Name = "Group and remove",
+                Network = new GraphData([new("input", 0, 0, new()) { Port = new("source", "Source", PortType.Files) },
+                    new("group", 0, 0, new() { ["value"] = "Kept group" }),
+                    new("output", 0, 0, new()) { Port = new("groups", "Groups", PortType.FileGroups) },
+                    new("remove", 0, 0, new()), new("goto", 0, 0, new() { ["value"] = "separate" }), new("remove", 0, 0, new())],
+                    [new(0, 1, "port", "files"), new(1, 2, "groups", "port"), new(0, 3, "port", "files"), new(4, 5, "files", "files")])
+            }, default);
+            Assert.True(graph.Connect(source.Output, subnet.Input));
+            var (list, _) = OpenSavedPreview(window, folder.FullName, graph, 1);
+            var files = list.Items.Cast<PreviewRow>().Where(row => row.Name.EndsWith(".txt", StringComparison.Ordinal)).ToArray();
+            Assert.Equal(new[] { "grouped.txt", "separate.txt" }, files.Select(row => row.Name));
+            Assert.Contains(list.Items.Cast<PreviewRow>(), row => row.Name == "group: Kept group");
+            Assert.All(files, row => Assert.Equal(Color.FromRgb(228, 124, 124),
+                Assert.IsType<SolidColorBrush>(RenderRow(list, row).Name.Foreground).Color));
+            Assert.Equal("grouped", File.ReadAllText(exported));
+            Assert.Equal("separate", File.ReadAllText(separate));
+        }
+        finally { window.Close(); folder.Delete(recursive: true); }
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task OnlyMoveOwnsBothTheRemovalAndCopyTint(bool builtInMove) => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-related-copy-colors-");
+        var window = new MainWindow();
+        try
+        {
+            var original = Path.Combine(folder.CreateSubdirectory("source").FullName, "sample.txt");
+            var destination = Path.Combine(folder.FullName, "out", "sample.txt");
+            File.WriteAllText(original, "original");
+            var graph = new WorkflowGraph();
+            var source = graph.Add("goto");
+            source.Value = "source";
+            NodeCard effect;
+            if (builtInMove)
+            {
+                effect = graph.AddSaved(NodeDir.Core.SubnetTemplate.Move(), default);
+                effect.Fields.Single().Value = "out";
+                Assert.True(graph.Connect(source.Output, effect.Input));
+            }
+            else
+            {
+                var copy = graph.Add("copy");
+                copy.Value = "out";
+                effect = graph.Add("remove");
+                Assert.True(graph.Connect(source.Output, copy.Input));
+                Assert.True(graph.Connect(copy.OutputPort("copied-sources")!, effect.Input));
+            }
+            var passthrough = graph.Add("null");
+            Assert.True(graph.Connect(effect.Output, passthrough.Input));
+
+            var results = graph.Capture(folder.FullName, pathBase: folder.FullName)();
+            Assert.Equal(new[] { destination }, results[effect].Files);
+            Assert.Equal(new[] { original }, results[effect].PlannedRemovals);
+            var (list, editor) = OpenSavedPreview(window, folder.FullName, graph, builtInMove ? 1 : 2);
+            var rows = list.Items.Cast<PreviewRow>().ToArray();
+            Assert.Equal(new[] { folder.Name + "/", "out/", "sample.txt", "source/", "sample.txt" }, rows.Select(row => row.Name));
+            var copied = RenderRow(list, rows[2]);
+            if (builtInMove)
+                Assert.Equal(Color.FromRgb(120, 214, 155), Assert.IsType<SolidColorBrush>(copied.Name.Foreground).Color);
+            else
+                Assert.Equal(copied.Prefix.Foreground, copied.Name.Foreground);
+            Assert.Equal(Color.FromRgb(228, 124, 124), Assert.IsType<SolidColorBrush>(RenderRow(list, rows[4]).Name.Foreground).Color);
+
+            editor.SelectedItem = Assert.IsType<WorkflowGraph>(window.DataContext).Nodes[^1];
+            rows = list.Items.Cast<PreviewRow>().ToArray();
+            Assert.Equal(new[] { "out/", "sample.txt" }, rows.Select(row => row.Name));
+            var downstream = RenderRow(list, rows[1]);
+            Assert.Equal(downstream.Prefix.Foreground, downstream.Name.Foreground);
+            Assert.Equal("original", File.ReadAllText(original));
+            Assert.False(Directory.Exists(Path.GetDirectoryName(destination)));
+        }
+        finally { window.Close(); folder.Delete(recursive: true); }
+    });
+
+    [Fact]
+    public Task RenamePreviewKeepsCollisionRowsPlainWithoutPassingThemDownstream() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-rename-collision-preview-");
+        var window = new MainWindow();
+        try
+        {
+            var sourceFolder = folder.CreateSubdirectory("source");
+            var originals = new[] { "a-new.txt", "a.txt", "b.txt", "c.txt" };
+            string FilePath(string name) => Path.Combine(sourceFolder.FullName, name);
+            foreach (var name in originals)
+                File.WriteAllText(FilePath(name), name);
+            var graph = new WorkflowGraph();
+            var source = graph.Add("goto");
+            source.Value = "source";
+            var range = graph.Add("select-range");
+            range.Value = "1";
+            range.Fields.Single(field => field.Definition.Id == "end").Value = "3";
+            var tag = graph.Add("set-attribute");
+            tag.Fields.Single(field => field.Definition.Id == "attribute").Value = "Tag";
+            tag.Value = "kept";
+            var rename = graph.Add("rename");
+            rename.Value = "^(a|c)$";
+            rename.Fields.Single(field => field.Definition.Id == "replacement").Value = "$1-new";
+            var downstream = graph.Add("null");
+            Assert.True(graph.Connect(source.Output, range.Input));
+            Assert.True(graph.Connect(range.Output, tag.Input));
+            Assert.True(graph.Connect(tag.Output, rename.Input));
+            Assert.True(graph.Connect(rename.Output, downstream.Input));
+
+            var results = graph.Capture(folder.FullName, pathBase: folder.FullName)();
+            var expectedOutputs = new[] { FilePath("b.txt"), FilePath("c-new.txt") };
+            Assert.Equal(expectedOutputs, results[rename].Files);
+            Assert.Equal(expectedOutputs, results[downstream].Files);
+            var (list, editor) = OpenSavedPreview(window, folder.FullName, graph, 3);
+            var rows = list.Items.Cast<PreviewRow>().ToArray();
+            Assert.Equal(new[] { "source/", "a.txt", "b.txt", "c-new.txt" }, rows.Select(row => row.Name));
+            Assert.All(rows.Skip(1), row =>
+            {
+                Assert.Equal(" ( Tag = kept )", row.Suffix);
+                var color = Assert.IsType<SolidColorBrush>(RenderRow(list, row).Name.Foreground).Color;
+                Assert.Equal(row.Name == "c-new.txt" ? Color.FromRgb(230, 200, 112) : Color.FromRgb(240, 240, 240), color);
+            });
+            var message = Assert.IsType<TextBlock>(window.FindName("PreviewMessage"));
+            Assert.Equal($"Skipped: {FilePath("a.txt")} — Destination already exists or is already planned: a-new.txt", message.Text);
+
+            editor.SelectedItem = Assert.IsType<WorkflowGraph>(window.DataContext).Nodes[4];
+            Assert.Equal(new[] { "source/", "b.txt", "c-new.txt" }, list.Items.Cast<PreviewRow>().Select(row => row.Name));
+            Assert.Empty(message.Text);
+            foreach (var name in originals)
+                Assert.Equal(name, File.ReadAllText(FilePath(name)));
+            Assert.False(File.Exists(FilePath("c-new.txt")));
+        }
+        finally { window.Close(); folder.Delete(recursive: true); }
+    });
+
+    private static (ListBox List, NodifyEditor Editor) OpenSavedPreview(MainWindow window, string folder, WorkflowGraph graph, int selection)
+    {
+        var path = Path.Combine(folder, "Preview.ndir");
+        ProjectFile.Save(path, graph, new(AutomaticPreview: false), folder);
+        window.OpenProject(path);
+        var active = Assert.IsType<WorkflowGraph>(window.DataContext);
+        var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+        PumpUntil(window.Dispatcher, () => editor.Items.Contains(active.Nodes[selection]));
+        editor.SelectedItem = active.Nodes[selection];
+        Assert.IsType<MenuItem>(window.FindName("RunButton")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+        PumpUntil(window.Dispatcher, () => list.Items.Count > 0);
+        return (list, editor);
+    }
+
     [Fact]
     public Task CopyPreviewsInGreenAndOnlyRunCreatesDownstreamFiles() => RunOnSta(() =>
     {
@@ -778,6 +1234,10 @@ public sealed class EditorTests
             var preview = OutputRow(1);
             Assert.Equal("└─ ", preview.Prefix.Text);
             Assert.Equal("photo.jpg", preview.Name.Text);
+            Assert.Equal(preview.Prefix.Foreground, preview.Name.Foreground);
+            editor.SelectedItem = active.Nodes[1];
+            PumpUntil(window.Dispatcher, () => list.Items.Cast<PreviewRow>().Any(row => row.IsPlanned));
+            preview = OutputRow(1);
             var green = Assert.IsType<SolidColorBrush>(preview.Name.Foreground).Color;
             Assert.True(green.G > green.R && green.G > green.B);
             Assert.NotEqual(green, Assert.IsType<SolidColorBrush>(preview.Prefix.Foreground).Color);
@@ -786,6 +1246,7 @@ public sealed class EditorTests
             PumpUntil(window.Dispatcher, () => list.Items.Count == 2);
             Assert.False(Directory.Exists(destination));
 
+            editor.SelectedItem = active.Nodes[2];
             run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             PumpUntil(window.Dispatcher, () => run.IsEnabled && list.Items.Count == 2);
             Assert.Equal("original", File.ReadAllText(copied));
@@ -1110,6 +1571,42 @@ public sealed class EditorTests
             Assert.True(toggle.IsChecked);
             run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             PumpUntil(window.Dispatcher, () => label.Text == "Run" && title.Text == "> Watch Folder");
+        }
+        finally
+        {
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Fact]
+    public Task LoopPreviewOnlyRendersEachRemovalOnceAcrossResultAndRemovalSections() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-loop-red-");
+        var input = folder.CreateSubdirectory("input");
+        var project = Path.Combine(folder.FullName, "Loop.ndir");
+        File.WriteAllText(Path.Combine(input.FullName, "a.txt"), "a");
+        File.WriteAllText(Path.Combine(input.FullName, "b.txt"), "b");
+        var id = Guid.NewGuid();
+        var graph = new GraphData([new("goto", 0, 0, new() { ["value"] = input.FullName }),
+            new("for-each-in", 0, 0, new(), LoopId: id), new("for-each-metadata", 0, 0, new(), LoopId: id),
+            new("remove", 0, 0, new()), new("for-each-out", 0, 0, new() { ["mode"] = "Feedback" }, LoopId: id)],
+            [new(0, 1, "files", "items"), new(1, 3, "item", "files"), new(1, 4, "item", "result")]);
+        NodeDir.Core.ProjectFile.Save(project, graph, new(FitOnOpen: false));
+        var window = new MainWindow();
+        try
+        {
+            window.OpenProject(project);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+            PumpUntil(window.Dispatcher, () => editor.Items.Count == 5);
+            editor.SelectedItem = Assert.IsType<WorkflowGraph>(window.DataContext).Nodes[4];
+            Assert.IsType<MenuItem>(window.FindName("RunButton")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            PumpUntil(window.Dispatcher, () => list.Items.Cast<PreviewRow>().Any(row => row.Name == "b.txt"));
+            var files = list.Items.Cast<PreviewRow>().Where(row => row.Name is "a.txt" or "b.txt").ToArray();
+            Assert.Equal(new[] { "a.txt", "b.txt" }, files.Select(row => row.Name).Order());
+            Assert.All(files, row => Assert.True(row.IsRemoved));
+            Assert.Equal(2, Directory.GetFiles(input.FullName).Length);
         }
         finally
         {
@@ -3762,7 +4259,7 @@ public sealed class EditorTests
                     Assert.NotNull(Assert.IsType<Image>(caption.FindName("ApplicationIcon")).Source);
                     Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(caption.FindName("TitleText")).FontWeight);
                     var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
-                    Assert.Equal("NodeDir version 0.0.026", message.Text);
+                    Assert.Equal("NodeDir version 0.0.027", message.Text);
                     Assert.Equal(FontWeights.Normal, message.FontWeight);
                     var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
                     Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);
@@ -4452,9 +4949,11 @@ public sealed class EditorTests
     private static (TextBlock Prefix, TextBlock Name) RenderRow(ListBox list, object item)
     {
         var presenter = new ContentPresenter { Content = item, ContentTemplate = list.ItemTemplate };
+        presenter.SetValue(System.Windows.Documents.TextElement.ForegroundProperty, list.Foreground);
         presenter.ApplyTemplate();
         var row = Assert.IsType<StackPanel>(VisualTreeHelper.GetChild(presenter, 0));
-        return (Assert.IsType<TextBlock>(row.Children[0]), Assert.IsType<TextBlock>(row.Children[1]));
+        var name = Assert.IsType<TextBlock>(list.ItemTemplate.FindName("FileName", presenter));
+        return (Assert.IsType<TextBlock>(row.Children[0]), name);
     }
 
     private static void PumpUntil(Dispatcher dispatcher, Func<bool> ready)

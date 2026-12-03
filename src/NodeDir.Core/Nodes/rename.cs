@@ -29,7 +29,7 @@ public static class FileRename
     internal static Batch Process(IReadOnlyList<string> files, string pattern, string replacement,
         PathReservations? reservations, CancellationToken token, Predicate<string>? isCurrent,
         Predicate<string>? hasRelatedCopy = null, Action<string>? checkWatchDestination = null,
-        IReadOnlyList<PlaceholderFile?>? placeholders = null)
+        IReadOnlyList<PlaceholderFile?>? placeholders = null, Func<int, string, bool>? isCurrentRow = null)
     {
         if (pattern.Length == 0)
             throw new ArgumentException("Enter a regular expression such as ^.+$.");
@@ -88,7 +88,7 @@ public static class FileRename
                     notices.Add(new(source, "The selected file was already changed in this rename batch.", Skipped: true));
                     continue;
                 }
-                if (isCurrent?.Invoke(source) == false || reservations?.IsVacated(source) == true)
+                if ((isCurrentRow?.Invoke(i, source) ?? isCurrent?.Invoke(source)) == false || reservations?.IsVacated(source) == true)
                     throw new IOException("The selected file was already renamed by an earlier node.");
                 if (reservations is null && (FileSafety.ReadAttributes(source) is not { } attributes || attributes.HasFlag(FileAttributes.Directory)))
                     throw new FileNotFoundException("The selected file no longer exists as a file.", source);
@@ -178,18 +178,19 @@ internal static class RenameNode
             var related = input.RelatedFiles;
             var batch = FileRename.Process(input.Files, pattern, replacement, context.Preview,
                 context.CancellationToken, context.IsCurrent, related is { Count: > 0 } ? related.ContainsKey : null,
-                context.CheckWatchDestination, input.Placeholders);
+                context.CheckWatchDestination, input.Placeholders, (row, path) => context.IsCurrentFile(row, path));
             var planned = context.Preview is null ? null : batch.Files.Where(file => batch.ChangedPaths.Contains(file) ||
                 input.PlannedFiles?.Contains(file) == true).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var unchanged = related is { Count: > 0 } ? batch.OutputsBySource
                 .Where((pair, index) => !input.IsPlaceholderAt(batch.SourceRows[index]) && pair.Key == pair.Value && related.ContainsKey(pair.Key))
                 .Select(pair => pair.Key).ToHashSet(StringComparer.OrdinalIgnoreCase) : null;
-            return new(batch.Files)
+            var result = new NodeResult(batch.Files)
             {
                 Effect = new("Rename", "renamed", batch.ChangedPaths.Count, batch.Notices.Select(n => new NodeDiagnostic(n.Path, n.Reason, n.Skipped)).ToArray()),
                 PlannedFiles = planned is { Count: > 0 } ? planned : null,
                 RelatedFiles = KeepUnchanged(related),
                 RelatedFileRoots = KeepUnchanged(input.RelatedFileRoots),
+                    RelatedPreviewOccurrences = KeepUnchanged(input.RelatedPreviewOccurrences),
                 CopyWitnesses = KeepUnchanged(input.CopyWitnesses),
                 RelatedEpoch = unchanged is { Count: > 0 } ? input.RelatedEpoch : null,
                 RelatedSourceEpochs = KeepUnchanged(input.RelatedSourceEpochs),
@@ -198,12 +199,27 @@ internal static class RenameNode
                 Attributes = FileAttributesMap.Remap(input, batch.OutputsBySource),
                 RowAttributes = input.RowAttributes?.Select(batch.SourceRows),
                 FileRoots = input.SelectFileRoots(batch.SourceRows),
-            FileOccurrences = input.SelectFileOccurrences(batch.SourceRows),
+                FileOccurrences = input.SelectFileOccurrences(batch.SourceRows),
+                PreviewOccurrences = input.SelectPreviewOccurrences(batch.SourceRows),
                 Placeholders = input.Placeholders is null ? null : batch.SourceRows.Select((row, index) =>
                     input.PlaceholderAt(row) is { } sample && input.Files[row] != batch.Files[index]
                         ? sample with { Planned = true, Entry = new(), Occurrence = new() } : input.PlaceholderAt(row)).ToArray(),
                 InvalidatedPaths = batch.MovedSources.Concat(batch.ChangedPaths).ToArray()
             };
+
+            if (context.Preview is null)
+                return result;
+            result = PreviewFileEffects.Mark(result, batch.OutputsBySource
+                .Select(pair => pair.Key == pair.Value ? PreviewFileEffect.None : PreviewFileEffect.Changed).ToArray());
+            if (batch.SourceRows.Count == input.Files.Count)
+                return result;
+
+            var nextOutput = 0;
+            var display = new PreviewFileRow[input.Files.Count];
+            for (var row = 0; row < display.Length; row++)
+                display[row] = nextOutput < batch.SourceRows.Count && batch.SourceRows[nextOutput] == row
+                    ? PreviewFileRow.From(result, nextOutput++) : PreviewFileRow.From(input, row) with { Effect = PreviewFileEffect.None };
+            return result with { PreviewDisplayRows = display };
 
             IReadOnlyDictionary<string, T>? KeepUnchanged<T>(IReadOnlyDictionary<string, T>? values) =>
                 unchanged is { Count: > 0 } && values is not null ? values.Where(pair => unchanged.Contains(pair.Key))

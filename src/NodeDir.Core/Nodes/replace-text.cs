@@ -21,7 +21,10 @@ internal static class ReplaceTextNode
         var preview = context.Preview;
         var token = context.CancellationToken;
         var diagnostics = new List<NodeDiagnostic>();
-        var successful = new List<int>();
+        var successful = new HashSet<int>();
+        var deferredPaths = new List<string>();
+        var unbounded = false;
+        string? incomplete = null;
         var changed = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         for (var row = 0; row < input.Files.Count; row++)
         {
@@ -41,6 +44,13 @@ internal static class ReplaceTextNode
 
             try
             {
+                // An upstream plan already verified this destination. Its parents may not
+                // exist on disk yet, so do not try to open them just to defer this row.
+                if (preview is not null && input.IsFilePlannedAt(row) && context.IsCurrentFile(row) && !preview.IsVacated(path))
+                {
+                    DeferPlannedRow(path);
+                    continue;
+                }
                 var name = Path.GetFileName(path);
                 if (name.Length == 0 || !FileSafety.IsValidFilename(name))
                     throw new IOException("Expected an ordinary file name.");
@@ -51,14 +61,17 @@ internal static class ReplaceTextNode
                 var planned = preview is not null && (input.IsFilePlannedAt(row) || preview.ContainsResolvedFile(key));
                 // Verify the leaf before the selection lookup can normalize a possible short name.
                 var literal = FileEntryKeys.HasLiteralTildeEntry(key);
-                if (changed.Contains(key) || preview?.IsResolvedVacated(key) == true || (literal && context.IsCurrent?.Invoke(path) == false))
+                if (changed.Contains(key) || preview?.IsResolvedVacated(key) == true || (literal && !context.IsCurrentFile(row)))
                 {
                     diagnostics.Add(new(path, "The selected file was changed by an earlier node or row.", Skipped: true));
                     continue;
                 }
 
                 if (planned)
-                    throw new PreviewDeferredException("Replace Text needs the planned files to exist to verify that they can be overwritten. Use Run to replace their contents.");
+                {
+                    DeferPlannedRow(path);
+                    continue;
+                }
 
                 if (!literal)
                     throw new IOException("Expected an existing file by its ordinary name, not a short-name alias.");
@@ -67,6 +80,11 @@ internal static class ReplaceTextNode
                 VerifyAndReplace(key, text, preview is not null, token);
                 successful.Add(row);
                 changed.Add(key);
+            }
+            catch (PreviewDeferredException error) when (preview is not null)
+            {
+                unbounded = true;
+                incomplete ??= error.Message;
             }
             catch (DecoderFallbackException)
             {
@@ -81,16 +99,33 @@ internal static class ReplaceTextNode
         if (preview is not null)
             foreach (var key in changed)
                 preview.MarkContentChange(key);
-        var result = input.SelectRows(successful).AsSelection();
-        var other = preview is null ? 0 : result.Files.Count(path => !Path.GetExtension(path).Equals(".txt", StringComparison.OrdinalIgnoreCase));
-        return result with
+        var result = input.AsSelection().WithoutNotice();
+        var other = preview is null ? 0 : successful.Count(row => !Path.GetExtension(input.Files[row]).Equals(".txt", StringComparison.OrdinalIgnoreCase));
+        result = result with
         {
+            Error = incomplete, PreviewDeferred = incomplete is not null,
+            DeferredMutationPaths = incomplete is not null && !unbounded ? deferredPaths : null,
             Warning = other == 0 ? null : other == 1 ? "1 non-.txt file will be overwritten on Run." : $"{other} non-.txt files will be overwritten on Run.",
             Effect = new(Name, "overwritten", successful.Count, diagnostics),
-            InvalidatedPaths = result.Files,
-            // The same displayed paths now name replacement entries, not the input snapshot.
-            SelectionEpoch = null
+            InvalidatedPaths = successful.Order().Select(row => input.Files[row]).ToArray(),
+            SelectionEpoch = null,
+            FileEpochs = Enumerable.Range(0, input.Files.Count).Select(row => successful.Contains(row)
+                ? context.CurrentEpoch + 1 : input.FileEpochAt(row, context.FileSelectionEpoch)).ToArray()
         };
+        if (preview is null || successful.Count == 0)
+            return result;
+        // An overwrite creates a new display version at the same path. Sibling
+        // exports of the old version must not inherit this write or a later removal.
+        result = result with { PreviewOccurrences = Enumerable.Range(0, input.Files.Count)
+            .Select(row => successful.Contains(row) ? new PreviewFileOccurrence() : input.PreviewOccurrenceAt(row)).ToArray() };
+        return PreviewFileEffects.Mark(result, Enumerable.Range(0, input.Files.Count)
+            .Select(row => successful.Contains(row) ? PreviewFileEffect.Changed : PreviewFileEffect.None).ToArray());
+
+        void DeferPlannedRow(string path)
+        {
+            deferredPaths.Add(path);
+            incomplete ??= "Replace Text needs the planned files to exist to verify the overwrite. Use Run to see the complete results.";
+        }
     }
 
     private static void VerifyAndReplace(string path, string text, bool preview, CancellationToken token)

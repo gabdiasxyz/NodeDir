@@ -26,7 +26,7 @@ public static class FileCopy
     internal static Batch Process(IReadOnlyList<string> files, string folder, PathReservations? reservations, CancellationToken token,
         Predicate<string>? isCurrent, string pathBase, bool captureProvenance = false, IReadOnlySet<string>? plannedSources = null,
         bool preserveRelativePaths = false, IReadOnlyList<string?>? sourceRoots = null,
-        Action<string>? checkWatchDestination = null, IReadOnlyList<PlaceholderFile?>? placeholders = null)
+        Action<string>? checkWatchDestination = null, IReadOnlyList<PlaceholderFile?>? placeholders = null, Func<int, string, bool>? isCurrentRow = null)
     {
         token.ThrowIfCancellationRequested();
         var (destinationFolder, folderKey) = FileEntryKeys.GetCopyFolder(folder, pathBase, reservations is not null);
@@ -78,7 +78,7 @@ public static class FileCopy
                 if (parts is not null)
                     checkWatchDestination?.Invoke(targetKey);
                 var verifiedSource = preserveRelativePaths ? VerifiedSource(source) : null;
-                if (isCurrent?.Invoke(verifiedSource ?? source) == false || reservations?.IsVacated(verifiedSource ?? source) == true)
+                if ((isCurrentRow?.Invoke(row, verifiedSource ?? source) ?? isCurrent?.Invoke(verifiedSource ?? source)) == false || reservations?.IsVacated(verifiedSource ?? source) == true)
                 {
                     notices.Add(new(destination, "The selected file was already renamed by an earlier node.", Skipped: false));
                     continue;
@@ -238,33 +238,40 @@ internal static class CopyNode
         var batch = FileCopy.Process(input.Files, value, context.Preview, context.CancellationToken, context.IsCurrent, context.PathBase,
             captureProvenance: true, plannedSources: input.PlannedFiles,
             preserveRelativePaths: context.Value(PreserveRelativePaths) == "true", sourceRoots: input.FileRoots,
-            checkWatchDestination: context.CheckWatchDestination, placeholders: input.Placeholders);
+            checkWatchDestination: context.CheckWatchDestination, placeholders: input.Placeholders, isCurrentRow: (row, path) => context.IsCurrentFile(row, path));
         var planned = context.Preview is null ? null : batch.Files.Where((_, index) => !input.IsPlaceholderAt(batch.SourceRows[index]))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var sourceRows = batch.CopiedSourceRows.Concat(batch.PlaceholderCopies.Keys).Order().ToArray();
         var sampleEntries = batch.PlaceholderCopies.Keys.ToDictionary(row => row, _ => new PlaceholderEntry());
-        return new NodeResult(batch.Files).WithFileRoot(batch.DestinationRoot) with
+        var destinations = context.Preview is null ? null : batch.SourceRows.ToDictionary(row => row, _ => new PreviewFileOccurrence());
+        var relatedOccurrences = destinations is null ? null : new Dictionary<string, PreviewFileOccurrence>(StringComparer.OrdinalIgnoreCase);
+        if (relatedOccurrences is not null)
+            foreach (var row in batch.CopiedSourceRows)
+                relatedOccurrences.TryAdd(input.Files[row], destinations![row]);
+        var result = new NodeResult(batch.Files).WithFileRoot(batch.DestinationRoot) with
         {
             Effect = new("Copy", "copied", batch.Files.Count - batch.PlaceholderCopies.Count, batch.Notices.Select(n => new NodeDiagnostic(n.Destination, n.Reason, n.Skipped)).ToArray()),
             PlannedFiles = planned,
             Attributes = FileAttributesMap.Remap(input, batch.SourceRows.Select((row, index) => KeyValuePair.Create(input.Files[row], batch.Files[index]))),
             RowAttributes = input.RowAttributes?.Select(batch.SourceRows),
+            PreviewOccurrences = destinations is null ? null : batch.SourceRows.Select(row => destinations[row]).ToArray(),
             Placeholders = input.Placeholders is null ? null : batch.SourceRows.Select(row => input.PlaceholderAt(row) is { } sample
-                ? sample with { Planned = true, Entry = sampleEntries[row], Occurrence = new(), RelatedCopy = null, RelatedRoot = null, RelatedEntry = null } : null).ToArray(),
+                ? sample with { Planned = true, Entry = sampleEntries[row], Occurrence = new(), RelatedCopy = null, RelatedRoot = null, RelatedEntry = null, RelatedPreviewOccurrence = null } : null).ToArray(),
             Ports = new Dictionary<string, NodeResult>
             {
                 [CopiedSources] = new(sourceRows.Select(row => input.Files[row]).ToArray())
                 {
-                    RelatedFiles = batch.CopiedSources, CopyWitnesses = batch.Witnesses,
+                    RelatedFiles = batch.CopiedSources, CopyWitnesses = batch.Witnesses, RelatedPreviewOccurrences = relatedOccurrences,
                     RelatedFileRoots = batch.CopiedSources.Keys.ToDictionary(source => source, _ => batch.DestinationRoot, StringComparer.OrdinalIgnoreCase),
                     PlannedRelatedSources = planned is null ? null : batch.CopiedSources.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase),
                     PlannedFiles = input.PlannedFiles, Attributes = input.Attributes,
                     RowAttributes = input.RowAttributes?.Select(sourceRows), FileRoots = input.SelectFileRoots(sourceRows),
-                   FileOccurrences = input.SelectFileOccurrences(sourceRows),
+                   FileOccurrences = input.SelectFileOccurrences(sourceRows), PreviewOccurrences = input.SelectPreviewOccurrences(sourceRows),
                     Placeholders = input.Placeholders is null ? null : sourceRows.Select(row => batch.PlaceholderCopies.TryGetValue(row, out var copy)
-                        ? input.PlaceholderAt(row)! with { RelatedCopy = copy, RelatedRoot = batch.DestinationRoot, RelatedEntry = sampleEntries[row] } : null).ToArray()
+                        ? input.PlaceholderAt(row)! with { RelatedCopy = copy, RelatedRoot = batch.DestinationRoot, RelatedEntry = sampleEntries[row], RelatedPreviewOccurrence = destinations?[row] } : null).ToArray()
                 }
             }
         };
+        return context.Preview is null ? result : PreviewFileEffects.MarkDestinations(result);
     }
 }

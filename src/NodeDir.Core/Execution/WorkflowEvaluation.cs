@@ -9,10 +9,14 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
     private PathReservations? _preview;
     private Action<string>? _checkWatchDestination;
     private readonly Dictionary<string, int> _lastChange = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, PreviewChange> _previewChanges = new(StringComparer.OrdinalIgnoreCase);
+    private sealed record PreviewChange(int Epoch, bool ChangesContents, PreviewChange? Previous);
     private readonly HashSet<string> _changedFolders = new(StringComparer.OrdinalIgnoreCase);
     private int _epoch;
     private bool _deferredMutation;
-    private const string AfterDeferred = "An earlier file operation could not be planned. Use Run to see the updated files.";
+    private readonly HashSet<string> _deferredFileChanges = new(StringComparer.OrdinalIgnoreCase);
+    private const string LocalPreviewOnly = "A branch-local Preview value may differ on Run. Use Run to see this outcome.";
+    internal const string AfterDeferred = "An earlier file operation could not be planned. Use Run to see the updated files.";
 
     public IReadOnlyDictionary<int, NodeResult> Evaluate(GraphData graph)
     {
@@ -335,7 +339,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
 
         void Push(int node) => pending.Push(new(node));
 
-        void Complete(Settings data, NodeResult result, int epoch, Dictionary<string, Signal>? outputs = null)
+        void Complete(Settings data, NodeResult result, int epoch, Dictionary<string, Signal>? outputs = null, MutationAncestry? ancestry = null)
         {
             var frame = pending.Pop();
             results.Add(frame.Node, result);
@@ -344,7 +348,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                 var port = data.Outputs[i];
                 var ordinary = i == 0 ? result : result.Ports.GetValueOrDefault(port.Id) ?? new NodeResult([], result.Error, result.Warning)
                 { PreviewDeferred = result.PreviewDeferred };
-                values.Add((frame.Node, port.Id), outputs?.GetValueOrDefault(port.Id) ?? new(ordinary.WithoutNotice(), epoch));
+                values.Add((frame.Node, port.Id), outputs?.GetValueOrDefault(port.Id) ?? new(ordinary.WithoutNotice().WithoutPreviewEffects(), epoch, ancestry));
             }
         }
 
@@ -354,7 +358,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             if (node.Kind == GraphPorts.Input)
             {
                 var signal = external[node.Port!.Id];
-                Complete(data, signal.Result.AsSelection(), signal.Epoch);
+                Complete(data, signal.Result.AsSelection(), signal.Epoch, ancestry: signal.Ancestry);
                 return;
             }
             if (node.Kind == GraphPorts.Output)
@@ -378,37 +382,46 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             }
 
             var evaluated = EvaluateOperator(plan, frame.Node, frame.Inputs);
-            Complete(data, evaluated.Result, evaluated.Epoch);
+            Complete(data, evaluated.Result, evaluated.Epoch, ancestry: evaluated.Ancestry);
         }
     }
 
-    private NodeResult SubnetResult(NodeResult primary, Dictionary<int, NodeResult> results, Dictionary<string, Signal> exports) =>
-        primary with
+    private NodeResult SubnetResult(NodeResult primary, Dictionary<int, NodeResult> results, Dictionary<string, Signal> exports)
+    {
+        var summarize = PreviewFileEffects.Summarize(results.Values);
+        return summarize(primary) with
         {
             // Keep child effects out of the wrapper; reporting walks actual operators once.
             Effect = null, InvalidatedPaths = [], Children = results,
             PlannedRemovals = _preview is null ? [] : results.Values.Where(output => !output.IsInspection)
                 .SelectMany(output => output.PlannedRemovals).ToArray(),
+            PreviewRemovalOccurrences = _preview is null ? null : results.Values.Where(output => !output.IsInspection)
+                .SelectMany(output => output.PreviewRemovalOccurrences ?? Enumerable.Repeat<PreviewFileOccurrence?>(null, output.PlannedRemovals.Count)).ToArray(),
             PlannedRemovalAttributes = _preview is null ? [] : results.Values.Where(output => !output.IsInspection)
                 .SelectMany(output => output.PlannedRemovalAttributes).ToArray(),
             PlaceholderRemovals = _preview is null ? null : results.Values.Where(output => !output.IsInspection)
                 .SelectMany(output => output.PlaceholderRemovals ?? Enumerable.Repeat<PlaceholderFile?>(null, output.PlannedRemovals.Count)).ToArray(),
-            Ports = exports.ToDictionary(pair => pair.Key, pair => pair.Value.Result)
+            Ports = exports.ToDictionary(pair => pair.Key, pair => summarize(pair.Value.Result))
         };
+    }
 
-    private Signal EvaluateOperator(Plan plan, int index, IReadOnlyDictionary<string, Signal> inputs)
+    private Signal EvaluateOperator(Plan plan, int index, IReadOnlyDictionary<string, Signal> inputs, MutationAncestry? gateAncestry = null)
     {
         var data = plan.Nodes[index];
         var node = data.Node;
         var file = inputs.GetValueOrDefault(data.Definition.InputId);
         var isQueue = node.Kind == RunQueueNode.Id;
-        // Flatten Groups exposes cached file rows even though its input has no top-level files.
-        if (_deferredMutation && !data.Definition.ForwardsInput && (node.Kind == CreateFolderNode.Id ||
-            (node.Kind == FlattenGroupsNode.Id && file?.Result.Groups.Any(group => group.Selection.Files.Count > 0) == true) ||
-            (!isQueue && node.Kind != BranchNode.Id && inputs.Values.Any(signal => signal.Result.Files.Count > 0))))
+        if (!execute && (data.Definition.HasEffects || node.Kind == BranchNode.Id) &&
+            inputs.Any(input => input.Value.Result.HasLocalPreviewValues && (data.Definition.HasEffects || input.Key == BranchNode.Condition)))
+            return new(Defer(data, LocalPreviewOnly), _epoch);
+
+        if (!data.Definition.ForwardsInput && !isQueue && node.Kind != BranchNode.Id &&
+            (_deferredMutation && (node.Kind == CreateFolderNode.Id || inputs.Values.Any(signal => signal.Result.Files.Count > 0)) ||
+             _deferredFileChanges.Count > 0 && inputs.Values.Any(signal => AffectedByBoundedChange(signal.Result))))
         {
             return new(Defer(data, AfterDeferred), _epoch);
         }
+        var localPreview = !execute && inputs.Values.Any(signal => signal.Result.HasLocalPreviewValues);
         var parameters = data.Definition.Parameters.ToDictionary(p => p.Id, p => node.Parameters.GetValueOrDefault(p.Id, p.DefaultValue));
         var seriesInputs = new Dictionary<string, ValueSeries>();
         foreach (var parameter in data.Definition.Parameters)
@@ -418,26 +431,31 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                 {
                     if (!parameter.AcceptsSeries)
                     {
-                        return new(new([], $"{parameter.Label} requires a scalar value, not a per-file series."), _epoch);
+                        return new(MarkIfLocal(new([], $"{parameter.Label} requires a scalar value, not a per-file series.")), _epoch);
                     }
                     seriesInputs.Add(parameter.Id, series);
                     continue;
                 }
                 if (input.Result.Scalar is not { } scalar)
                 {
-                    return new(new([], $"No value for {parameter.Label}."), _epoch);
+                    return new(MarkIfLocal(new([], $"No value for {parameter.Label}.")), _epoch);
                 }
                 if (parameter.Type == PortType.Number && parameter.Choices is { } choices && !parameter.AcceptsChoiceValue(scalar))
                 {
-                    return new(new([], $"{parameter.Label} requires a whole-number index from 0 to {choices.Count - 1}."), _epoch);
+                    return new(MarkIfLocal(new([], $"{parameter.Label} requires a whole-number index from 0 to {choices.Count - 1}.")), _epoch);
                 }
                 parameters[parameter.Id] = scalar;
             }
+        var ancestry = execute ? null : MutationAncestry.Combine(inputs.Values, gateAncestry);
+        var observe = !execute && !data.Definition.HasEffects;
+        HashSet<int>? ancestorEpochs = null;
+        Func<string, int, bool> isCurrent = observe ? IsCurrentForObservation : IsCurrent;
         Signal evaluated;
         try
         {
-            var result = data.Definition.Evaluate(new(defaultFolder, pathBase, parameters, file?.Result, _preview, token,
-                file is null ? null : path => IsCurrent(path, file.Epoch), node.VariableType, execute ? null : ReadPreviewFolder)
+            var selection = observe && file is not null ? file.Result with { SelectionEpoch = file.Epoch } : file?.Result;
+            var result = data.Definition.Evaluate(new(defaultFolder, pathBase, parameters, selection, _preview, token,
+                file is null ? null : path => isCurrent(path, file.Epoch), node.VariableType, execute ? null : ReadPreviewFolder)
             {
                 WatchPlaceholders = watchPlaceholders,
                 WatchSelection = watch is not null && node.Kind == WatchFolderNode.Id ? watch.Selection : null,
@@ -450,18 +468,43 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                 FileSelectionEpoch = file?.Epoch ?? _epoch,
                 CurrentEpoch = _epoch,
                 IsCurrentAtEpoch = IsCurrent,
+                IsVisibleAtEpoch = observe ? isCurrent : null,
+                PreviewMembersUncertain = execute ? null : PreviewMembersUncertain,
+                ChangedBetweenEpochs = observe ? ChangedBetweenEpochs : null,
+                HasAncestorContentChange = observe ? path => LatestObservedChange(path)?.ChangesContents == true : null,
                 FileKey = _keys.GetKey,
                 IsPreviewTreeEmpty = execute ? null : IsPreviewFolderEmpty,
                 OutputTypes = data.Outputs.ToDictionary(p => p.Id, p => p.Type),
                 ExtraInputs = data.Definition.ExtraInputs?.Where(port => inputs.ContainsKey(port.Id))
                     .ToDictionary(port => port.Id, port => port.Type == PortType.Files
-                        ? CurrentSelection(inputs[port.Id]) : inputs[port.Id].Result)
+                        ? CurrentSelection(inputs[port.Id], isCurrent, observe) : inputs[port.Id].Result)
             });
+            if (!execute && data.Definition.HasEffects && result.PreviewDeferred)
+            {
+                if (result.DeferredMutationPaths is { } paths)
+                    foreach (var path in paths)
+                        _deferredFileChanges.Add(_keys.GetKey(path));
+                else
+                    _deferredMutation = true;
+            }
+            if (localPreview)
+                result = MarkLocalPreview(result);
+            if (_preview is not null)
+                result = PreviewFileEffects.IdentifyOutputs(result);
             if (result.InvalidatedPaths.Count > 0)
             {
                 _epoch++;
+                if (!execute)
+                    ancestry = new(_epoch, ancestry is null ? [] : [ancestry]);
                 foreach (var path in result.InvalidatedPaths)
-                    _lastChange[_keys.GetKey(path)] = _epoch;
+                {
+                    var key = _keys.GetKey(path);
+                    if (_lastChange.GetValueOrDefault(key) == _epoch)
+                        continue;
+                    if (!execute)
+                        _previewChanges[key] = new(_epoch, _preview!.HasPlannedContentChange(key), _previewChanges.GetValueOrDefault(key));
+                    _lastChange[key] = _epoch;
+                }
             }
             if (!execute && result.Effect is not null)
                 foreach (var path in result.InvalidatedPaths.Concat(result.Files.Where((path, row) => !result.IsPlaceholderAt(row) && result.PlannedFiles?.Contains(path) == true)))
@@ -470,7 +513,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                 result = result with { Ports = result.Ports.ToDictionary(pair => pair.Key,
                     pair => pair.Value is { RelatedFiles: not null, RelatedEpoch: null, RelatedSourceEpochs: null }
                         ? pair.Value with { RelatedEpoch = _epoch } : pair.Value) };
-            evaluated = new(result, result.SelectionEpoch ?? (isQueue ? file?.Epoch ?? _epoch : _epoch));
+            evaluated = new(result, result.SelectionEpoch ?? (isQueue ? file?.Epoch ?? _epoch : _epoch), ancestry);
         }
         catch (PreviewDeferredException error) when (!execute)
         {
@@ -478,22 +521,53 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         }
         catch (Exception error) when (error is FormatException or ArithmeticException)
         {
-            return new(new([], error.Message), _epoch);
+            return new(MarkIfLocal(new([], error.Message)), _epoch);
         }
         catch (Exception error) when (IsFileError(error))
         {
-            return new(new([], error.GetBaseException().Message), _epoch);
+            return new(MarkIfLocal(new([], error.GetBaseException().Message)), _epoch);
         }
         if (execute && evaluated.Result.Notice is { } notice)
             reportNotice?.Invoke(notice);
         return evaluated;
+
+        NodeResult MarkIfLocal(NodeResult result) => localPreview ? MarkLocalPreview(result) : result;
+
+        bool IsCurrentForObservation(string path, int epoch)
+        {
+            var visible = LatestObservedChange(path, epoch) is null;
+            localPreview |= visible && !IsCurrent(path, epoch);
+            return visible;
+        }
+
+        bool ChangedBetweenEpochs(string path, int after, int through)
+        {
+            if (after >= through)
+                return false;
+            for (var change = _previewChanges.GetValueOrDefault(_keys.GetKey(path)); change is not null && change.Epoch > after; change = change.Previous)
+                if (change.Epoch <= through)
+                    return true;
+            return false;
+        }
+
+        PreviewChange? LatestObservedChange(string path, int after = 0)
+        {
+            if (ancestry is null || _previewChanges.GetValueOrDefault(_keys.GetKey(path)) is not { } change || change.Epoch <= after)
+                return null;
+            ancestorEpochs ??= ancestry.CollectEpochs();
+            for (; change is not null && change.Epoch > after; change = change.Previous)
+                if (ancestorEpochs.Contains(change.Epoch))
+                    return change;
+            return null;
+        }
     }
 
-    private NodeResult CurrentSelection(Signal signal)
+    private NodeResult CurrentSelection(Signal signal, Func<string, int, bool>? isCurrent = null, bool preserveEpoch = false)
     {
         var result = signal.Result;
-        var rows = Enumerable.Range(0, result.Files.Count).Where(row => result.IsPlaceholderAt(row) || IsCurrent(result.Files[row], signal.Epoch)).ToArray();
-        return result.SelectRows(rows) with { Warning = rows.Length < result.Files.Count
+        isCurrent ??= IsCurrent;
+        var rows = Enumerable.Range(0, result.Files.Count).Where(row => result.IsPlaceholderAt(row) || isCurrent(result.Files[row], result.FileEpochAt(row, signal.Epoch))).ToArray();
+        return result.SelectRows(rows) with { SelectionEpoch = preserveEpoch ? signal.Epoch : result.SelectionEpoch, Warning = rows.Length < result.Files.Count
             ? "Some selected files were already renamed by an earlier node." : null };
     }
 
@@ -521,6 +595,19 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         var preview = _preview!;
         return preview.IsPlannedFolder(key) && (preview.IsResolvedVacated(key) || FileSafety.ReadAttributes(key) is null);
     }
+
+    private static NodeResult MarkLocalPreview(NodeResult result) => (result is { Error: { } error, PreviewDeferred: false }
+        ? result with { Error = $"{error} {LocalPreviewOnly}", PreviewDeferred = true } : result).AsLocalPreview();
+
+    private bool AffectedByBoundedChange(NodeResult selection) =>
+        selection.Files.Where((_, row) => !selection.IsPlaceholderAt(row)).Any(Affected) ||
+        selection.RelatedFiles?.Values.Any(Affected) == true ||
+        selection.Series?.Rows.Any(row => !row.IsPlaceholder && Affected(row.SourcePath)) == true;
+
+    private bool Affected(string path) => _deferredFileChanges.Contains(_keys.GetKey(path));
+
+    private bool PreviewMembersUncertain(NodeResult selection) =>
+        _deferredMutation && selection.Files.Count > 0 || _deferredFileChanges.Count > 0 && AffectedByBoundedChange(selection);
 
     private NodeResult Defer(Settings data, string error)
     {
@@ -563,7 +650,41 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                     index != loop.In && index != loop.Metadata && !Producers.Contains(index) && !PreviewSuppliers.Contains(index))).Distinct().ToArray();
         }
     }
-    private sealed record Signal(NodeResult Result, int Epoch);
+    private sealed record Signal(NodeResult Result, int Epoch, MutationAncestry? Ancestry = null);
+
+    // Follow the signals actually consumed, including across subnet ports and active routes.
+    // This is separate from row epochs and the shared filesystem state used by every writer.
+    private sealed class MutationAncestry(int? epoch, MutationAncestry[] parents)
+    {
+        public static MutationAncestry? Combine(IEnumerable<Signal> signals, MutationAncestry? gate = null) =>
+            Combine(signals.Select(signal => signal.Ancestry).Append(gate));
+
+        public static MutationAncestry? Combine(IEnumerable<MutationAncestry?> parents)
+        {
+            var inputs = parents.OfType<MutationAncestry>().Distinct().ToArray();
+            return inputs.Length switch { 0 => null, 1 => inputs[0], _ => new(null, inputs) };
+        }
+
+        public HashSet<int> CollectEpochs()
+        {
+            var epochs = new HashSet<int>();
+            var visited = new HashSet<MutationAncestry>();
+            var pending = new Stack<MutationAncestry>();
+            pending.Push(this);
+            while (pending.TryPop(out var current))
+                if (visited.Add(current))
+                {
+                    if (current.Epoch is { } id)
+                        epochs.Add(id);
+                    foreach (var parent in current.Parents)
+                        pending.Push(parent);
+                }
+            return epochs;
+        }
+
+        private int? Epoch { get; } = epoch;
+        private MutationAncestry[] Parents { get; } = parents;
+    }
     private sealed record NetworkResult(Dictionary<int, NodeResult> Results, Dictionary<string, Signal> Exports);
     private sealed class Frame(int node)
     {

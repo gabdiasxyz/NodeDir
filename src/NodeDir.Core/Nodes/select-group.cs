@@ -14,10 +14,12 @@ internal static class SelectGroupNode
         if (group is null)
             return new([], $"Unknown group: {name}.");
 
+        context.CheckPreviewMembers(group.Selection);
+        var isVisible = context.IsVisibleAtEpoch ?? context.IsCurrentAtEpoch;
         var rows = Enumerable.Range(0, group.Selection.Files.Count).Where(row =>
         {
             context.CancellationToken.ThrowIfCancellationRequested();
-            return context.IsCurrentAtEpoch?.Invoke(group.Selection.Files[row], group.Epoch) != false;
+            return group.Selection.IsPlaceholderAt(row) || isVisible?.Invoke(group.Selection.Files[row], group.Selection.FileEpochAt(row, group.Epoch)) != false;
         }).ToArray();
         return group.Selection.SelectRows(rows) with
         {

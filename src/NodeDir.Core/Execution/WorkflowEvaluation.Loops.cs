@@ -32,6 +32,8 @@ internal sealed partial class WorkflowEvaluation
         var type = outer.Plan.Nodes[loop.In].Outputs[0].Type;
         var groups = type == PortType.FileGroups;
         var feedback = counted || outer.Plan.Nodes[loop.Out].Node.Parameters.GetValueOrDefault(ForEachOutNode.Mode) == "Feedback";
+        var loopStart = _epoch;
+        var localPreview = collection.Result.HasLocalPreviewValues;
         var total = loop.RepeatCount ?? (groups ? collection.Result.Groups.Count : collection.Result.Files.Count);
         var countedInput = counted ? collection.Result.AsSelection() with { SelectionEpoch = collection.Epoch } : null;
         var seed = counted ? empty with { Result = new([], Scalar: DefaultSeed(type)) } : empty;
@@ -50,15 +52,15 @@ internal sealed partial class WorkflowEvaluation
             var item = countedInput ?? (group is null
                 ? collection.Result.SelectRows([index]).AsSelection() with { SelectionEpoch = collection.Epoch }
                 : new NodeResult([]) { Groups = [group] });
-            var itemSignal = new Signal(item, collection.Epoch);
+            var itemSignal = collection with { Result = WithCollectionConfidence(item) };
             var itemPorts = new Dictionary<string, Signal> { [ForEachInNode.Previous] = feedback ? previous : empty };
             if (group is not null)
-                itemPorts.Add(ForEachInNode.Files, new(group.Selection.AsSelection(), group.Epoch));
+                itemPorts.Add(ForEachInNode.Files, new(WithCollectionConfidence(group.Selection.AsSelection()), group.Epoch, collection.Ancestry));
             Seed(scope, loop.In, ForEachInNode.Item, itemSignal, itemPorts);
-            Seed(scope, loop.Metadata, ForEachMetadataNode.Index, new(new([], Scalar: TypedValue.Format(index)), _epoch), new()
+            Seed(scope, loop.Metadata, ForEachMetadataNode.Index, Metadata(TypedValue.Format(index)), new()
             {
-                [ForEachMetadataNode.Total] = new(new([], Scalar: TypedValue.Format(total)), _epoch),
-                [ForEachMetadataNode.Name] = new(new([], Scalar: name), _epoch)
+                [ForEachMetadataNode.Total] = Metadata(TypedValue.Format(total)),
+                [ForEachMetadataNode.Name] = Metadata(name)
             });
             foreach (var terminal in scope.Terminals)
                 yield return new(scope, terminal);
@@ -73,6 +75,8 @@ internal sealed partial class WorkflowEvaluation
 
             var selected = scope.Values[(loop.Out, ForEachOutNode.Result)];
             var operations = scope.Results.Where(pair => pair.Key != loop.Out).ToDictionary();
+            localPreview |= selected.Result.HasLocalPreviewValues || operations.Values.Any(operation =>
+                operation.DescendantsAndSelf().Any(result => result.HasLocalPreviewValues));
             var reason = IterationError(selected.Result, operations.Where(pair => !scope.IsIterationSeed(pair.Key)).Select(pair => pair.Value),
                 out var deferred);
             IterationFailure? failure = null;
@@ -100,22 +104,34 @@ internal sealed partial class WorkflowEvaluation
 
         var result = feedback ? (lastSuccess ?? empty).Result : groups
             ? new NodeResult([]) { Groups = successes.SelectMany(success => success.Result.Groups).ToArray() }
-            : CollectFiles(successes);
+            : CollectFiles(successes, loopStart);
+        localPreview |= result.HasLocalPreviewValues;
         // Keep confirmed outputs available for inspection, but don't use an incomplete
         // selection (or an unknown feedback value) as though it were the Run result.
         if (feedback ? previous.Result.PreviewDeferred : hasDeferredIteration)
             result = result with { Error = DeferredLoopOutcome, PreviewDeferred = true };
         var operationsInOrder = iterations.SelectMany(iteration => iteration.Nodes.Values).ToArray();
-        complete(new(result with
+        var combined = PreviewFileEffects.Summarize(operationsInOrder)(result) with
         {
             Iterations = iterations,
             PlannedRemovals = operationsInOrder.SelectMany(value => value.PlannedRemovals).ToArray(),
             PlannedRemovalAttributes = operationsInOrder.SelectMany(value => value.PlannedRemovalAttributes).ToArray(),
+            PreviewRemovalOccurrences = _preview is null ? null : operationsInOrder
+                .SelectMany(value => value.PreviewRemovalOccurrences ?? Enumerable.Repeat<PreviewFileOccurrence?>(null, value.PlannedRemovals.Count)).ToArray(),
+            PlaceholderRemovals = _preview is null ? null : operationsInOrder
+                .SelectMany(value => value.PlaceholderRemovals ?? Enumerable.Repeat<PlaceholderFile?>(null, value.PlannedRemovals.Count)).ToArray(),
             Ports = new Dictionary<string, NodeResult>
             {
                 [ForEachOutNode.Failures] = new([]) { IterationFailures = failures, PreviewDeferred = hasDeferredIteration }
             }
-        }, feedback ? (lastSuccess ?? empty).Epoch : _epoch));
+        };
+        complete(new(localPreview ? combined.AsLocalPreview() : combined, feedback ? (lastSuccess ?? empty).Epoch : _epoch,
+            feedback ? lastSuccess?.Ancestry : MutationAncestry.Combine(successes)));
+
+        NodeResult WithCollectionConfidence(NodeResult value) => collection.Result.HasLocalPreviewValues ? value.AsLocalPreview() : value;
+
+        Signal Metadata(string value) => new(new([], Scalar: value)
+        { HasLocalPreviewValues = collection.Result.HasLocalPreviewValues }, loopStart, collection.Ancestry);
     }
 
     private static string? DefaultSeed(PortType type) => type switch
@@ -155,17 +171,25 @@ internal sealed partial class WorkflowEvaluation
         return null;
     }
 
-    private NodeResult CollectFiles(List<Signal> successes)
+    private NodeResult CollectFiles(List<Signal> successes, int loopStart)
     {
         var warning = false;
+        var localPreview = false;
         var selections = successes.Select(success =>
         {
-            var current = CurrentSelection(success);
+            var current = CurrentSelection(success, _preview is null ? null : (path, epoch) =>
+            {
+                var globallyCurrent = IsCurrent(path, epoch);
+                var currentInLoop = IsCurrent(path, Math.Max(epoch, loopStart));
+                localPreview |= !globallyCurrent && currentInLoop;
+                return currentInLoop;
+            }, preserveEpoch: _preview is not null);
             warning |= current.Files.Count != success.Result.Files.Count;
             return current;
         });
-        return FileSelectionCombiner.CombineRows(selections, token) with
+        return FileSelectionCombiner.CombineRows(selections, token, preserveEpochs: _preview is not null) with
         {
+            HasLocalPreviewValues = localPreview,
             Warning = warning ? "Some iteration outputs were changed or removed by a later iteration." : null
         };
     }

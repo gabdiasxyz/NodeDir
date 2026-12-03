@@ -11,6 +11,7 @@ internal sealed record PlaceholderFile(bool Visible = true, bool Planned = false
     internal PlaceholderEntry Entry { get; init; } = new();
     internal object Occurrence { get; init; } = new();
     internal PlaceholderEntry? RelatedEntry { get; init; }
+    internal PreviewFileOccurrence? RelatedPreviewOccurrence { get; init; }
 
     internal static IComparable?[] ReadProperties(NodeResult input, IReadOnlyList<int> rows, string property)
     {

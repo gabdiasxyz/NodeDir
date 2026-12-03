@@ -21,8 +21,8 @@ public sealed class PathReservations(FileEntryKeys? pathKeys = null)
 
     internal bool ContainsResolvedFile(string path) => _files.ContainsKey(path);
     internal bool HasPlannedContentChange(string path) => _contentChanges.Contains(path);
-    internal bool HasPlannedContentChanges(NodeResult input, IEnumerable<int> rows) =>
-        _contentChanges.Count > 0 && rows.Any(row => !input.IsPlaceholderAt(row) && HasPlannedContentChange(_pathKeys.GetKey(input.Files[row])));
+    internal bool HasPlannedContentChangeForPath(string path) =>
+        _contentChanges.Count > 0 && HasPlannedContentChange(_pathKeys.GetKey(path));
     internal void MarkContentChange(string path) => _contentChanges.Add(path);
     internal bool HasPlannedFolders => _folders.Count > 0;
     internal bool IsPlannedFolder(string path) => _folders.Contains(path);

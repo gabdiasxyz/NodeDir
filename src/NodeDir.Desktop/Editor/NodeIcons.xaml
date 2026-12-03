@@ -138,6 +138,11 @@
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,8 H4 M4,8 L7,5 L10,8 L7,11 Z M10,8 H12 V3 H15 M10,8 H12 V13 H15" />
         </DrawingImage.Drawing>
     </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.null">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,8 H5 M5,5 H11 V11 H5 Z M7,9 L9,7 M11,8 H15" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
     <DrawingImage x:Key="NodeIcon.throw-message">
         <DrawingImage.Drawing>
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,2 H15 V11 H8 L4,15 V11 H1 Z M4,5 H12 M4,8 H10" />
@@ -460,6 +465,7 @@
             <Trigger Property="Tag" Value="count-files"><Setter Property="Source" Value="{StaticResource NodeIcon.count-files}" /></Trigger>
             <Trigger Property="Tag" Value="compare"><Setter Property="Source" Value="{StaticResource NodeIcon.compare}" /></Trigger>
             <Trigger Property="Tag" Value="branch"><Setter Property="Source" Value="{StaticResource NodeIcon.branch}" /></Trigger>
+            <Trigger Property="Tag" Value="null"><Setter Property="Source" Value="{StaticResource NodeIcon.null}" /></Trigger>
             <Trigger Property="Tag" Value="throw-message"><Setter Property="Source" Value="{StaticResource NodeIcon.throw-message}" /></Trigger>
             <Trigger Property="Tag" Value="split"><Setter Property="Source" Value="{StaticResource NodeIcon.split}" /></Trigger>
             <Trigger Property="Tag" Value="contains"><Setter Property="Source" Value="{StaticResource NodeIcon.contains}" /></Trigger>

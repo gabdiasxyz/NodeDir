@@ -159,6 +159,55 @@ public sealed class FileGroupsTests : IDisposable
         Assert.Equal("keep", File.ReadAllText(original));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void GroupConsumersDeferCachedMembersAfterAnUnknownRename(bool append)
+    {
+        var original = Write("source/a.txt", "keep");
+        var copy = Path.Combine(_folder.FullName, "copy", "a.txt");
+        var graph = new GraphData([Node("goto", "source"), Node("copy", "copy"), Node("group", "Copied"),
+            Node("flatten-groups"), new("read-property", 0, 0, new() { ["value"] = "System.Size", ["attribute"] = "Size", ["type"] = "Number" }),
+            new("rename", 0, 0, new() { ["value"] = "^a$", ["replacement"] = "renamed" }),
+            append ? Operation("group-set-operations", "0") : Node("select-group", "Copied")],
+            [Files(0, 1), Files(1, 2), Groups(2, 3), Files(3, 4), Files(4, 5), Groups(2, 6),
+                .. append ? new[] { new SavedLink(2, 6, "groups", "groups-b") } : []]);
+        var preview = Preview(graph);
+        Assert.Equal([copy], Assert.Single(preview[2].Groups).Selection.Files);
+        Assert.True(preview[5].PreviewDeferred);
+        Assert.True(preview[6].PreviewDeferred);
+        Assert.Empty(preview[6].Files);
+        Assert.Empty(preview[6].Groups);
+        Assert.False(File.Exists(copy));
+        Assert.Equal("keep", File.ReadAllText(original));
+        var result = Run(graph)[6];
+        Assert.Empty(append ? Assert.Single(result.Groups).Selection.Files : result.Files);
+        Assert.Equal("keep", File.ReadAllText(Path.Combine(_folder.FullName, "copy", "renamed.txt")));
+    }
+
+    [Fact]
+    public void OnFailureDoesNotUnwrapCachedOriginalsAfterAnUnknownMutation()
+    {
+        var original = Write("source/a.txt", "keep");
+        var id = Guid.NewGuid();
+        var graph = new GraphData([Node("goto", "source"), Node("for-each-in") with { LoopId = id },
+            Node("for-each-metadata") with { LoopId = id }, new("split", 0, 0, new() { ["value"] = "Missing == yes" }),
+            Node("for-each-out") with { LoopId = id }, Node("on-failure"), Node("copy", "copy"),
+            new("read-property", 0, 0, new() { ["value"] = "System.Size", ["attribute"] = "Size", ["type"] = "Number" }),
+            new("rename", 0, 0, new() { ["value"] = "^a$", ["replacement"] = "renamed" }), Node("on-failure")],
+            [new(0, 1, "files", "items"), new(1, 3, "item", "files"), new(3, 4, "matched", "result"), new(4, 5, "failures", "failures"),
+                Files(0, 6), Files(6, 7), Files(7, 8), new(4, 9, "failures", "failures")]);
+        var preview = Preview(graph);
+        Assert.Equal([original], preview[5].Files);
+        Assert.True(preview[8].PreviewDeferred);
+        Assert.True(preview[9].PreviewDeferred);
+        Assert.Empty(preview[9].Files);
+        Assert.Equal("1", preview[9].Ports["count"].Scalar);
+        Assert.Contains("Unknown file attribute", Assert.Single(preview[9].Ports["details"].IterationFailures).Reason);
+        Assert.Equal("keep", File.ReadAllText(original));
+        Assert.Equal([original], Run(graph)[9].Files);
+    }
+
     [Fact]
     public void FlattenGroupsPreservesGroupAndRowOrderWithoutRefreshingStaleMembers()
     {
@@ -512,6 +561,51 @@ public sealed class FileGroupsTests : IDisposable
     }
 
     [Fact]
+    public void ForEachCollectKeepsAReadOfTheOriginalAfterASiblingRename()
+    {
+        var original = Write("source/a.txt", "original text");
+        var id = Guid.NewGuid();
+        var rename = new SavedNode("rename", 0, 0, new() { ["value"] = "^a$", ["replacement"] = "renamed" });
+        var graph = new GraphData([Node("goto", "source"), rename, Node("for-each-in") with { LoopId = id },
+            Node("for-each-metadata") with { LoopId = id }, Node("read-text"), Node("for-each-out") with { LoopId = id }],
+            [Files(0, 1), new(0, 2, "files", "items"), new(2, 4, "item", "files"), new(4, 5, "files", "result")]);
+        var preview = Preview(graph)[5];
+        Assert.Equal([original], preview.Files);
+        Assert.Equal("original text", preview.AttributeAt("Text", 0));
+        Assert.Null(preview.Warning);
+        Assert.Equal("original text", File.ReadAllText(original));
+        Assert.Empty(Run(graph)[5].Files);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ForEachCollectDropsTheOldPathWhenItRejoinsTheRename(bool throughGroups)
+    {
+        var original = Write("source/a.txt", "original text");
+        var renamed = Path.Combine(_folder.FullName, "source", "renamed.txt");
+        var id = Guid.NewGuid();
+        var graph = new GraphData([Node("goto", "source"), Rename("renamed"), Node("for-each-in") with { LoopId = id },
+            Node("for-each-metadata") with { LoopId = id }, Node("read-text"), Node("for-each-out") with { LoopId = id },
+            Node("group", "Batch"), Node("flatten-groups"), Operation("file-set-operations", "0")],
+            [Files(0, 1), new(0, 2, "files", "items"), new(2, 4, "item", "files"), new(4, 5, "files", "result"),
+                new(5, 6, "result", "files"), Groups(6, 7), new(throughGroups ? 7 : 5, 8, throughGroups ? "files" : "result", "files"),
+                new(1, 8, "files", "files-b")]);
+
+        var preview = Preview(graph);
+        Assert.Equal([original], preview[5].Files);
+        Assert.Equal("original text", preview[5].AttributeAt("Text", 0));
+        Assert.Equal([renamed], preview[8].Files);
+        Assert.Equal("original text", File.ReadAllText(original));
+        Assert.False(File.Exists(renamed));
+
+        var run = Run(graph);
+        Assert.Equal([renamed], run[8].Files);
+        Assert.False(File.Exists(original));
+        Assert.Equal("original text", File.ReadAllText(renamed));
+    }
+
+    [Fact]
     public void ForEachFileCollectKeepsCopyProvenanceForADownstreamRemove()
     {
         var first = Write("source/a.txt", "a");
@@ -578,6 +672,58 @@ public sealed class FileGroupsTests : IDisposable
             else
                 Assert.Equal("true", item.Scalar);
         });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CountThroughSubnetAndLoopOnlyPlansFolderWhenTheCountIsAuthoritative(bool rename)
+    {
+        var original = Write("source/a.txt", "a");
+        var relay = new GraphData([new("input", 0, 0, new()) { Port = new("input", "Input", PortType.String) },
+            new("output", 0, 0, new()) { Port = new("output", "Output", PortType.String) }], [new(0, 1, "port", "port")]);
+        var id = Guid.NewGuid();
+        var graph = new GraphData([Node("goto", "source"), new("rename", 0, 0, new() { ["value"] = rename ? "^a$" : "^never$", ["replacement"] = "renamed" }),
+            Node("count-files"), new("convert", 0, 0, new() { ["input-type"] = "Number", ["output-type"] = "String", ["value"] = "0" }),
+            new("subnet", 0, 0, new()) { Name = "Relay", Network = relay },
+            Node("for-loop-in") with { LoopId = id }, Node("for-loop-metadata") with { LoopId = id }, Node("for-loop-out") with { LoopId = id },
+            Node("create-folder", ""), Node("goto", "source"), new("branch", 0, 0, new() { ["condition"] = "true" }), Node("copy", "backup")],
+            [Files(0, 1), Files(0, 2), new(2, 3, "value", "value"), new(3, 4, "value", "input"), new(4, 5, "output", "value"),
+                new(5, 7, "item", "result"), new(7, 8, "result", "value"), Files(9, 10), new(10, 11, "true", "files")]);
+        var preview = Preview(graph);
+        Assert.Equal("1", preview[7].Scalar);
+        Assert.Equal(rename, preview[8].PreviewDeferred);
+        Assert.False(Directory.Exists(Path.Combine(_folder.FullName, "1")));
+        Assert.Equal("a", File.ReadAllText(original));
+        if (!rename)
+        {
+            Assert.Equal(Path.Combine(_folder.FullName, "1"), preview[8].Scalar);
+            Assert.Equal([Path.Combine(_folder.FullName, "backup", "a.txt")], preview[11].Files);
+        }
+        var run = Run(graph);
+        Assert.Equal(rename ? "0" : "1", run[7].Scalar);
+        Assert.True(Directory.Exists(Path.Combine(_folder.FullName, rename ? "0" : "1")));
+        Assert.Equal("a", File.ReadAllText(Path.Combine(_folder.FullName, "backup", rename ? "renamed.txt" : "a.txt")));
+    }
+
+    [Fact]
+    public void CollectStillExcludesAFileRemovedDuringALaterIteration()
+    {
+        var original = Write("source/a.txt", "a");
+        var id = Guid.NewGuid();
+        var graph = new GraphData([Node("goto", "source"), Node("file-set-operations"), Node("for-each-in") with { LoopId = id },
+            Node("for-each-metadata") with { LoopId = id }, new("convert", 0, 0, new() { ["input-type"] = "Number", ["output-type"] = "Boolean", ["value"] = "0" }),
+            new("branch", 0, 0, new() { ["condition"] = "false" }), Node("remove"), Node("for-each-out") with { LoopId = id }],
+            [Files(0, 1), new(0, 1, "files", "files-b"), new(1, 2, "files", "items"), new(3, 4, "index", "value"),
+                new(4, 5, "value", "condition"), new(2, 5, "item", "files"), new(5, 6, "true", "files"), new(2, 7, "item", "result")]);
+        var preview = Preview(graph)[7];
+        Assert.Equal([original], preview.Iterations[0].Output!.Files);
+        Assert.Empty(preview.Files);
+        Assert.Contains("later iteration", preview.Warning);
+        Assert.Equal([original], preview.PlannedRemovals);
+        Assert.True(File.Exists(original));
+        Assert.Empty(Run(graph)[7].Files);
+        Assert.False(File.Exists(original));
     }
 
     [Fact]
@@ -800,6 +946,32 @@ public sealed class FileGroupsTests : IDisposable
     }
 
     [Fact]
+    public void GroupAppendKeepsSiblingSelectionForPreviewButNotForWrites()
+    {
+        var original = Write("source/a.txt", "original");
+        var renamed = Path.Combine(_folder.FullName, "source", "renamed.txt");
+        var graph = new GraphData([Node("goto", "source"), Rename("renamed"), Node("group", "Batch"),
+            Operation("group-set-operations", "0"), Node("select-group", "Batch"), Node("copy", "out")],
+            [Files(0, 1), Files(0, 2), Groups(2, 3), new(2, 3, "groups", "groups-b"), Groups(3, 4), Files(4, 5)]);
+
+        var preview = Preview(graph);
+        AssertGroup(Assert.Single(preview[3].Groups), "Batch", original, original);
+        Assert.Null(preview[3].Warning);
+        Assert.Equal([original, original], preview[4].Files);
+        Assert.True(preview[5].PreviewDeferred);
+        Assert.Null(preview[5].Effect);
+        Assert.Empty(preview[5].Files);
+        Assert.True(File.Exists(original));
+        Assert.False(File.Exists(renamed));
+
+        var run = Run(graph);
+        Assert.Empty(run[4].Files);
+        Assert.Empty(run[5].Files);
+        Assert.False(File.Exists(original));
+        Assert.True(File.Exists(renamed));
+    }
+
+    [Fact]
     public void GroupAppendKeepsTagsForRepeatedPathsInMatchingGroups()
     {
         var file = Write("shared/a.txt", "a");
@@ -898,7 +1070,7 @@ public sealed class FileGroupsTests : IDisposable
         var third = Write("sub/keep.txt", "third");
         var graph = new GraphData([
             Node("goto", "."), Node("group", "Cached"), Rename("{###}"), Node("goto", "sub"),
-            Node("group", combineNames ? "cached" : "Other"), Node("group-set-operations"), Node("select-group", "CACHED"), Rename("wrong-{###}")
+            Node("group", combineNames ? "cached" : "Other"), Node("group-set-operations"), Node("select-group", "CACHED"), Rename("moved")
         ], [Files(0, 1), Files(0, 2), Files(3, 4), Groups(1, 5), new(4, 5, "groups", "groups-b"), Groups(5, 6), Files(6, 7)]);
 
         var preview = Preview(graph);
@@ -908,12 +1080,14 @@ public sealed class FileGroupsTests : IDisposable
         var run = Run(graph);
         Assert.All(run.Values, result => Assert.Null(result.Error));
         Assert.Equal(combineNames ? new[] { third } : Array.Empty<string>(), run[6].Files);
-        Assert.Equal(run[6].Files, preview[6].Files);
+        Assert.Equal(combineNames ? [first, second, third] : [first, second], preview[6].Files);
         Assert.Equal(combineNames ? 1 : 0, run[7].Effect!.Succeeded);
-        Assert.Equal(preview[7].Files, run[7].Files);
+        Assert.True(preview[7].PreviewDeferred);
+        Assert.Null(preview[7].Effect);
+        Assert.Empty(preview[7].Files);
         Assert.Equal("second", File.ReadAllText(first));
         Assert.Equal("first", File.ReadAllText(Path.Combine(_folder.FullName, "001.txt")));
-        Assert.False(File.Exists(Path.Combine(_folder.FullName, "wrong-001.txt")));
+        Assert.False(File.Exists(Path.Combine(_folder.FullName, "moved.txt")));
         if (combineNames)
         {
             Assert.Contains("already renamed", run[5].Warning);

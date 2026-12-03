@@ -130,6 +130,43 @@ public sealed class ProjectTests
         Assert.Throws<InvalidDataException>(loaded.Validate);
     }
 
+    [Theory]
+    [InlineData(PortType.String, "hello")]
+    [InlineData(PortType.Number, "42")]
+    [InlineData(PortType.Boolean, "true")]
+    public void NullChainRestoresConcreteScalarWires(PortType type, string value)
+    {
+        using var fixture = new ProjectDirectory();
+        var folder = fixture.Folder.FullName;
+        var path = Path.Combine(folder, "null.ndir");
+        var graph = new GraphData([new("variable", 0, 0, new() { ["value"] = value }) { VariableType = type },
+            new("null", 0, 0, new()), new("null", 0, 0, new())],
+            [new(1, 2, "result", "input"), new(0, 1, "value", "input")]);
+        ProjectFile.Save(path, graph, new(), folder);
+        var (loaded, _, _) = ProjectFile.Load(path);
+        Assert.Equal(type, GraphPorts.ResolveInferredTypes(loaded)[2]);
+        Assert.Equal(value, WorkflowRunner.Run(loaded, folder, folder)[2].Scalar);
+    }
+
+    [Fact]
+    public void NullPreservesInactiveAndDeferredSignalsWithoutReplayingEffects()
+    {
+        using var fixture = new ProjectDirectory();
+        var folder = fixture.Folder.FullName;
+        var source = Directory.CreateDirectory(Path.Combine(folder, "source")).FullName;
+        File.WriteAllText(Path.Combine(source, "current.txt"), "old");
+        var graph = new GraphData([new("goto", 0, 0, new() { ["value"] = source }),
+            new("branch", 0, 0, new() { ["condition"] = "false" }), new("null", 0, 0, new()),
+            new("copy", 0, 0, new() { ["value"] = "out" }), new("read-text", 0, 0, new()), new("null", 0, 0, new())],
+            [new(0, 1, "files", "files"), new(1, 2, "true", "input"), new(1, 3, "false", "files"),
+                new(3, 4, "files", "files"), new(4, 5, "files", "input")]);
+        var result = WorkflowRunner.Preview(graph, folder, folder);
+        Assert.True(result[2].IsInactive);
+        Assert.True(result[5].PreviewDeferred);
+        Assert.Null(result[5].Effect);
+        Assert.False(Directory.Exists(Path.Combine(folder, "out")));
+    }
+
     [Fact]
     public void LoadRejectsNullLinkWithThrowMessageNode()
     {

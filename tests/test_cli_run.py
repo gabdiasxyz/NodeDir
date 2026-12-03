@@ -283,9 +283,9 @@ class ProjectRunTests(unittest.TestCase):
                  {'kind': 'on-failure', 'parameters': {}}, node('create-folder', 'recovered'), node('copy', ''),
                  node('copy', 'successful'), node('select-group', 'Missing'), node('create-folder', 'unused'), node('copy', ''),
                  node('convert', '0', **{'input-type': 'Number', 'output-type': 'String'}),
-                 node('concat', 'failure-count/', right=''), node('create-folder', '')]
+                 node('concat', 'failure-count/', right=''), node('create-folder', ''), {'kind': 'null', 'parameters': {}}]
         links = [link(0, 1, 'files', 'items'), link(1, 3, 'item'), link(3, 4, 'files', 'result'),
-                 link(4, 5, 'failures', 'failures'), link(5, 7), link(6, 7, 'value', 'value'), link(4, 8, 'result'),
+                 link(4, 15, 'failures', 'input'), link(15, 5, 'result', 'failures'), link(5, 7), link(6, 7, 'value', 'value'), link(4, 8, 'result'),
                  link(5, 9, 'groups', 'groups'), link(9, 11), link(10, 11, 'value', 'value'),
                  link(5, 12, 'count', 'value'), link(12, 13, 'value', 'right'), link(13, 14, 'value', 'value')]
         before = self.save(nodes, links)
@@ -446,6 +446,30 @@ class ProjectRunTests(unittest.TestCase):
                 self.assertEqual((dest / self.original.name).read_bytes(), self.original.read_bytes())
                 self.assertEqual((independent / self.original.name).read_bytes(), self.original.read_bytes())
                 self.assertEqual(self.project.read_bytes(), before)
+
+    def test_saved_null_chains_preserve_files_groups_and_number_series(self):
+        binary = self.source / 'unreadable.json'
+        binary.write_bytes(b'\xff\x00invalid')
+        nodes = [node('goto', 'input'), node('set-attribute', '42', attribute='Size', type='Number'),
+                 {'kind': 'read-attribute', 'parameters': {'attribute': 'Size', 'type': 'Number'}},
+                 {'kind': 'null', 'parameters': {}}, {'kind': 'null', 'parameters': {}},
+                 node('set-attribute', '0', attribute='SizeWire', type='Number'),
+                 node('split', 'SizeWire == 42'),
+                 node('group', 'Batch'), {'kind': 'null', 'parameters': {}}, node('select-group', 'Batch'),
+                 node('set-attribute', 'edited', attribute='Text', type='String'), {'kind': 'replace-text', 'parameters': {}},
+                 {'kind': 'null', 'parameters': {}}, node('copy', 'output')]
+        before = self.save(nodes, [link(3, 4, 'result', 'input'), link(2, 3, 'attribute', 'input'), link(0, 1), link(1, 2),
+                                   link(0, 5), link(4, 5, 'result', 'value'), link(5, 6), link(6, 7, 'matched'),
+                                   link(7, 8, 'groups', 'input'), link(8, 9, 'result', 'groups'), link(9, 10), link(10, 11),
+                                   link(11, 12, 'files', 'input'), link(12, 13, 'result')])
+        result = self.run_cli('run', self.project)
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertEqual(1, result.stderr.count('Replace Text (node 12): Failed:'))
+        self.assertNotIn('Null (node', result.stderr)
+        self.assertEqual(b'edited', self.original.read_bytes())
+        self.assertEqual(b'edited', (self.output / self.original.name).read_bytes())
+        self.assertEqual(binary.read_bytes(), (self.output / binary.name).read_bytes())
+        self.assertEqual(before, self.project.read_bytes())
 
     def test_saved_file_groups_pipeline_copies_only_the_selected_group(self):
         (self.source / 'other.csv').write_bytes(b'other')

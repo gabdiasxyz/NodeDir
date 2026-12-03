@@ -57,7 +57,8 @@ internal static class SetAttributeNode
 
     private static Dictionary<int, IComparable?> IndexSeries(NodeContext context, NodeResult input, int[] targets, ValueSeries series, bool samplesOnly)
     {
-        var realPaths = targets.Where(row => !input.IsPlaceholderAt(row)).Select(row => input.Files[row]).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var realPaths = targets.Where(row => !input.IsPlaceholderAt(row)).GroupBy(row => input.Files[row], StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.Max(row => input.FileEpochAt(row, context.FileSelectionEpoch)), StringComparer.OrdinalIgnoreCase);
         var samplePaths = targets.Where(input.IsPlaceholderAt).ToDictionary(row => input.PlaceholderAt(row)!.Occurrence, row => input.Files[row]);
         var realValues = new Dictionary<string, IComparable?>(StringComparer.OrdinalIgnoreCase);
         var sampleValues = new Dictionary<object, IComparable?>();
@@ -76,9 +77,9 @@ internal static class SetAttributeNode
             }
             if (samplesOnly)
                 continue;
-            if (!realPaths.Contains(row.SourcePath))
+            if (!realPaths.TryGetValue(row.SourcePath, out var selectionEpoch))
                 throw new FormatException($"No selected file matches the value from '{file}'.");
-            if (context.IsCurrentAtEpoch?.Invoke(row.SourcePath, series.SourceEpoch) == false)
+            if (!context.IsCurrentAssociation(row.SourcePath, row.FileEpoch ?? series.SourceEpoch, selectionEpoch))
                 throw new FormatException($"The value's source file '{file}' is no longer current. Read the values again from the selected files.");
             if (!realValues.TryAdd(row.SourcePath, row.Value) && !Equals(realValues[row.SourcePath], row.Value))
                 throw new FormatException($"Conflicting values for '{file}'.");

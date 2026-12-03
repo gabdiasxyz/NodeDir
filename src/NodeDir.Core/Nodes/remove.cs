@@ -51,10 +51,11 @@ internal static class RemoveNode
                 if (!FileSafety.IsValidFilename(name) || name.Length == 0 || (OperatingSystem.IsWindows() && name.Contains('~')))
                     throw new IOException("Expected an ordinary file name.");
                 var key = Path.Combine(FileEntryKeys.GetPreviewFolderKey(parent), name);
-                if (!seen.Add(key))
+                if (seen.Contains(key))
                     continue;
-                if (context.IsCurrent?.Invoke(file) == false || context.Preview?.IsVacated(file) == true)
+                if (!context.IsCurrentFile(row) || context.Preview?.IsVacated(file) == true)
                     throw new IOException("The selected file was already changed by an earlier node.");
+                seen.Add(key);
                 var copy = input.RelatedFiles?.GetValueOrDefault(file);
                 // A fresh selection from an in-place writer does not refresh Copy's witness.
                 if (copy is not null && context.Preview is not null && OperatingSystem.IsWindows() &&
@@ -101,21 +102,26 @@ internal static class RemoveNode
                 notices.Add(new(file, error.Message, Skipped: false));
             }
         }
-        return new(related)
+        var result = new NodeResult(related)
         {
             InvalidatedPaths = invalidated, Effect = new("Remove", "removed", invalidated.Count, notices),
             PlannedRemovals = context.Preview is not null ? removed : [],
+            PreviewRemovalOccurrences = context.Preview is null ? null : input.SelectPreviewOccurrences(removedRows),
             PlannedRemovalAttributes = context.Preview is null ? [] : removedRows
                 .Select(row => (IReadOnlyList<KeyValuePair<string, string>>)input.AttributesAt(row).ToArray()).ToArray(),
             RowAttributes = input.RowAttributes?.Select(relatedRows),
+            PreviewOccurrences = context.Preview is null ? null : relatedRows.Select(row => input.PlaceholderAt(row) is { } sample
+                ? sample.RelatedPreviewOccurrence : input.RelatedPreviewOccurrences?.GetValueOrDefault(input.Files[row])).ToArray(),
             Placeholders = input.Placeholders is null ? null : relatedRows.Select(row => input.PlaceholderAt(row) is { } sample
-                ? sample with { Planned = true, Entry = sample.RelatedEntry!, Occurrence = new(), RelatedCopy = null, RelatedRoot = null, RelatedEntry = null } : null).ToArray(),
+                ? sample with { Planned = true, Entry = sample.RelatedEntry!, Occurrence = new(), RelatedCopy = null, RelatedRoot = null, RelatedEntry = null, RelatedPreviewOccurrence = null } : null).ToArray(),
             PlaceholderRemovals = context.Preview is null || input.Placeholders is null ? null : removedRows.Select(input.PlaceholderAt).ToArray(),
             FileRoots = input.RelatedFileRoots is not null || input.Placeholders is not null ? relatedRoots : null,
             PlannedFiles = input.PlannedRelatedSources is null ? null : plannedRelated,
             Attributes = FileAttributesMap.Remap(input, invalidated.Where(file => input.RelatedFiles?.ContainsKey(file) == true)
                 .Select(file => KeyValuePair.Create(file, input.RelatedFiles![file])))
         };
+        // Retain the copy occurrence for enclosing previews; only the Copy owns its tint.
+        return result;
     }
 
     private static void RemoveVerifiedFile(string path, string? copy, FileIdentity.CopyWitness? witness)

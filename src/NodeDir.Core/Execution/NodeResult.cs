@@ -26,6 +26,7 @@ public sealed record ValueRow(string SourcePath, IComparable? Value)
     public bool IsPlaceholder { get; init; }
     internal object? PlaceholderOccurrence { get; init; }
     internal object? FileOccurrence { get; init; }
+    internal int? FileEpoch { get; init; }
     public bool IsPlaceholderVisible { get; init; } = true;
     public string DisplayValue => Value is null ? "Missing" : TypedValue.Format(Value);
 }
@@ -52,7 +53,7 @@ public sealed record NodeResult(IReadOnlyList<string> Files, string? Error = nul
 
     internal NodeResult AsSelection() => this with
     {
-        Effect = null, InvalidatedPaths = [], PlannedRemovals = [], PlannedRemovalAttributes = [], PlaceholderRemovals = null, Children = null,
+        Effect = null, PreviewEffects = null, PreviewDisplayRows = null, InvalidatedPaths = [], PlannedRemovals = [], PreviewRemovalOccurrences = null, PlannedRemovalAttributes = [], PlaceholderRemovals = null, Children = null,
         Ports = new Dictionary<string, NodeResult>(), Iterations = [], IsIterationInspection = false, IsPreviewInspection = false
             };
     public IReadOnlyList<IterationFailure> IterationFailures { get; init; } = [];
@@ -62,17 +63,48 @@ public sealed record NodeResult(IReadOnlyList<string> Files, string? Error = nul
     internal bool IsInspection => IsIterationInspection || IsPreviewInspection;
     public IReadOnlyList<FileGroup> Groups { get; init; } = [];
     internal int? SelectionEpoch { get; init; }
+    // Retained rows can belong to an older snapshot than successful in-place writes.
+    internal IReadOnlyList<int>? FileEpochs { get; init; }
+    internal int FileEpochAt(int row, int fallback) => FileEpochs?[row] ?? fallback;
+    internal int[]? SelectFileEpochs(IReadOnlyList<int> rows) => FileEpochs is null ? null : rows.Select(row => FileEpochs[row]).ToArray();
     public ValueSeries? Series { get; init; }
     public bool PreviewDeferred { get; init; }
+    // Null means the deferred writer's scope could not be bounded.
+    internal IReadOnlyList<string>? DeferredMutationPaths { get; init; }
+    // The local inspection can be displayed and transformed, but is not a Run prediction.
+    internal bool HasLocalPreviewValues { get; init; }
+
+    internal NodeResult AsLocalPreview() => this with
+    {
+        HasLocalPreviewValues = true,
+        Ports = Ports.ToDictionary(pair => pair.Key, pair => pair.Value.AsLocalPreview())
+    };
     public IReadOnlySet<string>? PlannedFiles { get; init; }
     public IReadOnlyList<string> PlannedRemovals { get; init; } = [];
     internal IReadOnlyList<IReadOnlyList<KeyValuePair<string, string>>> PlannedRemovalAttributes { get; init; } = [];
+    internal IReadOnlyList<PreviewFileOccurrence?>? PreviewOccurrences { get; init; }
+    internal IReadOnlyList<PreviewFileOccurrence?>? PreviewRemovalOccurrences { get; init; }
+    internal IReadOnlyList<PreviewFileEffect>? PreviewEffects { get; init; }
+    // Local display rows can include failed inputs that are not on the Files output.
+    internal IReadOnlyList<PreviewFileRow>? PreviewDisplayRows { get; init; }
+    internal PreviewFileOccurrence? PreviewOccurrenceAt(int row) => row < 0 ? null : PreviewOccurrences?[row];
+    internal PreviewFileOccurrence?[]? SelectPreviewOccurrences(IReadOnlyList<int> rows) =>
+        PreviewOccurrences is null ? null : rows.Select(PreviewOccurrenceAt).ToArray();
+    public PreviewFileEffect PreviewEffectAt(int row) => PreviewEffects?[row] ?? PreviewFileEffect.None;
+
+    internal NodeResult WithoutPreviewEffects() => PreviewEffects is null && PreviewDisplayRows is null && PlannedRemovals.Count == 0 ? this : this with
+    {
+        PreviewEffects = null, PreviewDisplayRows = null, PlannedRemovals = [], PreviewRemovalOccurrences = null, PlannedRemovalAttributes = [], PlaceholderRemovals = null,
+        Groups = Groups.Select(group => group with { Selection = group.Selection.WithoutPreviewEffects() }).ToArray()
+    };
+
     public NodeEffect? Effect { get; init; }
     public IReadOnlyList<string> InvalidatedPaths { get; init; } = [];
     public IReadOnlyDictionary<string, NodeResult> Ports { get; init; } = new Dictionary<string, NodeResult>();
     public IReadOnlyDictionary<int, NodeResult>? Children { get; init; }
     internal IReadOnlyDictionary<string, string>? RelatedFiles { get; init; }
     internal IReadOnlyDictionary<string, string>? RelatedFileRoots { get; init; }
+    internal IReadOnlyDictionary<string, PreviewFileOccurrence>? RelatedPreviewOccurrences { get; init; }
     internal IReadOnlyDictionary<string, FileIdentity.CopyWitness>? CopyWitnesses { get; init; }
     internal IReadOnlySet<string>? PlannedRelatedSources { get; init; }
     internal int? RelatedEpoch { get; init; }
@@ -118,7 +150,8 @@ public sealed record NodeResult(IReadOnlyList<string> Files, string? Error = nul
     internal NodeResult SelectRows(IReadOnlyList<int> rows) => this with
     {
         Files = rows.Select(row => Files[row]).ToArray(), RowAttributes = RowAttributes?.Select(rows), FileRoots = SelectFileRoots(rows),
-        Placeholders = SelectPlaceholders(rows), FileOccurrences = SelectFileOccurrences(rows)
+        Placeholders = SelectPlaceholders(rows), FileOccurrences = SelectFileOccurrences(rows), FileEpochs = SelectFileEpochs(rows),
+        PreviewOccurrences = SelectPreviewOccurrences(rows), PreviewEffects = null
     };
 
     public IEnumerable<KeyValuePair<string, string>> AttributesFor(string path, int? plannedRemovalIndex = null)

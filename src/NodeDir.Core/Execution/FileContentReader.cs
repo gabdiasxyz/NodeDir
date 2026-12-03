@@ -11,11 +11,13 @@ internal static class FileContentReader
         var key = verifyLocalTextPath && OperatingSystem.IsWindows()
             ? GetLocalTextFileKey(path, context.PathBase, preview is not null, action)
             : preview is null ? path : GetPreviewFileKey(path, action, operation);
-        if (context.IsCurrent?.Invoke(path) == false || preview?.IsResolvedVacated(key) == true)
+        // Wired observations use the selected occurrence, not another branch's reservations.
+        var useSharedOccupancy = !context.ObservesPreviewSelection;
+        if (!context.IsCurrentFile(row) || (useSharedOccupancy && preview?.IsResolvedVacated(key) == true))
             throw new IOException("The selected file was changed by an earlier node.");
-        if (preview?.HasPlannedContentChange(key) == true)
+        if (context.HasPlannedContentChange(path, key))
             throw new PreviewDeferredException($"{action} needs the overwritten contents. Use Run to {operation} them.");
-        if (preview is not null && (input.IsFilePlannedAt(row) || preview.ContainsResolvedFile(key)))
+        if (preview is not null && (input.IsFilePlannedAt(row) || (useSharedOccupancy && preview.ContainsResolvedFile(key))))
             throw new PreviewDeferredException($"{action} needs the planned files to exist. Use Run to {operation} their contents.");
 
         RejectRedirectedFile(FileSafety.ReadAttributes(key), preview is not null, action);
