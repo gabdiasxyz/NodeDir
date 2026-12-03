@@ -261,7 +261,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         bool IsOrderSensitive(Settings data) => data.Child is { } child
             ? child.Nodes.Any(IsOrderSensitive)
             : data.Definition.ReportsNotice || data.Definition.HasEffects || (hasWrites && data.Node.Kind is "goto" or CompareFoldersNode.Id or "scan" or "sort" or "select-range" or "distinct-files"
-                or "read-property" or HashFilesNode.Id or "file-set-operations" or "group-set-operations" or "select-group" or FlattenGroupsNode.Id);
+                or "read-property" or HashFilesNode.Id or ReadTextNode.Id or "file-set-operations" or "group-set-operations" or "select-group" or FlattenGroupsNode.Id);
     }
 
     // Follow the same roots and port-ordered DFS as Run, without evaluating any nodes.

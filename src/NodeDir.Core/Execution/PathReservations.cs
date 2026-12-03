@@ -6,6 +6,7 @@ public sealed class PathReservations(FileEntryKeys? pathKeys = null)
     private readonly Dictionary<string, FileAttributes?> _files = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _folders = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _vacated = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _contentChanges = new(StringComparer.OrdinalIgnoreCase);
 
     internal PathReservations Snapshot()
     {
@@ -14,10 +15,15 @@ public sealed class PathReservations(FileEntryKeys? pathKeys = null)
             copy._files.Add(path, attributes);
         copy._folders.UnionWith(_folders);
         copy._vacated.UnionWith(_vacated);
+        copy._contentChanges.UnionWith(_contentChanges);
         return copy;
     }
 
     internal bool ContainsResolvedFile(string path) => _files.ContainsKey(path);
+    internal bool HasPlannedContentChange(string path) => _contentChanges.Contains(path);
+    internal bool HasPlannedContentChanges(NodeResult input, IEnumerable<int> rows) =>
+        _contentChanges.Count > 0 && rows.Any(row => !input.IsPlaceholderAt(row) && HasPlannedContentChange(_pathKeys.GetKey(input.Files[row])));
+    internal void MarkContentChange(string path) => _contentChanges.Add(path);
     internal bool HasPlannedFolders => _folders.Count > 0;
     internal bool IsPlannedFolder(string path) => _folders.Contains(path);
 
@@ -45,6 +51,7 @@ public sealed class PathReservations(FileEntryKeys? pathKeys = null)
     {
         var key = Path.Combine(FileEntryKeys.GetPreviewFolderKey(Path.GetDirectoryName(file)!), Path.GetFileName(file));
         _files.Remove(key);
+        _contentChanges.Remove(key);
         _vacated.Add(key);
     }
 

@@ -13,7 +13,9 @@ public sealed record NodeParameter(string Id, string Label, PortType Type, strin
     bool IsFolder = false, bool Connectable = true, string? SuggestionSourceId = null,
     bool AcceptsSeries = false, IReadOnlyList<string>? Choices = null, string? TypeSelector = null, bool Optional = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    bool AcceptsAnyValueType = false)
+    bool AcceptsAnyValueType = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    bool Multiline = false)
 {
     public bool AcceptsChoiceValue(string value) => Choices is null || ChoiceIndex(value) >= 0;
 

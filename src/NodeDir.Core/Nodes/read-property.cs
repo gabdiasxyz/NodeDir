@@ -32,6 +32,8 @@ internal static class ReadPropertyNode
         var input = context.Input;
         var files = rows.Select(row => input.Files[row]).ToArray();
         var property = context.Value(PropertyId).Trim();
+        if (!PlaceholderFile.IsPathAlias(property) && context.Preview?.HasPlannedContentChanges(input, rows) == true)
+            throw new PreviewDeferredException("Read Property needs the overwritten files. Use Run to read their properties.");
         var usesPathMetadata = input.Placeholders is not null || PlaceholderFile.IsPathAlias(property);
         if (!usesPathMetadata && input.PlannedFiles is { } planned && files.Any(planned.Contains))
             throw new PreviewDeferredException("Read Property needs the planned files to exist. Use Run to read their attributes.");

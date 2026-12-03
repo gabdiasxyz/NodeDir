@@ -170,9 +170,15 @@ public sealed class PreviewTests
             Assert.True(graph.Connect(source.Output, duplicates.InputPort("files")!));
 
             var result = graph.Capture(folder.FullName)()[duplicates].Ports["duplicates"];
-            var rows = PreviewTree.Format(result).Where(row => row.Suffix.Length > 0).ToArray();
+            var rows = PreviewTree.Format(result).Where(row => row.Inline is not null).ToArray();
             Assert.Equal(["second.txt", "third.txt"], rows.Select(row => row.Name));
-            Assert.All(rows, row => Assert.Equal(" ( Hash = BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD )", row.Suffix));
+            Assert.All(rows, row =>
+            {
+                Assert.Equal(" ( Hash = [View] )", string.Concat(row.Inline!.Select(part => part.Text)));
+                var full = Assert.Single(row.Inline!, part => part.Attribute is not null).Attribute!;
+                Assert.Equal("BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD", full.Value);
+                Assert.Equal(row.Name, full.Filename);
+            });
             Assert.Equal(3, folder.GetFiles().Length);
         }
         finally { folder.Delete(recursive: true); }

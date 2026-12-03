@@ -20,6 +20,7 @@ public partial class MainWindow : Window
     private readonly string _defaultFolder = WorkflowRunner.DefaultFolder;
     private IReadOnlyDictionary<NodeCard, NodeResult> _results = new Dictionary<NodeCard, NodeResult>();
     private NodeResult? _displayedResult;
+    private NodeCard? _displayedNode;
     private readonly List<NodeCard> _selectionOrder = [];
     private NodeCard? LastSelectedNode => _selectionOrder.LastOrDefault() ?? Editor.SelectedItem as NodeCard;
     private CancellationTokenSource? _currentPreview;
@@ -289,8 +290,10 @@ public partial class MainWindow : Window
         var loop = node?.LoopId is not null && result is { Error: null, IsInactive: false };
         var loopOut = loop && node!.Definition.Id is ForEachOutNode.Id or ForLoopOutNode.Id;
         var recovery = node?.Definition.Id == OnFailureNode.Id && result?.Ports.ContainsKey(OnFailureNode.Details) == true;
-        if (!ReferenceEquals(_displayedResult, result))
+        if (!ReferenceEquals(_displayedNode, node) || !ReferenceEquals(_displayedResult, result))
         {
+            ClosePreviewAttribute();
+            _displayedNode = node;
             _displayedResult = result;
             PreviewFiles.ItemsSource = node is null || result is null ? null
                 : multipleExports || branch || loop || recovery ? MultiOutputPreviewRows(node, result, branch || loop || recovery).ToArray()
@@ -330,6 +333,8 @@ public partial class MainWindow : Window
             }
             : branch ? (result.IsInactive ? "False arm active" : "True arm active")
             : result.IsInactive ? "Inactive"
+            : node.Definition.Id == ReplaceTextNode.Id && result.Effect is { Succeeded: > 0 } overwrite
+            ? $"{overwrite.Succeeded:N0} {(overwrite.Succeeded == 1 ? "file" : "files")} {(_runSummary is null ? "to overwrite on Run" : overwrite.Verb)}"
             : result.Notice is not null && result is { Scalar: null, Series: null, Files.Count: 0, Groups.Count: 0 } ? ""
             : result.Error is not null ? "Output unavailable" : showsGroups ? GroupCount(result) : node.Definition.Id == "split" &&
             result.Ports.GetValueOrDefault("unmatched") is { } unmatched

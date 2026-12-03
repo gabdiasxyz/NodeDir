@@ -16,6 +16,9 @@
 
     <EmbeddedResource Include="Templates/IsBlank.ndir" LogicalName="NodeDir.IsBlank.ndir" />
     <EmbeddedResource Include="Templates/AllTrue.ndir" LogicalName="NodeDir.AllTrue.ndir" />
+    <EmbeddedResource Include="Templates/PrependText.ndir" LogicalName="NodeDir.PrependText.ndir" />
+    <EmbeddedResource Include="Templates/AppendText.ndir" LogicalName="NodeDir.AppendText.ndir" />
+    <EmbeddedResource Include="Templates/TrimWhitespace.ndir" LogicalName="NodeDir.TrimWhitespace.ndir" />
   </ItemGroup>
 
 </Project>

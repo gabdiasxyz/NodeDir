@@ -11,9 +11,9 @@ internal static class FileAttributeValues
     public static GraphPort Output(Func<IReadOnlyDictionary<string, string>, PortType> resolve) =>
         new(OutputId, "Attribute", PortType.String, ResolveType: resolve);
 
-    public static string ReadName(NodeContext context)
+    public static string ReadName(NodeContext context, NodeParameter? parameter = null)
     {
-        var name = context.Value(NameId).Trim();
+        var name = (parameter is null ? context.Value(NameId) : context.Value(parameter)).Trim();
         if (name.Length == 0 || name.Any(char.IsWhiteSpace))
             throw new FormatException("Use an attribute name without spaces.");
         return name;
@@ -24,7 +24,7 @@ internal static class FileAttributeValues
         input.Attributes is { } attributes ? new(attributes, StringComparer.OrdinalIgnoreCase) : new(StringComparer.OrdinalIgnoreCase);
 
     public static NodeResult WithSeries(NodeResult result, NodeContext context, string name,
-        Func<int, string, IComparable?> get)
+        Func<int, string, IComparable?> get, string outputId = OutputId)
     {
         NodeResult attribute;
         try
@@ -45,12 +45,12 @@ internal static class FileAttributeValues
         {
             attribute = new([], error.Message);
         }
-        return WithAttributeOutput(result, attribute);
+        return WithAttributeOutput(result, attribute, outputId);
     }
 
-    public static NodeResult WithAttributeOutput(NodeResult result, NodeResult attribute) => result with
+    public static NodeResult WithAttributeOutput(NodeResult result, NodeResult attribute, string outputId = OutputId) => result with
     {
-        Ports = new Dictionary<string, NodeResult> { [OutputId] = attribute }
+        Ports = new Dictionary<string, NodeResult> { [outputId] = attribute }
     };
 
     // Normalize shell values before publishing either the file attribute or its typed output.

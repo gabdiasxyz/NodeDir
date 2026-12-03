@@ -166,6 +166,7 @@ public sealed class NodeField(NodeCard node, NodeParameter definition, NodePort?
     public NodePort Port { get; } = input ?? new(node, definition.Id, definition.Type, Label: definition.Label,
         acceptsAnyValueType: definition.AcceptsAnyValueType);
     public bool IsBoolean => Definition.Type == PortType.Boolean;
+    public bool IsMultiline => Definition.Multiline && Definition.Type == PortType.String;
     public bool CommitOnLostFocus => Definition.Id == "value" && node.UsesAutomaticPropertyType;
     public string Value
     {
@@ -216,6 +217,7 @@ public sealed class NodeField(NodeCard node, NodeParameter definition, NodePort?
         Port.SetType(type);
         PropertyChanged?.Invoke(this, new(nameof(Definition)));
         PropertyChanged?.Invoke(this, new(nameof(IsBoolean)));
+        PropertyChanged?.Invoke(this, new(nameof(IsMultiline)));
         return true;
     }
     public event PropertyChangedEventHandler? PropertyChanged;

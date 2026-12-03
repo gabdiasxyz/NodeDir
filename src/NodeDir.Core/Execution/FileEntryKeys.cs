@@ -38,14 +38,15 @@ public sealed class FileEntryKeys
     }
 
     internal static (string Destination, string FolderKey) GetLocalDestination(string folder, string pathBase, bool preview,
-        string operation, FolderProbe? probe = null)
+        string operation, FolderProbe? probe = null, bool requireOrdinaryFolders = false)
     {
         probe ??= RealFolderProbe;
         try
         {
-            var destination = NormalizeDestination(folder, pathBase, probe, operation);
+            var destination = NormalizeDestination(folder, pathBase, probe, operation, requireOrdinaryFolders);
             var ordinary = NormalDriveSpelling(destination);
-            var key = ResolveLocalPath(ordinary, probe, operation: operation) ?? throw new PreviewDeferredException(UnverifiedDestination);
+            var key = ResolveLocalPath(ordinary, probe, operation: operation, requireOrdinaryFolders: requireOrdinaryFolders)
+                ?? throw new PreviewDeferredException(UnverifiedDestination);
             if (preview && destination != ordinary)
                 throw new PreviewDeferredException(UnverifiedDestination);
             // Preserve the extended spelling for Run and for reporting its outputs.
@@ -59,19 +60,20 @@ public sealed class FileEntryKeys
 
     private static string LocalDestination(string operation) => $"{operation} requires a verified local {FolderRole(operation)}. Choose a local folder.";
 
-    private static string FolderRole(string operation) => operation is "Compare Folders" or "Watch Folder" ? "source folder" : "destination";
+    private static string FolderRole(string operation) => operation is "Compare Folders" or "Watch Folder" or "Read Text" ? "source folder" : "destination";
 
     private static IOException NetworkFolder(string operation) =>
         new($"{operation} does not support network {FolderRole(operation)}s. Choose a local folder.");
 
-    private static string NormalizeDestination(string folder, string pathBase, FolderProbe probe, string operation)
+    private static string NormalizeDestination(string folder, string pathBase, FolderProbe probe, string operation,
+        bool requireOrdinaryFolders = false)
     {
         var usesBase = !Path.IsPathFullyQualified(folder);
         if (OperatingSystem.IsWindows() && (IsUnc(folder) || (usesBase && IsUnc(pathBase))))
             throw NetworkFolder(operation);
         var ordinary = NormalDriveSpelling(folder);
         var ordinaryBase = usesBase ? NormalDriveSpelling(pathBase) : pathBase;
-        if (OperatingSystem.IsWindows() && (ordinary.Contains('~') || (usesBase && ordinaryBase.Contains('~'))))
+        if (!requireOrdinaryFolders && OperatingSystem.IsWindows() && (ordinary.Contains('~') || (usesBase && ordinaryBase.Contains('~'))))
         {
             // Check the mapping before normalization could expand a short name on that drive.
             var root = Path.GetPathRoot(ordinary);
@@ -79,8 +81,9 @@ public sealed class FileEntryKeys
             if (root is { Length: >= 2 } && root[1] == ':')
                 _ = IsVerifiedLocalRoot(root[..2] + "\\", probe, operation: operation);
         }
-        var normalized = NormalizePreviewFolder(ordinary, ordinaryBase);
+        var normalized = NormalizePreviewFolder(ordinary, ordinaryBase, allowLiteralTildes: requireOrdinaryFolders);
         return ordinary == folder && ordinaryBase == pathBase ? normalized
+            : requireOrdinaryFolders ? @"\\?\" + normalized
             : Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder, pathBase));
 
         static bool IsUnc(string path)
@@ -103,15 +106,16 @@ public sealed class FileEntryKeys
         }
     }
 
-    internal static string NormalizePreviewFolder(string folder, string pathBase)
+    internal static string NormalizePreviewFolder(string folder, string pathBase, bool allowLiteralTildes = false)
     {
         // Do not reinterpret extended/device paths as normal drive paths. Full-path normalization
         // can also look up DOS short names through the filesystem.
         if (OperatingSystem.IsWindows() && (IsUnsupported(folder) || (!Path.IsPathFullyQualified(folder) && IsUnsupported(pathBase))))
             throw new PreviewDeferredException(UnverifiedDestination);
-        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder, pathBase));
+        return Path.TrimEndingDirectorySeparator(allowLiteralTildes
+            ? ProjectPaths.LexicalPath(folder, pathBase, Path.GetFullPath) : Path.GetFullPath(folder, pathBase));
 
-        static bool IsUnsupported(string path) => path.Contains('~') || path.StartsWith(@"\??\", StringComparison.Ordinal) ||
+        bool IsUnsupported(string path) => (!allowLiteralTildes && path.Contains('~')) || path.StartsWith(@"\??\", StringComparison.Ordinal) ||
             (path.Length >= 2 && path[0] is '\\' or '/' && path[1] is '\\' or '/');
     }
 
@@ -141,7 +145,8 @@ public sealed class FileEntryKeys
         static bool IsSeparator(char c) => c is '\\' or '/';
     }
 
-    private static string? ResolveLocalPath(string path, FolderProbe probe, int links = 0, string? operation = null)
+    private static string? ResolveLocalPath(string path, FolderProbe probe, int links = 0, string? operation = null,
+        bool requireOrdinaryFolders = false)
     {
         if (links >= 40)
             return null;
@@ -164,11 +169,17 @@ public sealed class FileEntryKeys
                 return null;
             }
             var folder = Path.Combine(path, name);
+            if (requireOrdinaryFolders && !HasLiteralTildeEntry(folder))
+                return null;
             // Check just this entry, never a descendant of an unresolved reparse point.
-            if (probe.Attributes(folder) is { } attributes && attributes.HasFlag(FileAttributes.ReparsePoint))
+            // The verbatim form avoids Win32 short-name expansion during .NET path normalization.
+            var attributes = probe.Attributes(requireOrdinaryFolders && OperatingSystem.IsWindows() ? @"\\?\" + folder : folder);
+            if (attributes?.HasFlag(FileAttributes.ReparsePoint) == true)
             {
+                if (requireOrdinaryFolders)
+                    throw new IOException($"{operation} requires an ordinary folder, not a link or other reparse point.");
                 // Use the raw target: constructing a DirectoryInfo for it can normalize an unsafe path.
-                if (!attributes.HasFlag(FileAttributes.Directory) || probe.LinkTarget(folder) is not { } target)
+                if (!attributes.Value.HasFlag(FileAttributes.Directory) || probe.LinkTarget(folder) is not { } target)
                     return null;
                 var targetPath = operation is not null ? NormalDriveSpelling(NormalizeDestination(target, path, probe, operation)) : NormalizePreviewFolder(target, path);
                 var resolved = ResolveLocalPath(targetPath, probe, links + 1, operation);
@@ -176,9 +187,21 @@ public sealed class FileEntryKeys
                     return null;
                 folder = resolved;
             }
+            if (requireOrdinaryFolders && attributes?.HasFlag(FileAttributes.Directory) != true)
+                return null;
             path = folder;
         }
         return path;
+    }
+
+    // The caller has verified the local parent. Enumeration matches stored names, not aliases.
+    internal static bool HasLiteralTildeEntry(string path)
+    {
+        var name = Path.GetFileName(path);
+        return !OperatingSystem.IsWindows() || !name.Contains('~') ||
+            Directory.EnumerateFileSystemEntries(@"\\?\" + Path.GetDirectoryName(path)!, name,
+                new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false, MatchCasing = MatchCasing.CaseInsensitive })
+            .Any(entry => Path.GetFileName(entry).Equals(name, StringComparison.OrdinalIgnoreCase));
     }
 
     private static bool IsVerifiedLocalRoot(string path, FolderProbe probe, string? operation)

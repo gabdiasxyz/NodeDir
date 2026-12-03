@@ -1,0 +1,23 @@
+{
+  "version": 4,
+  "options": {},
+  "graph": {
+    "nodes": [
+      {
+        "kind": "subnet", "name": "Trim Whitespace", "templateId": "trim-whitespace", "parameters": {"text": ""},
+        "network": {
+          "nodes": [
+            {"kind": "input", "x": 0, "y": 0, "parameters": {}, "port": {"id": "text", "label": "Text", "type": "String", "parameter": {"id": "text", "label": "Text", "type": "String", "defaultValue": "", "multiline": true, "acceptsSeries": true}}},
+            {"kind": "regex-replace", "x": 235, "y": 0, "parameters": {"value": "", "pattern": "\\A\\s+|(?<!\\s)\\s+\\z", "replacement": ""}},
+            {"kind": "output", "x": 480, "y": 0, "parameters": {}, "port": {"id": "result", "label": "Result", "type": "String"}}
+          ],
+          "links": [
+            {"from": 0, "to": 1, "source": "port", "target": "value"},
+            {"from": 1, "to": 2, "source": "value", "target": "port"}
+          ]
+        }
+      }
+    ],
+    "links": []
+  }
+}

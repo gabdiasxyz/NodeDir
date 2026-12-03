@@ -4,7 +4,7 @@ internal static class SetAttributeNode
 {
     private const string ValueId = "value";
     internal static IReadOnlyList<NodeParameter> Parameters { get; } = [FileAttributeValues.NameParameter, FileAttributeValues.TypeParameter,
-        ValueOperation.Operand(ValueId, "VALUE", PortType.String) with { TypeSelector = FileAttributeValues.TypeId }];
+        ValueOperation.Operand(ValueId, "VALUE", PortType.String) with { TypeSelector = FileAttributeValues.TypeId, Multiline = true }];
 
     public static NodeDefinition Definition { get; } = new("set-attribute", "Set Attribute", "Attach a typed value to each selected file",
         PortType.Files, PortType.Files, Parameters, context => Evaluate(context, samplesOnly: false));

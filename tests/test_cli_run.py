@@ -548,6 +548,46 @@ class ProjectRunTests(unittest.TestCase):
         self.assert_no_effects(before)
         self.assertFalse((self.folder / 'other').exists())
 
+    def test_read_text_routes_saved_files_using_complete_decoded_values(self):
+        json_bytes = ('{"padding":"' + 'x' * 100 + '","flag":"trailer"}\n').encode('utf-8-sig')
+        code_bytes = ('// ' + 'x' * 100 + ' trailer' + chr(13) + chr(10)).encode('utf-16')
+        (self.source / 'sample.json').write_bytes(json_bytes)
+        (self.source / 'sample.cs').write_bytes(code_bytes)
+        (self.source / 'binary.bin').write_bytes(b'\xfftrailer\x00')
+        (self.source / 'empty').touch()
+        before = self.save([node('goto', './input'), {'kind': 'read-text', 'parameters': {}},
+                            node('contains', '', search='trailer'), node('split', ''),
+                            node('copy', './output'), node('split', 'Text == ""'), node('copy', './empty')],
+                           [link(0, 1), link(1, 2, 'text', 'value'), link(1, 3), link(2, 3, 'value', 'condition'),
+                            link(3, 4, 'matched'), link(1, 5), link(5, 6, 'matched')])
+        result = self.run_cli('run', self.project)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual({p.name: p.read_bytes() for p in self.output.iterdir()},
+                         {'sample.json': json_bytes, 'sample.cs': code_bytes, 'binary.bin': b'\xfftrailer\x00'})
+        self.assertEqual(['empty'], [p.name for p in (self.folder / 'empty').iterdir()])
+        self.assertEqual(json_bytes, (self.source / 'sample.json').read_bytes())
+        self.assertEqual(before, self.project.read_bytes())
+
+    def test_saved_replace_text_uses_named_attribute_across_extensions(self):
+        contents = {'original.txt': b'Hi original', 'other.json': b'{"message":"other"}',
+                    'script.cs': b'// script', 'extensionless': b'binary-free'}
+        for name, data in contents.items():
+            (self.source / name).write_bytes(data)
+        template = ROOT / 'src/NodeDir.Core/Templates/PrependText.ndir'
+        prepend = json.loads(template.read_text(encoding='utf-8'))['graph']['nodes'][0]
+        prepend['parameters']['extra'] = 'Headline\n'
+        before = self.save([node('goto', './input'), {'kind': 'read-text', 'parameters': {}},
+                            prepend, node('set-attribute', '', attribute='Edited', type='String'),
+                            {'kind': 'replace-text', 'parameters': {'attribute': 'Edited'}}],
+                           [link(0, 1), link(1, 2, 'text', 'text'), link(1, 3), link(2, 3, 'result', 'value'), link(3, 4)],
+                           version=4)
+        result = self.run_cli('run', self.project)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertNotIn('non-.txt', result.stdout + result.stderr)
+        self.assertEqual({name: b'Headline\n' + data for name, data in contents.items()},
+                         {p.name: p.read_bytes() for p in self.source.iterdir()})
+        self.assertEqual(before, self.project.read_bytes())
+
     @unittest.skipUnless(os.name == 'nt', 'Windows properties require Windows.')
     def test_read_property_adds_a_named_numeric_attribute_for_split(self):
         (self.source / 'small.txt').write_bytes(b'hi')

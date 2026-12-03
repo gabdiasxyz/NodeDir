@@ -185,6 +185,41 @@
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M3,1 H10 L13,4 V15 H3 Z M10,1 V4 H13 M5,7 H11 M5,10 H11 M5,13 H8" />
         </DrawingImage.Drawing>
     </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.read-text">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M3,1 H10 L13,4 V15 H3 Z M10,1 V4 H13 M5.5,7.5 V7 H10.5 V7.5 M8,7 V12 M6.5,12 H9.5" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.replace-text">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,1 H9 L12,4 V7 M9,1 V4 H12 M2,1 V15 H8 M5,6 H8 M5,9 H7 M9,13 L13.5,8.5 L15,10 L10.5,14.5 H9 Z" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.replace-match">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,6.5 L4,2 L6,6.5 M3,5 H5 M10,9.5 V14 H13 L14,13 L13,11.75 L14,10.5 L13,9.5 Z M10,11.75 H13 M2,9 V12 H7 M5,10 L7,12 L5,14" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.regex-replace">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M5,1 V8 M2,2.5 L8,6.5 M2,6.5 L8,2.5 M2,10 V13 H13 M10,10 L13,13 L10,16 M12,6 H14" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.prepend-text">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,8 H7 M4,5 V11 M9,4 H15 M9,8 H15 M9,12 H13" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.append-text">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M9,8 H15 M12,5 V11 M1,4 H7 M1,8 H7 M1,12 H5" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.trim-whitespace">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,3 V13 M14,3 V13 M4,6 L6,8 L4,10 M12,6 L10,8 L12,10 M7,12 H9" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
     <DrawingImage x:Key="NodeIcon.remove">
         <DrawingImage.Drawing>
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,4 H14 M6,4 V1.5 H10 V4 M3.5,4 L4.5,15 H11.5 L12.5,4 M7,7 V12 M9,7 V12" />
@@ -443,6 +478,13 @@
             <Trigger Property="Tag" Value="group-by-attribute"><Setter Property="Source" Value="{StaticResource NodeIcon.group-by-attribute}" /></Trigger>
             <Trigger Property="Tag" Value="rename-group"><Setter Property="Source" Value="{StaticResource NodeIcon.rename-group}" /></Trigger>
             <Trigger Property="Tag" Value="read-property"><Setter Property="Source" Value="{StaticResource NodeIcon.read-property}" /></Trigger>
+            <Trigger Property="Tag" Value="read-text"><Setter Property="Source" Value="{StaticResource NodeIcon.read-text}" /></Trigger>
+            <Trigger Property="Tag" Value="replace-text"><Setter Property="Source" Value="{StaticResource NodeIcon.replace-text}" /></Trigger>
+            <Trigger Property="Tag" Value="replace-match"><Setter Property="Source" Value="{StaticResource NodeIcon.replace-match}" /></Trigger>
+            <Trigger Property="Tag" Value="regex-replace"><Setter Property="Source" Value="{StaticResource NodeIcon.regex-replace}" /></Trigger>
+            <Trigger Property="Tag" Value="template:prepend-text"><Setter Property="Source" Value="{StaticResource NodeIcon.prepend-text}" /></Trigger>
+            <Trigger Property="Tag" Value="template:append-text"><Setter Property="Source" Value="{StaticResource NodeIcon.append-text}" /></Trigger>
+            <Trigger Property="Tag" Value="template:trim-whitespace"><Setter Property="Source" Value="{StaticResource NodeIcon.trim-whitespace}" /></Trigger>
             <Trigger Property="Tag" Value="{x:Static core:SubnetTemplate.MovePaletteId}"><Setter Property="Source" Value="{StaticResource NodeIcon.move}" /></Trigger>
             <Trigger Property="Tag" Value="{x:Static core:SubnetTemplate.HasFilesPaletteId}"><Setter Property="Source" Value="{StaticResource NodeIcon.has-files}" /></Trigger>
             <Trigger Property="Tag" Value="hash-files"><Setter Property="Source" Value="{StaticResource NodeIcon.hash-files}" /></Trigger>

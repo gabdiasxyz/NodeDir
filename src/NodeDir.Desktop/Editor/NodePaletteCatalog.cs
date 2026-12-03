@@ -30,14 +30,15 @@ internal static class NodePaletteCatalog
     public static IReadOnlyList<PaletteFolder> Folders { get; } =
     [
         Folder("Files", "goto", NodeKind.WatchFolder, "placeholder-visibility", SubnetTemplate.GoRecursivePaletteId, "scan", "sort", "select-range", "count-files", "distinct-files", "file-set-operations", "compare-folders", SubnetTemplate.FindDuplicatesPaletteId),
-        Folder("File Operations", "build-path", "create-folder", "copy", "rename", "remove", SubnetTemplate.MovePaletteId),
+        Folder("File Operations", "build-path", "create-folder", "copy", "rename", "replace-text", "remove", SubnetTemplate.MovePaletteId),
         Folder("File Groups", "group", "select-group", "group-by-attribute", "rename-group", "group-set-operations", "flatten-groups"),
-        Folder("Attributes", "read-property", "read-attribute", "rename-attribute", "set-attribute", "set-placeholder-attribute", "remove-attribute", "hash-files"),
+        Folder("Attributes", "read-property", "read-text", "read-attribute", "rename-attribute", "set-attribute", "set-placeholder-attribute", "remove-attribute", "hash-files"),
         Folder("Logic", "add", "subtract", "multiply", "divide", "modulo", "min", "max", "abs", "floor", "aggregate"),
         Folder("Conditional", "compare", "split", "branch", "contains", "starts-with", "ends-with", "regex-match",
             "template:is-blank", "is-string", "is-number", "is-bool", "and", "or", "not",
             "any-true", "template:all-true", SubnetTemplate.HasFilesPaletteId),
-        Folder("String", "concat", "regex", "format-string", "trim-string"),
+        Folder("String", "concat", "regex", "replace-match", "regex-replace", "format-string", "trim-string",
+            "template:prepend-text", "template:append-text", "template:trim-whitespace"),
         Folder("Utilities", "variable", "convert", "run-queue", ThrowMessageNode.Id),
         Folder("Loops", ForEachFile, ForEachGroup, ForLoop, OnFailureNode.Id),
         Folder("Subnet", GraphPorts.Input, GraphPorts.Output),

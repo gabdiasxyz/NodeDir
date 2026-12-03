@@ -47,6 +47,365 @@ public sealed class AttributeTests : IDisposable
     }
 
     [Fact]
+    public void ReadTextDecodesEveryExtensionAndKeepsFailedAndEmptyRowsDistinct()
+    {
+        var json = FileIn("input", "sample.json");
+        var code = FileIn("input", "sample.cs");
+        var binary = FileIn("input", "sample.bin");
+        var empty = FileIn("input", "empty");
+        var missing = Path.Combine(Folder, "input", "missing.txt");
+        var contents = " \t{\r\n  \"description\": \"" + new string('x', 100) + "\"\r\n}\n ";
+        File.WriteAllText(json, contents, System.Text.Encoding.UTF8);
+        File.WriteAllText(code, "// café\n", System.Text.Encoding.Unicode);
+        File.WriteAllBytes(binary, [0xff, 0x00, 0xfe]);
+        File.WriteAllBytes(empty, []);
+        var files = new[] { json, missing, code, binary, empty, json };
+        var input = new NodeResult(files)
+        {
+            RowAttributes = new() { ["CONTENT"] = new() { [1] = "stale" }, ["Tag"] = new() { [5] = "last" } }
+        };
+        foreach (var preview in new PathReservations?[] { new(), null })
+        {
+            var output = NodeRegistry.Get("read-text").Evaluate(new(Folder, Folder,
+                new Dictionary<string, string> { ["attribute"] = "Content" }, input, preview, default)
+                { FileSelectionEpoch = 7 });
+            Assert.Null(output.Error);
+            Assert.Equal(files, output.Files);
+            Assert.Equal(missing, Assert.Single(output.Effect!.Diagnostics).Path);
+            Assert.Equal("last", output.AttributeAt("Tag", 5));
+            var series = output.Ports["text"].Series!;
+            Assert.Equal("Content", series.Name);
+            Assert.Equal(7, series.SourceEpoch);
+            Assert.Equal(files, series.Rows.Select(row => row.SourcePath));
+            Assert.Equal(new string?[] { contents, null, "// café\n", "\ufffd\0\ufffd", "", contents }, series.Rows.Select(row => (string?)row.Value));
+            Assert.Equal(series.Rows.Select(row => row.Value), files.Select((_, i) => output.AttributeAt("Content", i)));
+        }
+        Assert.Equal(contents, File.ReadAllText(json));
+    }
+
+    [Fact]
+    public void ReadTextDefersRealPlannedFilesButNeverReadsPlaceholderContents()
+    {
+        var file = FileIn("input", "same.json");
+        var read = Node("read-text");
+        var watch = Node("watch-folder", ("value", "input"));
+        var preview = WorkflowRunner.Preview(new([watch, read], [FileLink(0, 1)]), Folder, Folder,
+            watchPlaceholders: "same.json")[1];
+        Assert.Equal([file, file], preview.Files);
+        var rows = preview.Ports["text"].Series!.Rows;
+        var sample = Assert.Single(rows, row => row.IsPlaceholder);
+        Assert.Null(sample.Value);
+        Assert.Same(preview.PlaceholderAt(preview.IsPlaceholderAt(0) ? 0 : 1)!.Occurrence, sample.PlaceholderOccurrence);
+        Assert.Equal("same.json", Assert.Single(rows, row => !row.IsPlaceholder).Value);
+
+        var copy = Node("copy", ("value", "out"));
+        _folder.CreateSubdirectory("samples");
+        var sampleOnly = WorkflowRunner.Preview(new([Node("watch-folder", ("value", "samples")), copy, read],
+            [FileLink(0, 1), FileLink(1, 2)]), Folder, Folder, watchPlaceholders: "not-on-disk.json")[2];
+        Assert.False(sampleOnly.PreviewDeferred);
+        var plannedSample = Assert.Single(sampleOnly.Ports["text"].Series!.Rows);
+        Assert.True(plannedSample.IsPlaceholder);
+        Assert.Null(plannedSample.Value);
+
+        var graph = new GraphData([Source("input"), copy, read], [FileLink(0, 1), FileLink(1, 2)]);
+        Assert.True(WorkflowRunner.Preview(graph, Folder, Folder)[2].PreviewDeferred);
+        Assert.False(Directory.Exists(Path.Combine(Folder, "out")));
+        var run = WorkflowRunner.Run(graph, Folder, Folder)[2];
+        Assert.Equal("same.json", Assert.Single(run.Ports["text"].Series!.Rows).Value);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReplaceTextWritesEachOwnFileOnlyOnRun(bool rename)
+    {
+        string[] names = ["sample.txt", "sample.json", "sample.cs"];
+        var source = names.Select(name => FileIn("input", name)).ToArray();
+        string[] before = ["old\r\ntext", "{\"old\":true}", "// old\né"];
+        System.Text.Encoding[] encodings = [new System.Text.UTF8Encoding(false), System.Text.Encoding.Unicode,
+            new System.Text.UTF32Encoding(true, true)];
+        for (var i = 0; i < source.Length; i++)
+            File.WriteAllText(source[i], before[i], encodings[i]);
+        var nodes = new List<SavedNode> { Source("input"), Node("read-text"),
+            Node("replace-match", ("value", ""), ("find", "old"), ("replacement", "$1\nnew")), Set("Text") };
+        var links = new List<SavedLink> { FileLink(0, 1), new(1, 2, "text", "value"),
+            FileLink(1, 3), new(2, 3, "value", "value") };
+        if (rename)
+        {
+            links.Add(FileLink(3, nodes.Count));
+            nodes.Add(Rename("^sample$", "updated"));
+        }
+        var writer = nodes.Count;
+        nodes.Add(Node("replace-text"));
+        nodes.Add(Node("read-text"));
+        links.Add(FileLink(writer - 1, writer));
+        links.Add(FileLink(writer, writer + 1));
+        var graph = new GraphData([.. nodes], [.. links]);
+        var original = source.Select(File.ReadAllBytes).ToArray();
+        var preview = WorkflowRunner.Preview(graph, Folder, Folder);
+        string After(string text) => text.Replace("old", "$1\nnew", StringComparison.Ordinal);
+        if (!rename)
+        {
+            Assert.Equal(source.Length, preview[writer].Effect!.Succeeded);
+            Assert.Contains("2 non-.txt files will be overwritten on Run", preview[writer].Warning);
+            Assert.All(Enumerable.Range(0, source.Length), i =>
+                Assert.Equal(After(before[i]), preview[writer].AttributeAt("Text", preview[writer].Files.ToList().IndexOf(source[i]))));
+        }
+        Assert.True(preview[writer + 1].PreviewDeferred);
+        for (var i = 0; i < source.Length; i++)
+            Assert.Equal(original[i], File.ReadAllBytes(source[i]));
+        var run = WorkflowRunner.Run(graph, Folder, Folder);
+        Assert.Equal(source.Length, run[writer].Effect!.Succeeded);
+        Assert.Empty(run[writer].Effect!.Diagnostics);
+        Assert.Null(run[writer].Warning);
+        var destinations = source.Select(path => rename ? Path.Combine(Path.GetDirectoryName(path)!, "updated" + Path.GetExtension(path)) : path).ToArray();
+        for (var i = 0; i < source.Length; i++)
+        {
+            var expected = After(before[i]);
+            Assert.Equal(encodings[i].GetPreamble().Concat(encodings[i].GetBytes(expected)), File.ReadAllBytes(destinations[i]));
+            Assert.Equal(expected, run[writer + 1].Ports["text"].Series!.Rows.Single(row => row.SourcePath == destinations[i]).Value);
+            if (rename)
+                Assert.False(File.Exists(source[i]));
+        }
+        Assert.Equal(destinations.Order(), Directory.GetFiles(Path.GetDirectoryName(source[0])!).Order());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RemoveOnlyPlansDeletionForUnchangedCopiedSources(bool replace)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        var source = FileIn("input", "sample.txt");
+        var backup = Path.Combine(Folder, "backup", "sample.txt");
+        var copy = Node("copy", ("value", "backup"));
+        var graph = replace
+            ? new GraphData([Source("input"), copy, Set("Text", literal: "edited"), Node("replace-text"), Node("remove")],
+                [FileLink(0, 1), new(1, 2, "copied-sources", "files"), FileLink(2, 3), FileLink(3, 4)])
+            : new GraphData([Source("input"), copy, Node("remove")],
+                [FileLink(0, 1), new(1, 2, "copied-sources", "files")]);
+        var remove = graph.Nodes.Length - 1;
+        var preview = WorkflowRunner.Preview(graph, Folder, Folder);
+        Assert.Equal(1, preview[1].Effect!.Succeeded);
+        if (replace)
+            Assert.Equal(1, preview[3].Effect!.Succeeded);
+        Assert.Equal(replace ? [] : new[] { source }, preview[remove].PlannedRemovals);
+        Assert.Equal(replace ? 0 : 1, preview[remove].Effect!.Succeeded);
+        if (replace)
+            Assert.Contains("changed after Copy", Assert.Single(preview[remove].Effect!.Diagnostics).Reason);
+        Assert.Equal("sample.txt", File.ReadAllText(source));
+        Assert.False(File.Exists(backup));
+
+        var run = WorkflowRunner.Run(graph, Folder, Folder);
+        Assert.Equal("sample.txt", File.ReadAllText(backup));
+        Assert.Equal(replace ? 0 : 1, run[remove].Effect!.Succeeded);
+        if (replace)
+        {
+            Assert.Equal("edited", File.ReadAllText(source));
+            Assert.Contains("changed after Copy", Assert.Single(run[remove].Effect!.Diagnostics).Reason);
+        }
+        else
+            Assert.False(File.Exists(source));
+    }
+
+    [Theory]
+    [InlineData("draft~revised.txt")]
+    [InlineData("DRAFT~1.TXT")]
+    public void ReplaceTextAcceptsAnOrdinaryTildeFilename(string name)
+    {
+        var file = FileIn("input", name);
+        var graph = new GraphData([Source("input"), Set("Text", literal: "edited"), Node("replace-text"), Node("read-text")],
+            [FileLink(0, 1), FileLink(1, 2), FileLink(2, 3)]);
+        var preview = WorkflowRunner.Preview(graph, Folder, Folder);
+        Assert.Equal(file, Assert.Single(preview[2].Files));
+        Assert.Empty(preview[2].Effect!.Diagnostics);
+        Assert.True(preview[3].PreviewDeferred);
+        Assert.Equal(name, File.ReadAllText(file));
+
+        var run = WorkflowRunner.Run(graph, Folder, Folder);
+        Assert.Equal(file, Assert.Single(run[2].Files));
+        Assert.Empty(run[2].Effect!.Diagnostics);
+        Assert.Equal("edited", run[3].AttributeAt("Text", 0));
+        Assert.Equal("edited", File.ReadAllText(file));
+    }
+
+    [Fact]
+    public void ReadTextPlansReplacementForLiteralTildeFiles()
+    {
+        var txt = FileIn("input", "draft~revised.txt");
+        var json = FileIn("input", "DRAFT~1.JSON");
+        var original = new byte[] { 0xEF, 0xBB, 0xBF, (byte)'a' };
+        File.WriteAllBytes(txt, original);
+        File.WriteAllBytes(json, original);
+        var graph = new GraphData([Source("input"), Node("read-text"),
+            Node("replace-match", ("value", ""), ("find", "a"), ("replacement", "b")),
+            Set("Text"), Node("replace-text")],
+            [FileLink(0, 1), new(1, 2, "text", "value"), FileLink(1, 3), new(2, 3, "value", "value"), FileLink(3, 4)]);
+
+        var preview = WorkflowRunner.Preview(graph, Folder, Folder);
+        Assert.False(preview[1].PreviewDeferred);
+        Assert.Equal(2, preview[4].Effect!.Succeeded);
+        Assert.Equal("1 non-.txt file will be overwritten on Run.", preview[4].Warning);
+        Assert.Equal(original, File.ReadAllBytes(txt));
+        Assert.Equal(original, File.ReadAllBytes(json));
+
+        var run = WorkflowRunner.Run(graph, Folder, Folder);
+        Assert.Equal(2, run[4].Effect!.Succeeded);
+        Assert.Null(run[4].Warning);
+        original[^1] = (byte)'b';
+        Assert.Equal(original, File.ReadAllBytes(txt));
+        Assert.Equal(original, File.ReadAllBytes(json));
+    }
+
+    [Theory]
+    [InlineData("notes~archived", "report.txt")]
+    [InlineData("notes~archived/NOTES~1", "REPORT~1.JSON")]
+    public void ReplaceTextAcceptsLiteralTildeParents(string folder, string name)
+    {
+        var file = FileIn(folder, name);
+        var graph = new GraphData([Source(folder), Set("Text", literal: "edited café"), Node("replace-text")],
+            [FileLink(0, 1), FileLink(1, 2)]);
+        var before = File.ReadAllBytes(file);
+        var preview = WorkflowRunner.Preview(graph, Folder, Folder)[2];
+        Assert.False(preview.PreviewDeferred);
+        Assert.Equal(1, preview.Effect!.Succeeded);
+        Assert.Empty(preview.Effect.Diagnostics);
+        Assert.Equal(Path.GetExtension(name) == ".txt" ? null : "1 non-.txt file will be overwritten on Run.", preview.Warning);
+        Assert.Equal(before, File.ReadAllBytes(file));
+
+        var run = WorkflowRunner.Run(graph, Folder, Folder)[2];
+        Assert.Equal(file, Assert.Single(run.Files));
+        Assert.Empty(run.Effect!.Diagnostics);
+        Assert.Equal(System.Text.Encoding.UTF8.GetBytes("edited café"), File.ReadAllBytes(file));
+    }
+
+    [Fact]
+    public void ReplaceTextPublishesTheNewEpochAfterReadingTextDirectly()
+    {
+        var file = FileIn("input", "sample.txt");
+        var graph = new GraphData([Source("input"), Node("read-text"), Node("replace-text"), Node("read-text")],
+            [FileLink(0, 1), FileLink(1, 2), FileLink(2, 3)]);
+        var preview = WorkflowRunner.Preview(graph, Folder, Folder);
+        Assert.True(preview[3].PreviewDeferred);
+        Assert.Equal("sample.txt", File.ReadAllText(file));
+        var read = WorkflowRunner.Run(graph, Folder, Folder)[3];
+        Assert.Empty(read.Effect!.Diagnostics);
+        Assert.Equal("sample.txt", read.AttributeAt("Text", 0));
+    }
+
+    [Fact]
+    public void ReplaceTextPreviewDefersFilesystemMetadataButStillSupportsPathSorting()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        var file = FileIn("input", "sample.txt");
+        var graph = new GraphData([Source("input"), Set("Text", literal: "edited"), Node("replace-text"),
+            Node("read-property", ("value", "System.Size"), ("attribute", "Bytes"), ("type", "Number")),
+            Node("sort", ("value", "System.Size"), ("descending", "false")),
+            Node("sort", ("value", "Name"), ("descending", "false"))],
+            [FileLink(0, 1), FileLink(1, 2), FileLink(2, 3), FileLink(2, 4), FileLink(2, 5)]);
+        var preview = WorkflowRunner.Preview(graph, Folder, Folder);
+        Assert.True(preview[3].PreviewDeferred);
+        Assert.True(preview[4].PreviewDeferred);
+        Assert.Equal(file, Assert.Single(preview[5].Files));
+        Assert.Equal("sample.txt", File.ReadAllText(file));
+        var run = WorkflowRunner.Run(graph, Folder, Folder);
+        Assert.False(run[3].PreviewDeferred);
+        Assert.Equal(6m, run[3].Ports["attribute"].Series!.Rows.Single().Value);
+    }
+
+    [Fact]
+    public void ReplaceTextOnlyReturnsEligibleRowsAndAnEmptyStringClearsTheFile()
+    {
+        var target = FileIn("input", "clear.TXT");
+        var readOnly = FileIn("input", "readonly.json");
+        var wrong = FileIn("input", "wrong.cs");
+        var binary = FileIn("input", "binary.txt");
+        var missing = Path.Combine(Folder, "input", "gone.txt");
+        var unattached = FileIn("input", "unattached");
+        var before = File.ReadAllBytes(target);
+        File.WriteAllBytes(binary, [0xf0, 0x00, 0xff]);
+        File.SetAttributes(readOnly, FileAttributes.ReadOnly);
+        try
+        {
+            var input = new NodeResult([target, readOnly, wrong, binary, missing, unattached, target])
+            {
+                RowAttributes = new()
+                {
+                    ["Edited"] = new() { [0] = "", [1] = "cannot write", [2] = 42m, [3] = "not text", [4] = "do not create", [6] = "duplicate" },
+                    ["Text"] = new() { [0] = "not the chosen attribute" },
+                    ["Tag"] = new() { [0] = "kept", [6] = "duplicate" }
+                }
+            };
+            foreach (var preview in new PathReservations?[] { new(), null })
+            {
+                var result = NodeRegistry.Get("replace-text").Evaluate(new(Folder, Folder,
+                    new Dictionary<string, string> { ["attribute"] = "Edited" }, input, preview, default));
+                Assert.Null(result.Warning);
+                Assert.Equal(target, Assert.Single(result.Files));
+                Assert.Equal("kept", result.AttributeAt("Tag", 0));
+                Assert.Equal("", result.AttributeAt("Edited", 0));
+                Assert.Equal(new[] { readOnly, wrong, binary, missing, unattached, target }, result.Effect!.Diagnostics.Select(d => d.Path));
+                Assert.Equal(new[] { false, true, false, false, true, true }, result.Effect.Diagnostics.Select(d => d.Skipped));
+                Assert.Equal(preview is null ? [] : before, File.ReadAllBytes(target));
+                Assert.Equal("readonly.json", File.ReadAllText(readOnly));
+                Assert.False(File.Exists(missing));
+                Assert.Equal("wrong.cs", File.ReadAllText(wrong));
+                Assert.Equal(new byte[] { 0xf0, 0x00, 0xff }, File.ReadAllBytes(binary));
+                Assert.Equal("unattached", File.ReadAllText(unattached));
+            }
+        }
+        finally { File.SetAttributes(readOnly, FileAttributes.Normal); }
+    }
+
+    [Fact]
+    public void ReplaceTextRejectsCachedPathsThatARenameAlreadyReclaimed()
+    {
+        var left = FileIn("input", "a.txt");
+        var right = FileIn("input", "b.txt");
+        var graph = new GraphData([Source("input"), Set("Text", literal: "stale"), Rename("^a$", "c"), Rename("^b$", "a"),
+            Node("replace-text")], [FileLink(0, 1), FileLink(0, 2), FileLink(2, 3), FileLink(1, 4)]);
+        var preview = WorkflowRunner.Preview(graph, Folder, Folder)[4];
+        Assert.Empty(preview.Files);
+        Assert.Equal("a.txt", File.ReadAllText(left));
+        Assert.Equal("b.txt", File.ReadAllText(right));
+        var run = WorkflowRunner.Run(graph, Folder, Folder)[4];
+        Assert.Empty(run.Files);
+        Assert.All(run.Effect!.Diagnostics, item => Assert.True(item.Skipped));
+        Assert.Equal("b.txt", File.ReadAllText(left));
+        Assert.Equal("a.txt", File.ReadAllText(Path.Combine(Folder, "input", "c.txt")));
+    }
+
+    [Fact]
+    public void ReplaceTextCannotOverwriteWatchedFilesOrSyntheticSamples()
+    {
+        var sample = FileIn("input", "same.txt");
+        var graph = new GraphData([Node("watch-folder", ("value", "input")), Set("Text", literal: "do not write"),
+            Node("replace-text")], [FileLink(0, 1), FileLink(1, 2)]);
+        var preview = WorkflowRunner.Preview(graph, Folder, Folder, watchPlaceholders: "same.txt")[2];
+        Assert.Empty(preview.Files);
+        Assert.Contains(preview.Effect!.Diagnostics, item => item.Skipped && item.Reason.Contains("placeholder"));
+        Assert.Contains(preview.Effect.Diagnostics, item => !item.Skipped && item.Reason.Contains("watched folder"));
+        var watched = new WatchRun(0, new([sample]), [Path.GetDirectoryName(sample)!]);
+        var run = new WorkflowEvaluation(Folder, Folder, execute: true, default, watch: watched).Evaluate(graph)[2];
+        Assert.Empty(run.Files);
+        Assert.Contains("watched folder", Assert.Single(run.Effect!.Diagnostics).Reason);
+        Assert.Equal("same.txt", File.ReadAllText(sample));
+    }
+
+    [Fact]
+    public void ReplaceTextDoesNotRunOnAnInactiveBranch()
+    {
+        var path = FileIn("input", "sample");
+        var graph = new GraphData([Source("input"), Set("Text", literal: "edited"), Node("branch", ("condition", "false")),
+            Node("replace-text")], [FileLink(0, 1), FileLink(1, 2), new(2, 3, "true", "files")]);
+        Assert.True(WorkflowRunner.Preview(graph, Folder, Folder)[3].IsInactive);
+        Assert.True(WorkflowRunner.Run(graph, Folder, Folder)[3].IsInactive);
+        Assert.Equal("sample", File.ReadAllText(path));
+    }
+
+    [Fact]
     public void HashFilesReplacesStaleHashesAndKeepsReadableRowsInOrder()
     {
         var abc = FileIn("input", "z.txt");

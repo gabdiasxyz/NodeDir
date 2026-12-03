@@ -158,6 +158,14 @@
                                                             <Setter Property="Text" Value="{Binding Value, UpdateSourceTrigger=PropertyChanged, NotifyOnSourceUpdated=True}" />
                                                             <Setter Property="ToolTip" Value="{Binding Value}" />
                                                             <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsMultiline}" Value="True">
+                                                                    <Setter Property="AcceptsReturn" Value="True" />
+                                                                    <Setter Property="TextWrapping" Value="Wrap" />
+                                                                    <Setter Property="MinLines" Value="2" />
+                                                                    <Setter Property="MaxLines" Value="5" />
+                                                                    <Setter Property="VerticalContentAlignment" Value="Top" />
+                                                                    <Setter Property="VerticalScrollBarVisibility" Value="Auto" />
+                                                                </DataTrigger>
                                                                 <DataTrigger Binding="{Binding CommitOnLostFocus}" Value="True">
                                                                     <Setter Property="Text" Value="{Binding Value, UpdateSourceTrigger=LostFocus, NotifyOnSourceUpdated=True}" />
                                                                     <Setter Property="ToolTip" Value="The property changes when you leave this field." />
@@ -462,13 +470,57 @@
             </GridSplitter>
             <Border Grid.Column="2" Background="{StaticResource SurfaceRecessed}" Padding="10,8"
                     TextElement.FontFamily="Consolas" TextElement.FontSize="12">
-                <DockPanel>
+                <Border.Resources>
+                    <Style x:Key="PreviewAction" TargetType="Button">
+                        <Setter Property="Cursor" Value="Hand" />
+                        <Setter Property="FontFamily" Value="Consolas" />
+                        <Setter Property="FontSize" Value="12" />
+                        <Setter Property="FocusVisualStyle">
+                            <Setter.Value>
+                                <Style TargetType="Control">
+                                    <Setter Property="Template">
+                                        <Setter.Value>
+                                            <ControlTemplate TargetType="Control">
+                                                <Border BorderBrush="#BEBEBE" BorderThickness="1" CornerRadius="2" />
+                                            </ControlTemplate>
+                                        </Setter.Value>
+                                    </Setter>
+                                </Style>
+                            </Setter.Value>
+                        </Setter>
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="Button">
+                                    <Border Background="Transparent" Padding="2,1">
+                                        <ContentPresenter VerticalAlignment="Center" TextElement.FontWeight="{TemplateBinding FontWeight}" />
+                                    </Border>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                        <Style.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="FontWeight" Value="Bold" />
+                            </Trigger>
+                        </Style.Triggers>
+                    </Style>
+                    <DataTemplate x:Key="PreviewInlineText">
+                        <TextBlock Text="{Binding Text}" VerticalAlignment="Center" />
+                    </DataTemplate>
+                    <DataTemplate x:Key="PreviewInlineAction">
+                        <Button Content="{Binding Text}" AutomationProperties.Name="{Binding Attribute.AccessibleName}"
+                                Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                Style="{StaticResource PreviewAction}" Click="ViewPreviewAttribute" />
+                    </DataTemplate>
+                </Border.Resources>
+                <Grid>
+                <DockPanel x:Name="PreviewListPane">
                     <StackPanel DockPanel.Dock="Top" Margin="0,0,0,5">
                         <TextBlock x:Name="PreviewTitle" Foreground="#DADADA" />
                         <TextBlock x:Name="PreviewStatus" Foreground="{StaticResource Muted}" TextWrapping="Wrap" />
                         <TextBlock x:Name="PreviewMessage" Foreground="#C8C8C8" TextWrapping="Wrap" />
                     </StackPanel>
                     <ListBox x:Name="PreviewFiles" Background="Transparent" BorderThickness="0" Padding="0" FocusVisualStyle="{x:Null}"
+                             KeyboardNavigation.TabNavigation="Continue"
                              ScrollViewer.HorizontalScrollBarVisibility="Auto" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
                         <ListBox.ItemContainerStyle>
                             <Style TargetType="ListBoxItem">
@@ -488,8 +540,8 @@
                                             </Style.Triggers>
                                         </Style>
                                     </StackPanel.Style>
-                                    <TextBlock Text="{Binding Prefix}" />
-                                    <TextBlock Text="{Binding Name}">
+                                    <TextBlock Text="{Binding Prefix}" VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding Name}" VerticalAlignment="Center">
                                         <TextBlock.Style>
                                             <Style TargetType="TextBlock">
                                                 <Style.Triggers>
@@ -506,12 +558,55 @@
                                             </Style>
                                         </TextBlock.Style>
                                     </TextBlock>
-                                    <TextBlock Text="{Binding Suffix}" Foreground="#72AFF5" />
+                                    <TextBlock Text="{Binding Suffix}" Foreground="#72AFF5" VerticalAlignment="Center" />
+                                    <ItemsControl ItemsSource="{Binding Inline}">
+                                        <ItemsControl.Style>
+                                            <Style TargetType="ItemsControl">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Inline}" Value="{x:Null}">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding IsAttributeSuffix}" Value="True">
+                                                        <Setter Property="Foreground" Value="#72AFF5" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </ItemsControl.Style>
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate><StackPanel Orientation="Horizontal" /></ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <ContentPresenter Content="{Binding}">
+                                                    <ContentPresenter.Style>
+                                                        <Style TargetType="ContentPresenter">
+                                                            <Setter Property="ContentTemplate" Value="{StaticResource PreviewInlineAction}" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding Attribute}" Value="{x:Null}">
+                                                                    <Setter Property="ContentTemplate" Value="{StaticResource PreviewInlineText}" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </ContentPresenter.Style>
+                                                </ContentPresenter>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
                                 </StackPanel>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
                     </ListBox>
                 </DockPanel>
+                <DockPanel x:Name="PreviewAttributePane" Visibility="Collapsed">
+                    <Button x:Name="PreviewAttributeBack" DockPanel.Dock="Top" Content="[Back]" AutomationProperties.Name="Back to Preview list"
+                            HorizontalAlignment="Left" Foreground="#DADADA" Style="{StaticResource PreviewAction}" Click="BackToPreviewList" />
+                    <TextBlock x:Name="PreviewAttributeHeader" DockPanel.Dock="Top" Foreground="#DADADA" TextWrapping="Wrap" Margin="0,0,0,5" />
+                    <TextBox x:Name="PreviewAttributeText" AutomationProperties.Name="Full attribute value" IsReadOnly="True"
+                             Background="Transparent" Foreground="#DADADA" BorderThickness="0" Padding="0"
+                             FontFamily="Consolas" FontSize="12" AcceptsReturn="True" TextWrapping="NoWrap"
+                             VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" />
+                </DockPanel>
+                </Grid>
             </Border>
         </Grid>
         <Border x:Name="ErrorBanner" Grid.Row="3" Panel.ZIndex="1" Margin="16" Padding="12,8"

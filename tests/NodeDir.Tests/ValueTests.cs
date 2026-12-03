@@ -83,6 +83,48 @@ public sealed class ValueTests
         }
     }
 
+    [Theory]
+    [InlineData("replace-match", "find", "a.b", "$1\n", "a.b\u000d\nA.B axb a.b", "$1\n\u000d\nA.B axb $1\n", null)]
+    [InlineData("replace-match", "find", "x", "", "xxx", "", null)]
+    [InlineData("replace-match", "find", "", "x", "text", null, "nonempty text")]
+    [InlineData("regex-replace", "pattern", "(?m)^(\\w+): (\\w+)$", "$2=$1", "a: b\nc: d", "b=a\nd=c", null)]
+    [InlineData("regex-replace", "pattern", "^missing$", "x", "text", "text", null)]
+    [InlineData("regex-replace", "pattern", "[", "x", "text", null, "Invalid regular expression")]
+    public void TextSubstitutionsUseOnlyTheirOwnReplacementSyntax(string kind, string key, string query,
+        string replacement, string text, string? expected, string? error)
+    {
+        var graph = new GraphData([new(kind, 0, 0, new() { ["value"] = text, [key] = query, ["replacement"] = replacement })], []);
+        var result = WorkflowRunner.Preview(graph, Folder, Folder)[0];
+        Assert.Equal(expected, result.Scalar);
+        if (error is null)
+            Assert.Null(result.Error);
+        else
+            Assert.Contains(error, result.Error);
+    }
+
+    [Fact]
+    public void RegexReplaceReportsAStandardRegexTimeout()
+    {
+        var graph = new GraphData([new("regex-replace", 0, 0, new() { ["value"] = new string('a', 50000) + "!",
+            ["pattern"] = @"\A(a+)+\z", ["replacement"] = "" })], []);
+        Assert.Contains("took too long to match", WorkflowRunner.Preview(graph, Folder, Folder)[0].Error);
+    }
+
+    [Theory]
+    [InlineData("PrependText", "Body\n", "Head\u000d\n", "Head\u000d\nBody\n")]
+    [InlineData("AppendText", "Body\n", "Tail\u000d\n", "Body\nTail\u000d\n")]
+    [InlineData("TrimWhitespace", " \tA \u000d\n B\n\t ", null, "A \u000d\n B")]
+    [InlineData("TrimWhitespace", " \t\n", null, "")]
+    public void EditableTextTemplatesKeepInteriorWhitespace(string template, string text, string? extra, string expected)
+    {
+        var node = LoadConditionTemplate(template);
+        var parameters = new Dictionary<string, string> { ["text"] = text };
+        if (extra is not null)
+            parameters.Add("extra", extra);
+        var graph = new GraphData([node with { Parameters = parameters }], []);
+        Assert.Equal(expected, WorkflowRunner.Preview(graph, Folder, Folder)[0].Scalar);
+    }
+
     [Fact]
     public void RegexMatchReportsAStandardRegexTimeout()
     {

@@ -61,7 +61,7 @@ public partial class MainWindow
             case "Preferences": ShowPreferences(); break;
             case "Hotkeys": ShowHotkeys(); break;
             case "PropertyReference": new PropertyReferenceWindow(this).ShowDialog(); break;
-            case "About": MessageDialog.Inform(this, "About NodeDir", "NodeDir version 0.0.025"); break;
+            case "About": MessageDialog.Inform(this, "About NodeDir", "NodeDir version 0.0.026"); break;
         }
     }
 
@@ -93,6 +93,7 @@ public partial class MainWindow
         var graphAction = action is "Cut" or "Copy" or "Paste" or "Delete" or "Collapse";
         var historyAction = action is "Undo" or "Redo";
         if ((action == "AddNode" && (_active is null || NodePalette.IsOpen || editing ||
+            PreviewListPane.IsKeyboardFocusWithin || PreviewAttributePane.IsKeyboardFocusWithin ||
             MainMenu.IsKeyboardFocusWithin || TitleBar.IsKeyboardFocusWithin || !(Editor.IsKeyboardFocusWithin || Editor.IsMouseOver))) ||
             (graphAction && (editing || !Editor.IsKeyboardFocusWithin || Editor.IsDragging)) ||
             (historyAction && (editing || Editor.IsDragging || NodePalette.IsOpen)) ||

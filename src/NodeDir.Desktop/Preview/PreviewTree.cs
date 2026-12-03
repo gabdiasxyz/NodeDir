@@ -5,26 +5,72 @@ namespace NodeDir.Desktop;
 internal sealed record PreviewRow(string Prefix, string Name, bool IsPlanned = false, bool IsRemoved = false, string Suffix = "", bool IsPlaceholder = false)
 {
     public string Text => Prefix + Name;
+    public IReadOnlyList<PreviewInline>? Inline { get; init; }
+    public bool IsAttributeSuffix { get; init; }
+}
+
+internal sealed record PreviewInline(string Text, PreviewAttribute? Attribute = null);
+
+internal sealed record PreviewAttribute(string? Filename, string Name, string Value)
+{
+    public string Header => Filename is null ? $"attribute: {Name}" : $"{Filename}, attribute: {Name}";
+    public string AccessibleName => Filename is null ? $"View {Name}" : $"View {Name} from {Filename}";
 }
 
 internal static class PreviewTree
 {
+    private const int InlineLimit = 40;
+
     public static IReadOnlyList<PreviewRow> Format(NodeResult result)
     {
         var files = Enumerable.Range(0, result.Files.Count).Where(result.IsFileVisibleAt).ToArray();
         var removals = Enumerable.Range(0, result.PlannedRemovals.Count).Where(result.IsRemovalVisibleAt).ToArray();
         return Format(
-            files.Select(index => result.Files[index]).ToArray(), null,
-            removals.Select(index => result.PlannedRemovals[index]).ToArray(), (path, index, removed) =>
+            files.Select(index => result.Files[index]).ToArray(),
+            removals.Select(index => result.PlannedRemovals[index]).ToArray(), (path, index, removed, row) =>
             {
                 var values = removed ? result.AttributesFor(path, removals[index]) : result.AttributesAt(files[index]);
-                var attributes = string.Join(" ; ", values.Select(a => $"{a.Key} = {Display(a.Value)}"));
-                return attributes.Length == 0 ? "" : $" ( {attributes} )";
+                return WithFileAttributes(row, values);
             }, index => result.IsFilePlannedAt(files[index]), index => files[index] + 1,
             (index, removed) => removed ? result.IsPlaceholderRemovalAt(removals[index]) : result.IsPlaceholderAt(files[index]));
     }
 
-    public static string Display(string value) => value.Length == 0 ? "\"\"" : value;
+    private static string Display(string value) => value.Length == 0 ? "\"\"" : value;
+
+    private static string DisplayInline(string value) => Display(value)
+        .Replace("\r", "\\r").Replace("\n", "\\n").Replace("\t", "\\t").Replace("\0", "\\0")
+        .Replace("\u0085", "\\u0085").Replace("\u2028", "\\u2028").Replace("\u2029", "\\u2029");
+
+    private static PreviewInline AttributeValue(string? filename, string name, string value) => value.Length > InlineLimit
+        ? new("[View]", new(filename, name, value)) : new(DisplayInline(value));
+
+    private static PreviewRow WithFileAttributes(PreviewRow row, IEnumerable<KeyValuePair<string, string>> values)
+    {
+        using var attributes = values.GetEnumerator();
+        if (!attributes.MoveNext())
+            return row;
+
+        var parts = new List<PreviewInline>();
+        do
+        {
+            var (name, value) = attributes.Current;
+            parts.Add(new($"{(parts.Count == 0 ? " ( " : " ; ")}{name} = "));
+            parts.Add(AttributeValue(row.Name, name, value));
+        }
+        while (attributes.MoveNext());
+        parts.Add(new(" )"));
+        return parts.Any(part => part.Attribute is not null)
+            ? row with { Inline = parts, IsAttributeSuffix = true }
+            : row with { Suffix = string.Concat(parts.Select(part => part.Text)) };
+    }
+
+    private static PreviewRow NamedValue(string name, string value, string? filename = null, bool isPlaceholder = false)
+    {
+        var part = AttributeValue(filename, name, value);
+        var source = filename is null ? "" : $" (From: {filename})";
+        return part.Attribute is null ? new("", $"{name} = {part.Text}{source}", IsPlaceholder: isPlaceholder)
+            : new("", $"{name} = ", IsPlaceholder: isPlaceholder) { Inline = [part, new(source)] };
+    }
 
     public static IEnumerable<PreviewRow> Groups(NodeResult result)
     {
@@ -61,21 +107,22 @@ internal static class PreviewTree
         if (result.Error is { } error)
             yield return new("", error);
         else if (result.Scalar is { } scalar)
-            yield return new("", result.ScalarName is { } name ? $"{name} = {Display(scalar)}" : Display(scalar));
+            yield return result.ScalarName is { } name ? NamedValue(name, scalar) : new("", Display(scalar));
         else if (result.Series is { } series)
         {
             if (series.Rows.Count == 0)
                 yield return new("", "No per-file values");
             foreach (var row in series.Rows.Where(row => row.IsPlaceholderVisible).OrderByDescending(row => row.IsPlaceholder))
-                yield return new("", $"{series.Name} = {Display(row.DisplayValue)} (From: {Path.GetFileName(row.SourcePath)})",
-                    IsPlaceholder: row.IsPlaceholder);
+                yield return NamedValue(series.Name, row.DisplayValue, Path.GetFileName(row.SourcePath), row.IsPlaceholder);
         }
     }
 
     // Paths may include planned outputs that do not exist yet.
-    public static IReadOnlyList<PreviewRow> Format(IReadOnlyList<string> paths, IReadOnlySet<string>? planned = null,
-        IReadOnlyList<string>? removals = null, Func<string, int, bool, string>? suffix = null,
-        Func<int, bool>? plannedAt = null, Func<int, int>? displayPosition = null, Func<int, bool, bool>? placeholderAt = null)
+    public static IReadOnlyList<PreviewRow> Format(IReadOnlyList<string> paths) => Format(paths, null, null, null, null, null);
+
+    private static IReadOnlyList<PreviewRow> Format(IReadOnlyList<string> paths,
+        IReadOnlyList<string>? removals, Func<string, int, bool, PreviewRow, PreviewRow>? decorate,
+        Func<int, bool>? plannedAt, Func<int, int>? displayPosition, Func<int, bool, bool>? placeholderAt)
     {
         var outputCount = paths.Count;
         if (removals is { Count: > 0 })
@@ -117,10 +164,11 @@ internal static class PreviewTree
         {
             var isOutput = row.Position > 0 && row.Position <= outputCount;
             var isRemoval = row.Position > outputCount;
-            lines.Add(new(reordered && isOutput ? $"{row.Prefix}[{displayPosition?.Invoke(row.Position - 1) ?? row.Position}] " : row.Prefix, row.Name,
-                isOutput && (plannedAt?.Invoke(row.Position - 1) ?? planned?.Contains(paths[row.Position - 1])) == true, IsRemoved: isRemoval,
-                Suffix: row.Position == 0 ? "" : suffix?.Invoke(paths[row.Position - 1], isRemoval ? row.Position - outputCount - 1 : row.Position - 1, isRemoval) ?? "",
-                IsPlaceholder: row.Position != 0 && IsPlaceholder(row.Position - 1)));
+            var line = new PreviewRow(reordered && isOutput ? $"{row.Prefix}[{displayPosition?.Invoke(row.Position - 1) ?? row.Position}] " : row.Prefix, row.Name,
+                isOutput && plannedAt?.Invoke(row.Position - 1) == true, IsRemoved: isRemoval,
+                IsPlaceholder: row.Position != 0 && IsPlaceholder(row.Position - 1));
+            lines.Add(row.Position == 0 || decorate is null ? line
+                : decorate(paths[row.Position - 1], isRemoval ? row.Position - outputCount - 1 : row.Position - 1, isRemoval, line));
         }
         return lines;
     }

@@ -2,6 +2,7 @@ namespace NodeDir.Core;
 
 internal static class RemoveNode
 {
+    private const string CopyChanged = "The source or related copy changed after Copy. The source was not removed.";
 
     public static NodeDefinition Definition { get; } = new("remove", "Remove", "Permanently delete selected files on Run",
         PortType.Files, PortType.Files, [], Evaluate, HasEffects: true,
@@ -55,6 +56,10 @@ internal static class RemoveNode
                 if (context.IsCurrent?.Invoke(file) == false || context.Preview?.IsVacated(file) == true)
                     throw new IOException("The selected file was already changed by an earlier node.");
                 var copy = input.RelatedFiles?.GetValueOrDefault(file);
+                // A fresh selection from an in-place writer does not refresh Copy's witness.
+                if (copy is not null && context.Preview is not null && OperatingSystem.IsWindows() &&
+                    input.RelatedEpochFor(file) is { } copyEpoch && context.IsCurrentAtEpoch?.Invoke(file, copyEpoch) == false)
+                    throw new IOException(CopyChanged);
                 var copyKey = copy is null ? null : Path.Combine(FileEntryKeys.GetPreviewFolderKey(Path.GetDirectoryName(copy)!), Path.GetFileName(copy));
                 var plannedCopy = input.PlannedRelatedSources?.Contains(file) == true;
                 if (context.CheckWatchDestination is { } checkDestination)
@@ -119,7 +124,7 @@ internal static class RemoveNode
         var current = FileIdentity.Read(source, allowReadOnly: false);
         using var destination = copy is null ? null : FileIdentity.OpenStable(copy);
         if (destination is not null && (witness is null || witness.Source != current || witness.Destination != FileIdentity.Read(destination)))
-            throw new IOException("The source or related copy changed after Copy. The source was not removed.");
+            throw new IOException(CopyChanged);
         FileIdentity.Delete(source);
         // Close the source before releasing the hold on its verified copy.
         source.Dispose();

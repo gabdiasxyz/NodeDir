@@ -1,0 +1,25 @@
+{
+  "version": 4,
+  "options": {},
+  "graph": {
+    "nodes": [
+      {
+        "kind": "subnet", "name": "Prepend Text", "templateId": "prepend-text", "parameters": {"text": "", "extra": ""},
+        "network": {
+          "nodes": [
+            {"kind": "input", "x": 0, "y": 0, "parameters": {}, "port": {"id": "text", "label": "Text", "type": "String", "parameter": {"id": "text", "label": "Text", "type": "String", "defaultValue": "", "multiline": true, "acceptsSeries": true}}},
+            {"kind": "input", "x": 0, "y": 95, "parameters": {}, "port": {"id": "extra", "label": "Prefix", "type": "String", "parameter": {"id": "extra", "label": "Prefix", "type": "String", "defaultValue": "", "multiline": true}}},
+            {"kind": "concat", "x": 235, "y": 0, "parameters": {"value": "", "right": ""}},
+            {"kind": "output", "x": 480, "y": 0, "parameters": {}, "port": {"id": "result", "label": "Result", "type": "String"}}
+          ],
+          "links": [
+            {"from": 0, "to": 2, "source": "port", "target": "right"},
+            {"from": 1, "to": 2, "source": "port", "target": "value"},
+            {"from": 2, "to": 3, "source": "value", "target": "port"}
+          ]
+        }
+      }
+    ],
+    "links": []
+  }
+}

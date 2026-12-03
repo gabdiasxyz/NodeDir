@@ -30,7 +30,10 @@ public static class SubnetTemplate
         new Template(FindDuplicatesPaletteEntry, "FindDuplicates"),
         new Template(GoRecursivePaletteEntry, "GoRecursive"),
         Condition("is-blank", "Is Blank", "Check whether text is empty or contains only whitespace", "IsBlank"),
-        Condition("all-true", "All True", "Return one Boolean: false if any real value is false; true for an empty list", "AllTrue")
+        Condition("all-true", "All True", "Return one Boolean: false if any real value is false; true for an empty list", "AllTrue"),
+        Text("prepend-text", "Prepend Text", "Add a prefix before each text value", "PrependText"),
+        Text("append-text", "Append Text", "Add a suffix after each text value", "AppendText"),
+        Text("trim-whitespace", "Trim Whitespace", "Remove whitespace at the start and end only", "TrimWhitespace")
     }.ToDictionary(template => template.Entry.Id);
 
     internal static IEnumerable<NodeDefinition> PaletteEntries => Templates.Values.Select(template => template.Entry);
@@ -41,6 +44,10 @@ public static class SubnetTemplate
 
     private static Template Condition(string id, string name, string description, string resource) =>
         new(new("template:" + id, name, description, null, PortType.Boolean, [],
+            _ => throw new InvalidOperationException("Insert the subnet template first.")), resource);
+
+    private static Template Text(string id, string name, string description, string resource) =>
+        new(new("template:" + id, name, description, null, PortType.String, [],
             _ => throw new InvalidOperationException("Insert the subnet template first.")), resource);
 
     public static SavedNode Move() => Load("Move");

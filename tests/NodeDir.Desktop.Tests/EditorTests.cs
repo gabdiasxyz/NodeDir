@@ -542,6 +542,171 @@ public sealed class EditorTests
     });
 
     [Fact]
+    public Task PreviewViewButtonsInspectIndividualValuesAndReturnToTheSameList() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-attribute-view-");
+        var window = new MainWindow();
+        try
+        {
+            var source = folder.CreateSubdirectory("source");
+            var file = Path.Combine(source.FullName, "sample.json");
+            var contents = " \t{\u000D\n  \"markup\": \"<Button>" + new string('x', 65) + "</Button>\"\n}\u000D \t";
+            contents += new string('\n', 100);
+            File.WriteAllText(file, contents);
+            var graph = new WorkflowGraph();
+            var goTo = graph.Add(NodeKind.GoTo);
+            goTo.Value = "source";
+            var read = graph.Add("read-text");
+            Assert.Equal("Text", read.Fields.Single().Value);
+            Assert.Equal(PortType.String, read.OutputPort("text")!.Type);
+            Assert.True(graph.Connect(goTo.Output, read.Input));
+            var previous = read;
+            foreach (var (name, value) in new[] { ("FortyOne", new string('b', 41)), ("Forty", new string('a', 40)), ("Small", "a\u000D\nb") })
+            {
+                var set = graph.Add("set-attribute");
+                set.Fields.Single(field => field.Definition.Id == "attribute").Value = name;
+                set.Fields.Single(field => field.Definition.Id == "type").Value = "String";
+                set.Value = value;
+                Assert.True(graph.Connect(previous.Output, set.Input));
+                previous = set;
+            }
+            var group = graph.Add("group");
+            Assert.True(graph.Connect(previous.Output, group.Input));
+            var series = graph.Add("rename-attribute");
+            series.Fields.Single().Value = "Body";
+            Assert.True(graph.Connect(read.OutputPort("text")!, series.Input));
+            var path = Path.Combine(folder.FullName, "read.ndir");
+            ProjectFile.Save(path, graph, new(), folder.FullName);
+            var otherPath = Path.Combine(folder.FullName, "other.ndir");
+            ProjectFile.Save(otherPath, new WorkflowGraph(), new(), folder.FullName);
+
+            window.OpenProject(path);
+            window.Show();
+            var active = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+            var manual = Assert.IsType<MenuItem>(window.FindName("RunButton"));
+            editor.SelectedItem = active.Nodes[^2];
+            manual.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            PumpUntil(window.Dispatcher, () => list.Items.Cast<PreviewRow>().Any(row => row.Name == "sample.json"));
+            window.UpdateLayout();
+
+            var header = Assert.IsType<TextBlock>(window.FindName("PreviewAttributeHeader"));
+            var body = Assert.IsType<TextBox>(window.FindName("PreviewAttributeText"));
+            var back = Assert.IsType<Button>(window.FindName("PreviewAttributeBack"));
+            var views = ViewButtons();
+            Assert.Equal(2, views.Length);
+            Assert.All(views.Append(back), button =>
+            {
+                Assert.True(button.Focusable);
+                Assert.True(button.IsTabStop);
+                var hover = Assert.Single(button.Style.Triggers.OfType<Trigger>(), trigger => trigger.Property == UIElement.IsMouseOverProperty);
+                var hoverSetter = Assert.IsType<Setter>(Assert.Single(hover.Setters));
+                Assert.Equal(Control.FontWeightProperty, hoverSetter.Property);
+                Assert.Equal(FontWeights.Bold, hoverSetter.Value);
+                Assert.Contains(button.Style.Setters.OfType<Setter>(), setter => setter.Property == FrameworkElement.FocusVisualStyleProperty && setter.Value is Style);
+            });
+            var displayed = string.Concat(VisualDescendants(list).OfType<TextBlock>().Select(text => text.Text));
+            Assert.Contains("Forty = " + new string('a', 40), displayed);
+            Assert.Contains("Small = a" + (char)92 + "r" + (char)92 + "nb", displayed);
+            Assert.DoesNotContain(new string('b', 41), displayed);
+
+            list.SelectedItem = Assert.Single(list.Items.Cast<PreviewRow>(), row => row.Name == "sample.json");
+            var selected = list.SelectedItem;
+            var items = list.ItemsSource;
+            Click(Assert.Single(views, button => System.Windows.Automation.AutomationProperties.GetName(button) == "View Text from sample.json"));
+            Assert.True(back.IsVisible);
+            Assert.False(list.IsVisible);
+            Assert.Equal("sample.json, attribute: Text", header.Text);
+            Assert.Equal(contents, body.Text);
+            Assert.True(body.IsReadOnly);
+            window.UpdateLayout();
+            Assert.True(body.ExtentHeight > body.ViewportHeight);
+            Click(back);
+            Assert.True(list.IsVisible);
+            Assert.Same(items, list.ItemsSource);
+            Assert.Same(selected, list.SelectedItem);
+            Click(Assert.Single(views, button => System.Windows.Automation.AutomationProperties.GetName(button) == "View FortyOne from sample.json"));
+            Assert.Equal("sample.json, attribute: FortyOne", header.Text);
+            Assert.Equal(new string('b', 41), body.Text);
+
+            editor.SelectedItem = active.Nodes[^1];
+            Assert.True(list.IsVisible);
+            window.UpdateLayout();
+            Click(Assert.Single(ViewButtons()));
+            Assert.Equal("sample.json, attribute: Body", header.Text);
+            Assert.Equal(contents, body.Text);
+            File.WriteAllText(file, "refreshed");
+            manual.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            PumpUntil(window.Dispatcher, () => list.Items.Cast<PreviewRow>().Any(row => row.Name.Contains("refreshed")));
+            Assert.True(list.IsVisible);
+            Assert.Empty(body.Text);
+
+            editor.SelectedItem = active.Nodes[^2];
+            window.UpdateLayout();
+            Click(Assert.Single(ViewButtons()));
+            Assert.False(list.IsVisible);
+            window.OpenProject(otherPath);
+            Assert.True(list.IsVisible);
+            Assert.Empty(body.Text);
+            Assert.False(back.IsVisible);
+
+            Button[] ViewButtons() => VisualDescendants(list).OfType<Button>().Where(button => Equals(button.Content, "[View]")).ToArray();
+            static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }
+        finally { window.Close(); folder.Delete(recursive: true); }
+    });
+
+    [Fact]
+    public Task ReplaceTextShowsPlannedAndCompletedOverwritesInTheCorrectMode() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-replace-preview-");
+        var window = new MainWindow();
+        try
+        {
+            var source = folder.CreateSubdirectory("source");
+            var file = Path.Combine(source.FullName, "sample.json");
+            File.WriteAllText(file, "original");
+            var replacement = "header\n" + new string('x', 60) + "\nfooter";
+            var graph = new WorkflowGraph();
+            var goTo = graph.Add(NodeKind.GoTo);
+            goTo.Value = "source";
+            var set = graph.Add("set-attribute");
+            set.Fields.Single(field => field.Definition.Id == "attribute").Value = "Edited";
+            set.Value = replacement;
+            var writer = graph.Add("replace-text");
+            writer.Fields.Single().Value = "Edited";
+            Assert.True(graph.Connect(goTo.Output, set.Input));
+            Assert.True(graph.Connect(set.Output, writer.Input));
+            var path = Path.Combine(folder.FullName, "editing.ndir");
+            ProjectFile.Save(path, graph, new(), folder.FullName);
+            window.OpenProject(path);
+            window.Show();
+            var active = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+            editor.SelectedItem = active.Nodes[^1];
+            Assert.IsType<MenuItem>(window.FindName("RunButton")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            PumpUntil(window.Dispatcher, () => list.Items.Cast<PreviewRow>().Any(row => row.Name == "sample.json"));
+            window.UpdateLayout();
+            Assert.Equal("1 file to overwrite on Run", Assert.IsType<TextBlock>(window.FindName("PreviewStatus")).Text);
+            Assert.Contains("1 non-.txt file will be overwritten on Run", Assert.IsType<TextBlock>(window.FindName("PreviewMessage")).Text);
+            var view = Assert.Single(VisualDescendants(list).OfType<Button>(), button => Equals(button.Content, "[View]"));
+            view.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.Equal(replacement, Assert.IsType<TextBox>(window.FindName("PreviewAttributeText")).Text);
+            Assert.Equal("original", File.ReadAllText(file));
+
+            var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
+            run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            PumpUntil(window.Dispatcher, () => run.IsEnabled && list.Items.Cast<PreviewRow>().Any(row => row.Name == "sample.json"));
+            Assert.Equal(replacement, File.ReadAllText(file));
+            Assert.Equal("1 file overwritten", Assert.IsType<TextBlock>(window.FindName("PreviewStatus")).Text);
+            Assert.DoesNotContain("will be overwritten on Run", Assert.IsType<TextBlock>(window.FindName("PreviewMessage")).Text);
+        }
+        finally { window.Close(); folder.Delete(recursive: true); }
+    });
+
+    [Fact]
     public Task PreviewTemplateDimsBothSyntheticMoveEffectColorsWithoutDimmingRealRows() => RunOnSta(() =>
     {
         var window = new MainWindow(new WatchFolderPlaceholderPreferences("same.txt"));
@@ -2431,7 +2596,13 @@ public sealed class EditorTests
     [InlineData("All True", "template:all-true", true)]
 
     [InlineData("Is Blank", "template:is-blank", true)]
-    public Task ConditionPaletteInsertsCardsWithTheirOwnIcons(string label, string iconId, bool subnet) => RunOnSta(() =>
+    [InlineData("Replace Text", "replace-text", false)]
+    [InlineData("Replace Match", "replace-match", false)]
+    [InlineData("Regex Replace", "regex-replace", false)]
+    [InlineData("Prepend Text", "template:prepend-text", true)]
+    [InlineData("Append Text", "template:append-text", true)]
+    [InlineData("Trim Whitespace", "template:trim-whitespace", true)]
+    public Task PaletteInsertsCardsWithTheirOwnIcons(string label, string iconId, bool subnet) => RunOnSta(() =>
     {
         var window = new MainWindow { ShowActivated = false, Left = -10000, Top = -10000 };
         try
@@ -2457,7 +2628,7 @@ public sealed class EditorTests
             if (subnet)
             {
                 Assert.True(card.Network!.Nodes.Count >= 3);
-                Assert.Equal(NodeDir.Core.PortType.Boolean, card.Output.Type);
+                Assert.Equal(iconId is "template:all-true" or "template:is-blank" ? PortType.Boolean : PortType.String, card.Output.Type);
             }
         }
         finally
@@ -2465,6 +2636,49 @@ public sealed class EditorTests
             if (window.DataContext is WorkflowGraph { Nodes.Count: > 0 })
                 ClickAction(window, "Undo");
             window.Close();
+        }
+    });
+
+    [Fact]
+    public Task TextEditingCardsBindMultilineFieldsAndTypedConnections() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-text-fields-");
+        var window = new MainWindow { ShowActivated = false, Left = -10000, Top = -10000 };
+        try
+        {
+            var graph = new WorkflowGraph();
+            var read = graph.Add("read-text", new Point(20, 20));
+            var replace = graph.Add("replace-match", new Point(240, 20));
+            var writer = graph.Add("replace-text", new Point(450, 20));
+            Assert.True(graph.Connect(read.Output, writer.Input));
+            Assert.False(graph.Connect(replace.Output, writer.Input));
+            Assert.True(graph.Connect(read.OutputPort("text")!, replace.ValuePort));
+            Assert.False(graph.Connect(read.Output, Field("replacement").Port));
+            var path = Path.Combine(folder.FullName, "editing.ndir");
+            ProjectFile.Save(path, graph, new(), folder.FullName);
+            window.OpenProject(path);
+            window.Show();
+            graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            replace = graph.Nodes[1];
+            writer = graph.Nodes[2];
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            NodeParameterTextBox? FindBox(string key) => VisualDescendants(editor).OfType<NodeParameterTextBox>()
+                .FirstOrDefault(box => ReferenceEquals(box.DataContext, Field(key)));
+            PumpUntil(window.Dispatcher, () => FindBox("replacement") is not null);
+            var box = Assert.IsType<NodeParameterTextBox>(FindBox("replacement"));
+            Assert.True(box.AcceptsReturn);
+            box.SetCurrentValue(TextBox.TextProperty, "line one\nline two");
+            Assert.Equal("line one\nline two", Field("replacement").Value);
+            Assert.False(Assert.IsType<NodeParameterTextBox>(FindBox("value")).IsEnabled);
+            Assert.Equal("Text", writer.Fields.Single().Value);
+
+            NodeField Field(string key) => replace.Fields.Single(field => field.Definition.Id == key);
+        }
+        finally
+        {
+            ClickAction(window, "Undo");
+            window.Close();
+            folder.Delete(recursive: true);
         }
     });
 
@@ -2567,7 +2781,8 @@ public sealed class EditorTests
                 !node.Id.StartsWith("for-loop-", StringComparison.Ordinal))
             .Concat(NodePaletteCatalog.LoopEntries).Select(node => node.Id)
             .Concat([SubnetTemplate.MovePaletteId, SubnetTemplate.HasFilesPaletteId, SubnetTemplate.FindDuplicatesPaletteId,
-                SubnetTemplate.GoRecursivePaletteId, "template:is-blank", "template:all-true"]);
+                SubnetTemplate.GoRecursivePaletteId, "template:is-blank", "template:all-true", "template:append-text",
+                "template:prepend-text", "template:trim-whitespace"]);
         var folders = NodePaletteCatalog.Folders;
         Assert.Equal(expected.Order(StringComparer.Ordinal),
             folders.SelectMany(folder => folder.Nodes).Select(node => node.Id).Order(StringComparer.Ordinal));
@@ -3547,7 +3762,7 @@ public sealed class EditorTests
                     Assert.NotNull(Assert.IsType<Image>(caption.FindName("ApplicationIcon")).Source);
                     Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(caption.FindName("TitleText")).FontWeight);
                     var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
-                    Assert.Equal("NodeDir version 0.0.025", message.Text);
+                    Assert.Equal("NodeDir version 0.0.026", message.Text);
                     Assert.Equal(FontWeights.Normal, message.FontWeight);
                     var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
                     Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);
