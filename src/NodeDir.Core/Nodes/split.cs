@@ -5,23 +5,25 @@ namespace NodeDir.Core;
 
 internal static class SplitNode
 {
-    public const string Matched = "matched", Unmatched = "unmatched";
+    public const string Id = "split", Expression = "value", Condition = "condition", Matched = "matched", Unmatched = "unmatched";
 
-    public static NodeDefinition Definition { get; } = new("split", "Split", "Partition by a named attribute; placeholders can also use basic path properties",
-        PortType.Files, PortType.Files, [new("value", "CONDITION", PortType.String, "")], Evaluate,
+    public static NodeDefinition Definition { get; } = new(Id, "Split", "Partition files by connected Booleans or by a named attribute expression",
+        PortType.Files, PortType.Files, [new(Expression, "CONDITION", PortType.String, "", Connectable: false)], Evaluate,
+        ExtraInputs: [new(Condition, "Boolean", PortType.Boolean)],
         PrimaryOutput: new(Matched, "Matched", PortType.Files), ExtraOutputs: [new(Unmatched, "Unmatched", PortType.Files)]);
 
     private static NodeResult Evaluate(NodeContext context)
     {
-        if (context.Input is null)
+        if (context.Input is not { } input)
             return new([], "Connect a file list to Split.");
-        var parts = context.Value("value").Trim().Split((char[]?)null, 3, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (context.ExtraInputs?.GetValueOrDefault(Condition) is { } condition)
+            return EvaluateBoolean(context, input, condition);
+        var parts = context.Value(Expression).Trim().Split((char[]?)null, 3, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (parts is not [var property, var op, var value] || op is not ("==" or "!=" or ">" or ">=" or "<" or "<=" or "contains" or "matches"))
             return new([], "Use PROPERTY OPERATOR VALUE. Operators: ==, !=, >, >=, <, <=, contains, matches.");
         if (value.Length >= 2 && value[0] == '"' && value[^1] == '"')
             value = value[1..^1];
 
-        var input = context.Input;
         var rows = context.ReadFileRows();
         var hasRealAttribute = input.HasRealAttribute(property);
         var intrinsic = PlaceholderFile.SupportsPathProperty(property);
@@ -78,11 +80,77 @@ internal static class SplitNode
         var warning = missing ? $"Files missing '{property}' were sent to Unmatched." : null;
         var unknownWarning = unknownForReal ? $"{unknown} Real files were not routed." : null;
         var sampleWarning = invalidSample ? "Some placeholder values could not be compared and were not routed." : null;
-        return context.SelectionRows(rows, matched, warning, unknownWarning, sampleWarning) with
-        {
-            Ports = new Dictionary<string, NodeResult> { [Unmatched] = context.SelectionRows(rows, unmatched, warning, unknownWarning, sampleWarning) }
-        };
+        return Partition(context, rows, matched, unmatched, warning, unknownWarning, sampleWarning);
     }
+
+    private static NodeResult EvaluateBoolean(NodeContext context, NodeResult input, NodeResult condition)
+    {
+        var rows = context.ReadFileRows();
+        if (condition.Series is not { } series)
+        {
+            if (!bool.TryParse(condition.Scalar, out var flag))
+                return new([], "Split needs a Boolean value or a per-file Boolean series.");
+            return Partition(context, rows, flag ? rows : [], flag ? [] : rows);
+        }
+
+        // Do not fold filename case: different entries can differ only by case. Matching a
+        // different spelling conservatively requires reading values from the same selection.
+        var uniqueFiles = new Dictionary<string, ValueRow?>(StringComparer.Ordinal);
+        var occurrences = new Dictionary<object, ValueRow?>();
+        var placeholders = new Dictionary<object, ValueRow?>();
+        foreach (var row in series.Rows)
+        {
+            context.CancellationToken.ThrowIfCancellationRequested();
+            if (row.IsPlaceholder)
+                AddUnique(placeholders, row.PlaceholderOccurrence, row);
+            else if (row.FileOccurrence is { } occurrence)
+                AddUnique(occurrences, occurrence, row);
+            else
+                AddUnique(uniqueFiles, row.SourcePath, row);
+        }
+
+        var matched = new List<int>();
+        var unmatched = new List<int>();
+        var missing = false;
+        var unassociatedSamples = false;
+        foreach (var index in rows)
+        {
+            context.CancellationToken.ThrowIfCancellationRequested();
+            var path = input.Files[index];
+            var sample = input.PlaceholderAt(index);
+            var row = sample is not null ? placeholders.GetValueOrDefault(sample.Occurrence)
+                : input.FileOccurrenceAt(index) is { } occurrence ? occurrences.GetValueOrDefault(occurrence)
+                : uniqueFiles.GetValueOrDefault(path);
+            if (row is null || !StringComparer.Ordinal.Equals(path, row.SourcePath))
+            {
+                if (sample is null)
+                    return new([], $"No unambiguous Boolean row for '{Path.GetFileName(path)}'. Use conditions from the same file selection.");
+                unassociatedSamples = true;
+                continue;
+            }
+            if (sample is null && context.IsCurrentAtEpoch?.Invoke(row.SourcePath, series.SourceEpoch) == false)
+                return new([], $"The Boolean value's source file '{Path.GetFileName(path)}' is no longer current. Read the values again from the selected files.");
+            if (row.Value is not (null or bool))
+                return new([], "Split needs a Boolean value or a per-file Boolean series.");
+            missing |= row.Value is null;
+            (row.Value is true ? matched : unmatched).Add(index);
+        }
+        return Partition(context, rows, matched, unmatched,
+            missing ? "Files missing a Boolean value were sent to Unmatched." : null,
+            unassociatedSamples ? "Some placeholder occurrences have no corresponding Boolean row and were not routed." : null);
+
+        static void AddUnique<TKey>(Dictionary<TKey, ValueRow?> index, TKey? key, ValueRow row) where TKey : class
+        {
+            if (key is not null && !index.TryAdd(key, row))
+                index[key] = null;
+        }
+    }
+
+    private static NodeResult Partition(NodeContext context, IReadOnlyList<int> rows, IReadOnlyList<int> matched,
+        IReadOnlyList<int> unmatched, params string?[] warnings) => context.SelectionRows(rows, matched, warnings) with
+    {
+        Ports = new Dictionary<string, NodeResult> { [Unmatched] = context.SelectionRows(rows, unmatched, warnings) }
+    };
 
     private static bool Matches(IComparable actual, string op, string expected, Regex? regex)
     {

@@ -8,6 +8,55 @@ public sealed class ValueTests
 {
     private static string Folder => Path.GetTempPath();
 
+    private sealed class PredicateFixture : IDisposable
+    {
+        private readonly DirectoryInfo _folder = Directory.CreateTempSubdirectory();
+        public string Path => _folder.FullName;
+        public void Dispose() => _folder.Delete(recursive: true);
+    }
+
+    private static SavedNode LoadConditionTemplate(string id)
+    {
+        using var stream = typeof(SubnetTemplate).Assembly.GetManifestResourceStream($"NodeDir.{id}.ndir");
+        Assert.NotNull(stream);
+        using var reader = new StreamReader(stream);
+        return ProjectFile.Parse(reader.ReadToEnd()).Graph.Nodes.Single();
+    }
+
+    [Theory]
+    [InlineData("IsBlank", "", "true")]
+    [InlineData("IsBlank", " \t\r\n", "true")]
+    [InlineData("IsBlank", " x ", "false")]
+    public void EditableIsBlankTemplateMatchesEmptyAndWhitespaceOnly(string template, string text, string expected)
+    {
+        var node = LoadConditionTemplate(template);
+        var graph = new GraphData([node with { Parameters = new() { ["text"] = text } }], []);
+        Assert.Equal(expected, WorkflowRunner.Preview(graph, Folder, Folder)[0].Scalar);
+    }
+
+    [Theory]
+    [InlineData("contains", "search", "a.b", "A.B", "true")]
+    [InlineData("contains", "search", "a.b", "axb", "false")]
+    [InlineData("starts-with", "search", "a[", "A[bc", "true")]
+    [InlineData("starts-with", "search", "a[", "xA[", "false")]
+    [InlineData("ends-with", "search", ".txt", "FILE.TXT", "true")]
+    [InlineData("ends-with", "search", ".txt", "file.txt\n", "false")]
+    [InlineData("regex-match", "pattern", "^a*", "bbb", "true")]
+    [InlineData("regex-match", "pattern", "^a+$", "bbb", "false")]
+    [InlineData("regex-match", "pattern", "[", "bbb", null)]
+    public void TextPredicatesReturnBooleanInsteadOfACapture(string kind, string setting, string query, string text, string? expected)
+    {
+        var graph = new GraphData([new(kind, 0, 0, new() { ["value"] = text, [setting] = query })], []);
+        foreach (var result in new[] { WorkflowRunner.Preview(graph, Folder, Folder)[0], WorkflowRunner.Run(graph, Folder, Folder)[0] })
+        {
+            Assert.Equal(expected, result.Scalar);
+            if (expected is null)
+                Assert.Contains("Invalid regular expression", result.Error);
+            else
+                Assert.Null(result.Error);
+        }
+    }
+
     [Theory]
     [InlineData("is-string", PortType.String, "123", "true")]
     [InlineData("is-string", PortType.Number, "123", "false")]
@@ -32,6 +81,66 @@ public sealed class ValueTests
             Assert.Equal(expected, results[1].Scalar);
             Assert.Equal(expected == "true" ? "false" : "true", results[2].Scalar);
         }
+    }
+
+    [Fact]
+    public void RegexMatchReportsAStandardRegexTimeout()
+    {
+        var graph = new GraphData([new("regex-match", 0, 0, new() { ["value"] = new string('a', 50000) + "!", ["pattern"] = @"\A(a+)+\z" })], []);
+        Assert.Contains("took too long to match", WorkflowRunner.Preview(graph, Folder, Folder)[0].Error);
+    }
+
+    [Theory]
+    [InlineData("", "false", "true")]
+    [InlineData("true", "true", "true")]
+    [InlineData("false", "false", "false")]
+    [InlineData("true,?", "true", null)]
+    [InlineData("false,?", null, "false")]
+    [InlineData("?", null, null)]
+    public void BooleanReductionsDistinguishMissingFromFalse(string flags, string? any, string? all)
+    {
+        using var folder = new PredicateFixture();
+        var nodes = new List<SavedNode>();
+        var links = new List<SavedLink>();
+        int Add(string kind, Dictionary<string, string> parameters)
+        {
+            nodes.Add(new(kind, 0, 0, parameters));
+            return nodes.Count - 1;
+        }
+        var values = flags.Length == 0 ? new[] { "?" } : flags.Split(',');
+        var last = -1;
+        for (var i = 0; i < values.Length; i++)
+        {
+            var dir = Directory.CreateDirectory(Path.Combine(folder.Path, i.ToString(CultureInfo.InvariantCulture)));
+            if (flags.Length > 0)
+                File.WriteAllText(Path.Combine(dir.FullName, $"{i}.txt"), "");
+            var file = Add("goto", new() { ["value"] = dir.FullName });
+            if (values[i] != "?")
+            {
+                links.Add(new(file, file + 1, "files", "files"));
+                file = Add("set-attribute", new() { ["attribute"] = "Flag", ["type"] = "Boolean", ["value"] = values[i] });
+            }
+            if (last >= 0)
+            {
+                var append = Add("file-set-operations", new());
+                links.Add(new(last, append, "files", "files"));
+                links.Add(new(file, append, "files", "files-b"));
+                file = append;
+            }
+            last = file;
+        }
+        var read = Add("read-attribute", new() { ["attribute"] = "Flag", ["type"] = "Boolean" });
+        var anyIndex = Add("any-true", new() { ["value"] = "false" });
+        var allIndex = nodes.Count;
+        nodes.Add(LoadConditionTemplate("AllTrue"));
+        links.Add(new(last, read, "files", "files"));
+        links.Add(new(read, anyIndex, "attribute", "value"));
+        links.Add(new(read, allIndex, "attribute", "flags"));
+        var results = WorkflowRunner.Preview(new([.. nodes], [.. links]), folder.Path, folder.Path);
+        Assert.Equal(any, results[anyIndex].Scalar);
+        Assert.Equal(all, results[allIndex].Scalar);
+        if (any is null) Assert.Contains("missing Boolean value", results[anyIndex].Error);
+        if (all is null) Assert.Contains("missing Boolean value", results[allIndex].Error);
     }
 
     [Fact]

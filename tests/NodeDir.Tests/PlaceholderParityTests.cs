@@ -5,6 +5,67 @@ namespace NodeDir.Tests;
 public class PlaceholderParityTests
 {
     [Fact]
+    public void BooleanSplitKeepsASameNameSampleSeparateFromTheRealWatchFile()
+    {
+        using var fixture = new Fixture();
+        var real = fixture.File("input", "sample.txt");
+        var folder = Path.GetDirectoryName(real)!;
+        var graph = new GraphData([Node("watch-folder", "input"), Set("set-attribute", "Tag", "real"),
+            Set("set-placeholder-attribute", "Tag", "sample"),
+            new("read-attribute", 0, 0, new() { ["attribute"] = "Tag", ["type"] = "String" }),
+            new("regex-match", 0, 0, new() { ["value"] = "", ["pattern"] = "^sample$" }),
+            new("rename-attribute", 0, 0, new() { ["attribute"] = "Sample" }), Node("split", "unused"),
+            Node("copy", "match"), Node("copy", "other")],
+            [new(0, 1, "files", "files"), new(1, 2, "files", "files"), new(2, 3, "files", "files"),
+                new(3, 4, "attribute", "value"), new(4, 5, "value", "input"), new(5, 6, "attribute", "condition"),
+                new(0, 6, "files", "files"), new(6, 7, "matched", "files"), new(6, 8, "unmatched", "files")]);
+        var preview = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root, watchPlaceholders: "sample.txt");
+        Assert.Null(preview[6].Error);
+        Assert.True(Assert.Single(preview[5].Series!.Rows, row => row.IsPlaceholder).Value is true);
+        Assert.Equal("Sample", preview[5].Series!.Name);
+        Assert.True(preview[7].IsPlaceholderAt(0));
+        Assert.False(preview[8].IsPlaceholderAt(0));
+        Assert.Single(preview[7].Files);
+        var destination = Path.Combine(fixture.Root, "other", "sample.txt");
+        Assert.Equal(destination, Assert.Single(preview[8].Files));
+        Assert.False(File.Exists(destination));
+        var run = new WorkflowEvaluation(fixture.Root, fixture.Root, execute: true, CancellationToken.None,
+            watch: new WatchRun(0, new NodeResult([real]).WithFileRoot(folder), [folder])).Evaluate(graph);
+        Assert.Empty(run[7].Files);
+        Assert.Equal(destination, Assert.Single(run[8].Files));
+        Assert.True(File.Exists(destination));
+        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "match")));
+    }
+
+    [Fact]
+    public void ARegexTimeoutOnAWatchSampleDoesNotBlockAConfirmedRealMatch()
+    {
+        using var fixture = new Fixture();
+        var real = fixture.File("input", "sample.txt");
+        var folder = Path.GetDirectoryName(real)!;
+        var graph = new GraphData([Node("watch-folder", "input"), Set("set-attribute", "Text", "a"),
+            Set("set-placeholder-attribute", "Text", new string('a', 50000) + "!"),
+            new("read-attribute", 0, 0, new() { ["attribute"] = "Text", ["type"] = "String" }),
+            new("regex-match", 0, 0, new() { ["value"] = "", ["pattern"] = @"\A(a+)+\z" }),
+            Node("split", "unused"), Node("copy", "output")],
+            [new(0, 1, "files", "files"), new(1, 2, "files", "files"), new(2, 3, "files", "files"),
+                new(3, 4, "attribute", "value"), new(4, 5, "value", "condition"),
+                new(0, 5, "files", "files"), new(5, 6, "matched", "files")]);
+        var preview = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root, watchPlaceholders: "sample.txt");
+        Assert.Null(preview[4].Error);
+        Assert.Contains("took too long", preview[4].Warning);
+        Assert.Null(Assert.Single(preview[4].Series!.Rows, row => row.IsPlaceholder).Value);
+        var output = Path.Combine(fixture.Root, "output", "sample.txt");
+        Assert.Equal(output, Assert.Single(preview[6].Files));
+        Assert.False(preview[6].IsPlaceholderAt(0));
+        Assert.False(File.Exists(output));
+        var run = new WorkflowEvaluation(fixture.Root, fixture.Root, execute: true, CancellationToken.None,
+            watch: new WatchRun(0, new NodeResult([real]).WithFileRoot(folder), [folder])).Evaluate(graph);
+        Assert.Equal(output, Assert.Single(run[6].Files));
+        Assert.True(File.Exists(output));
+    }
+
+    [Fact]
     public void OrdinarySplitDoesNotAllowAnUndeclaredPathPropertyToDriveRemove()
     {
         using var fixture = new Fixture();

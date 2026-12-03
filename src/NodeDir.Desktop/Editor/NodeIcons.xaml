@@ -6,6 +6,31 @@
     <Pen x:Key="NodeIconStroke" Brush="{StaticResource NodeIcon}" Thickness="1.5"
          StartLineCap="Round" EndLineCap="Round" LineJoin="Round" />
 
+    <DrawingImage x:Key="NodeIcon.contains">
+        <DrawingImage.Drawing><GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,4 V12 M15,4 V12 M4,8 H12 M7,5 V11 M9,5 V11" /></DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.starts-with">
+        <DrawingImage.Drawing><GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,3 V13 M5,8 H14 M8,5 L5,8 L8,11" /></DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.ends-with">
+        <DrawingImage.Drawing><GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M14,3 V13 M2,8 H11 M8,5 L11,8 L8,11" /></DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.regex-match">
+        <DrawingImage.Drawing><GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M4,2 V9 M1,4 L7,7 M1,7 L7,4 M8,11 L11,14 L16,8" /></DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.rename-attribute">
+        <DrawingImage.Drawing><GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,13 L2,8 L10,0 L14,4 L6,12 Z M8,2 L12,6 M7,15 H15" /></DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.any-true">
+        <DrawingImage.Drawing><GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,3 H6 M2,8 H6 M2,13 H6 M9,8 L11,10 L15,5" /></DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.all-true">
+        <DrawingImage.Drawing><GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,3 L3,5 L6,1 M1,8 L3,10 L6,6 M1,13 L3,15 L6,11 M9,3 H15 M9,8 H15 M9,13 H15" /></DrawingImage.Drawing>
+    </DrawingImage>
+
+    <DrawingImage x:Key="NodeIcon.is-blank">
+        <DrawingImage.Drawing><GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M5,2 H2 V14 H5 M11,2 H14 V14 H11 M5,10 V11 H11 V10" /></DrawingImage.Drawing>
+    </DrawingImage>
     <DrawingImage x:Key="NodeIcon.for-each-in">
         <DrawingImage.Drawing><GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,1 V15 M6,5 L10,8 L6,11 M10,8 H15" /></DrawingImage.Drawing>
     </DrawingImage>
@@ -402,6 +427,15 @@
             <Trigger Property="Tag" Value="branch"><Setter Property="Source" Value="{StaticResource NodeIcon.branch}" /></Trigger>
             <Trigger Property="Tag" Value="throw-message"><Setter Property="Source" Value="{StaticResource NodeIcon.throw-message}" /></Trigger>
             <Trigger Property="Tag" Value="split"><Setter Property="Source" Value="{StaticResource NodeIcon.split}" /></Trigger>
+            <Trigger Property="Tag" Value="contains"><Setter Property="Source" Value="{StaticResource NodeIcon.contains}" /></Trigger>
+            <Trigger Property="Tag" Value="starts-with"><Setter Property="Source" Value="{StaticResource NodeIcon.starts-with}" /></Trigger>
+            <Trigger Property="Tag" Value="ends-with"><Setter Property="Source" Value="{StaticResource NodeIcon.ends-with}" /></Trigger>
+            <Trigger Property="Tag" Value="regex-match"><Setter Property="Source" Value="{StaticResource NodeIcon.regex-match}" /></Trigger>
+            <Trigger Property="Tag" Value="rename-attribute"><Setter Property="Source" Value="{StaticResource NodeIcon.rename-attribute}" /></Trigger>
+            <Trigger Property="Tag" Value="any-true"><Setter Property="Source" Value="{StaticResource NodeIcon.any-true}" /></Trigger>
+            <Trigger Property="Tag" Value="template:all-true"><Setter Property="Source" Value="{StaticResource NodeIcon.all-true}" /></Trigger>
+
+            <Trigger Property="Tag" Value="template:is-blank"><Setter Property="Source" Value="{StaticResource NodeIcon.is-blank}" /></Trigger>
             <Trigger Property="Tag" Value="file-set-operations"><Setter Property="Source" Value="{StaticResource NodeIcon.file-set-operations}" /></Trigger>
             <Trigger Property="Tag" Value="group"><Setter Property="Source" Value="{StaticResource NodeIcon.group}" /></Trigger>
             <Trigger Property="Tag" Value="group-set-operations"><Setter Property="Source" Value="{StaticResource NodeIcon.group-set-operations}" /></Trigger>

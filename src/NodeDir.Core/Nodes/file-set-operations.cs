@@ -157,6 +157,10 @@ internal static class FileSelectionCombiner
         FileRowAttributes? rows = null;
         var placeholders = selections.Any(input => input.Placeholders is not null) ? new List<PlaceholderFile?>() : null;
         var occurrences = placeholders is null ? null : new HashSet<object>();
+        var fileOccurrences = new List<object?>();
+        var firstByPath = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var seenOccurrences = new HashSet<object>();
+        var hasFileOccurrences = false;
         foreach (var input in selections)
         {
             if (input.RowAttributes is { } overrides)
@@ -181,6 +185,26 @@ internal static class FileSelectionCombiner
                         sample = sample with { Occurrence = new() };
                     placeholders.Add(sample);
                 }
+            for (var row = 0; row < input.Files.Count; row++)
+            {
+                if (input.IsPlaceholderAt(row))
+                {
+                    fileOccurrences.Add(null);
+                    continue;
+                }
+                var occurrence = input.FileOccurrenceAt(row);
+                var path = input.Files[row];
+                if (!firstByPath.TryAdd(path, fileOccurrences.Count))
+                {
+                    fileOccurrences[firstByPath[path]] ??= new();
+                    occurrence ??= new();
+                }
+                // An Append may repeat the very same upstream row.
+                if (occurrence is not null && !seenOccurrences.Add(occurrence))
+                    occurrence = new();
+                hasFileOccurrences |= occurrence is not null;
+                fileOccurrences.Add(occurrence);
+            }
             files.AddRange(input.Files);
             if (roots is not null)
                 roots.AddRange(input.FileRoots ?? Enumerable.Repeat<string?>(null, input.Files.Count));
@@ -196,7 +220,8 @@ internal static class FileSelectionCombiner
             PlannedRelatedSources = plannedRelatedSources,
             RelatedSourceEpochs = relatedEpochs,
             Attributes = attributes.ToDictionary(pair => pair.Key, pair => (IReadOnlyDictionary<string, IComparable>)pair.Value, StringComparer.OrdinalIgnoreCase),
-            RowAttributes = rows, FileRoots = roots, Placeholders = placeholders
+            RowAttributes = rows, FileRoots = roots, Placeholders = placeholders,
+            FileOccurrences = hasFileOccurrences ? fileOccurrences : null
         };
 
         void Collect(NodeResult input, IReadOnlyList<string> files)

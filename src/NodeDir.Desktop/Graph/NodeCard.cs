@@ -25,6 +25,7 @@ public sealed class NodeCard : INotifyPropertyChanged
         TemplateId = network is null ? null : node.TemplateId;
         Boundary = node.Port;
         LoopId = node.LoopId;
+        LegacySplitExpressionInput = node.LegacySplitExpressionInput;
         _variableType = node.VariableType;
         _hasConfigurablePorts = Definition.Parameters.Any(p => p.TypeSelector is not null) ||
             Definition.PrimaryInput?.ResolveType is not null || Definition.PrimaryOutput?.ResolveType is not null || Definition.ExtraOutputs?.Any(p => p.ResolveType is not null) == true;
@@ -38,16 +39,10 @@ public sealed class NodeCard : INotifyPropertyChanged
     public NodeDefinition Definition { get; }
     public WorkflowGraph? Network { get; }
     public string? TemplateId { get; }
-    public string IconId => TemplateId switch
-    {
-        SubnetTemplate.MoveTemplateId => SubnetTemplate.MovePaletteId,
-        SubnetTemplate.HasFilesTemplateId => SubnetTemplate.HasFilesPaletteId,
-        SubnetTemplate.FindDuplicatesTemplateId => SubnetTemplate.FindDuplicatesPaletteId,
-        SubnetTemplate.GoRecursiveTemplateId => SubnetTemplate.GoRecursivePaletteId,
-        _ => Definition.Id
-    };
+    public string IconId => SubnetTemplate.PaletteIconId(TemplateId) ?? Definition.Id;
     public BoundaryPort? Boundary { get; }
     internal Guid? LoopId { get; }
+    private bool LegacySplitExpressionInput { get; }
     internal bool EncodedFolderPath { get; set; }
     public bool IsVariable => Definition.HasVariableOutput;
     public bool HasFileInput => PlainInputs.Count > 0;
@@ -59,7 +54,8 @@ public sealed class NodeCard : INotifyPropertyChanged
     public IReadOnlyList<NodePort> Inputs { get; private set; } = [];
     public IReadOnlyList<NodePort> Outputs { get; private set; } = [];
     private IReadOnlyList<NodePort> PlainInputs { get; set; } = [];
-    public IEnumerable<NodePort> ExtraInputs => PlainInputs.Skip(1);
+    public IEnumerable<NodePort> ExtraInputs => PlainInputs.Skip(1).Where(port =>
+        Definition.Id != SplitNode.Id || port.Id != SplitNode.Condition);
     public IEnumerable<NodePort> ExtraOutputs => Outputs.Skip(1);
     public static IReadOnlyList<PortType> VariableTypes { get; } = [PortType.String, PortType.Number, PortType.Boolean];
     public PortType VariableType
@@ -99,20 +95,27 @@ public sealed class NodeCard : INotifyPropertyChanged
 
     private void ConfigurePorts(SavedNode node)
     {
-        Fields = GraphPorts.Describe(node).Parameters.Select(p =>
-            _fields.GetValueOrDefault(p.Id) is { } old && old.Definition == p ? old : new NodeField(this, p)).ToArray();
-        _fields = Fields.ToDictionary(f => f.Definition.Id);
         var inputs = GraphPorts.Inputs(node);
         PlainInputs = inputs.Where(p => p.Parameter is null).Select(p => Reuse(InputPort(p.Id), p, false)).ToArray();
+        Fields = GraphPorts.Describe(node).Parameters.Select(p =>
+        {
+            // Split keeps a text fallback and a Boolean wire with distinct saved IDs.
+            var input = Definition.Id == SplitNode.Id && p.Id == SplitNode.Expression
+                ? PlainInputs.Single(port => port.Id == SplitNode.Condition) : null;
+            return _fields.GetValueOrDefault(p.Id) is { } old && old.Definition == p && (input is null || old.Port == input)
+                ? old : new NodeField(this, p, input);
+        }).ToArray();
+        _fields = Fields.ToDictionary(f => f.Definition.Id);
         Inputs = [.. PlainInputs, .. Fields.Where(f => f.Definition.Connectable).Select(f => f.Port)];
         Outputs = GraphPorts.Outputs(node).Select(p => Reuse(OutputPort(p.Id), p, true)).ToArray();
 
         NodePort Reuse(NodePort? old, GraphPort p, bool output) => old is not null && old.Type == p.Type && old.Label == p.Label
-            ? old : new(this, p.Id, p.Type, output, p.Label, acceptsAnyType: p.AcceptsAnyType);
+            ? old : new(this, p.Id, p.Type, output, p.Label, acceptsAnyType: p.AcceptsAnyType, acceptsAnyValueType: p.AcceptsAnyValueType);
     }
 
     internal SavedNode CaptureNode() => new(Definition.Id, Location.X, Location.Y, CaptureParameters(), VariableType, EncodedFolderPath,
-        Network is null ? null : Definition.Name, Network?.CaptureData(), Boundary, TemplateId, LoopId);
+        Network is null ? null : Definition.Name, Network?.CaptureData(), Boundary, TemplateId, LoopId)
+        { LegacySplitExpressionInput = LegacySplitExpressionInput };
     internal Dictionary<string, string> CaptureParameters() => Fields.ToDictionary(field => field.Definition.Id, field => field.Value);
     internal void SetParameters(IReadOnlyDictionary<string, string> values)
     {
@@ -152,14 +155,15 @@ public sealed class NodeCard : INotifyPropertyChanged
     public NodePort DescendingPort => _fields["descending"].Port;
 }
 
-public sealed class NodeField(NodeCard node, NodeParameter definition) : INotifyPropertyChanged
+public sealed class NodeField(NodeCard node, NodeParameter definition, NodePort? input = null) : INotifyPropertyChanged
 {
     private string _value = definition.DefaultValue;
     public NodeParameter Definition { get; private set; } = definition;
     public bool HasChoices => Definition.Choices is not null;
     public string DisplayLabel => Definition.Label.ToUpperInvariant();
     public Func<string, Task<IReadOnlyList<string>>>? SuggestionSource { get; } = ParameterSuggestionSources.Resolve(definition.SuggestionSourceId);
-    public NodePort Port { get; } = new(node, definition.Id, definition.Type, Label: definition.Label,
+    public bool ShowsConnector => Definition.Connectable || input is not null;
+    public NodePort Port { get; } = input ?? new(node, definition.Id, definition.Type, Label: definition.Label,
         acceptsAnyValueType: definition.AcceptsAnyValueType);
     public bool IsBoolean => Definition.Type == PortType.Boolean;
     public bool CommitOnLostFocus => Definition.Id == "value" && node.UsesAutomaticPropertyType;

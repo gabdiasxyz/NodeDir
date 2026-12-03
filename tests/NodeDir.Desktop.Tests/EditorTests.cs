@@ -2421,6 +2421,53 @@ public sealed class EditorTests
         return args.Handled;
     }
 
+    [Theory]
+    [InlineData("Contains", "contains", false)]
+    [InlineData("Starts With", "starts-with", false)]
+    [InlineData("Ends With", "ends-with", false)]
+    [InlineData("Regex Match", "regex-match", false)]
+    [InlineData("Rename Attribute", "rename-attribute", false)]
+    [InlineData("Any True", "any-true", false)]
+    [InlineData("All True", "template:all-true", true)]
+
+    [InlineData("Is Blank", "template:is-blank", true)]
+    public Task ConditionPaletteInsertsCardsWithTheirOwnIcons(string label, string iconId, bool subnet) => RunOnSta(() =>
+    {
+        var window = new MainWindow { ShowActivated = false, Left = -10000, Top = -10000 };
+        try
+        {
+            window.Show();
+            window.UpdateLayout();
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var search = Assert.IsType<TextBox>(window.FindName("NodeSearch"));
+            var matches = Assert.IsType<ListBox>(window.FindName("NodeMatches"));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            window.OpenNodePalette(new Point(80, 100));
+            search.Text = label;
+            var entry = Assert.Single(matches.Items.Cast<NodeDir.Core.NodeDefinition>(), item => item.Name == label);
+            var icon = Assert.IsType<DrawingImage>(window.TryFindResource("NodeIcon." + (subnet ? iconId["template:".Length..] : iconId)));
+            var presenter = new ContentPresenter { Content = entry, ContentTemplate = matches.ItemTemplate };
+            Arrange(presenter);
+            Assert.Same(icon, Assert.Single(VisualDescendants(presenter).OfType<Image>()).Source);
+            ClickPaletteRow(matches, label);
+            var card = Assert.Single(graph.Nodes);
+            Assert.Equal(subnet, card.Network is not null);
+            Assert.Equal(iconId, card.IconId);
+            PumpUntil(window.Dispatcher, () => VisualDescendants(editor).OfType<Image>().Any(image => ReferenceEquals(icon, image.Source)));
+            if (subnet)
+            {
+                Assert.True(card.Network!.Nodes.Count >= 3);
+                Assert.Equal(NodeDir.Core.PortType.Boolean, card.Output.Type);
+            }
+        }
+        finally
+        {
+            if (window.DataContext is WorkflowGraph { Nodes.Count: > 0 })
+                ClickAction(window, "Undo");
+            window.Close();
+        }
+    });
+
     [Fact]
     public Task PaletteBrowsesFoldersWithoutEditingUntilANodeIsChosen() => RunOnSta(() =>
     {
@@ -2518,11 +2565,11 @@ public sealed class EditorTests
     {
         var expected = NodeRegistry.All.Where(node => !node.Id.StartsWith("for-each-", StringComparison.Ordinal) &&
                 !node.Id.StartsWith("for-loop-", StringComparison.Ordinal))
-            .Append(SubnetTemplate.MovePaletteEntry).Append(SubnetTemplate.HasFilesPaletteEntry).Append(SubnetTemplate.FindDuplicatesPaletteEntry)
-            .Append(SubnetTemplate.GoRecursivePaletteEntry)
-            .Concat(NodePaletteCatalog.LoopEntries);
+            .Concat(NodePaletteCatalog.LoopEntries).Select(node => node.Id)
+            .Concat([SubnetTemplate.MovePaletteId, SubnetTemplate.HasFilesPaletteId, SubnetTemplate.FindDuplicatesPaletteId,
+                SubnetTemplate.GoRecursivePaletteId, "template:is-blank", "template:all-true"]);
         var folders = NodePaletteCatalog.Folders;
-        Assert.Equal(expected.Select(node => node.Id).Order(StringComparer.Ordinal),
+        Assert.Equal(expected.Order(StringComparer.Ordinal),
             folders.SelectMany(folder => folder.Nodes).Select(node => node.Id).Order(StringComparer.Ordinal));
         Assert.Contains(SubnetTemplate.GoRecursivePaletteEntry, Assert.Single(folders, folder => folder.Name == "Files").Nodes);
         Assert.Equal(new[] { GraphPorts.Input, GraphPorts.Output }, Assert.Single(folders, folder => folder.Name == "Subnet").Nodes.Select(node => node.Id));
@@ -3178,6 +3225,33 @@ public sealed class EditorTests
     });
 
     [Fact]
+    public Task SplitConditionConnectorSharesTheTextFieldAndDisablesItWhileWired() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var split = graph.Add("split");
+            var variable = graph.Add("variable");
+            variable.VariableType = PortType.Boolean;
+            var presenter = new ContentPresenter { Content = split, ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
+            var field = FindParameterField(presenter, "CONDITION");
+            var port = split.InputPort("condition")!;
+            var connector = Assert.Single(VisualDescendants(presenter).OfType<Connector>(), item => ReferenceEquals(item.DataContext, port));
+            Assert.Equal("ParameterConnector", connector.Name);
+            Assert.Equal(Visibility.Visible, connector.Visibility);
+            Assert.Equal(PortType.Boolean, port.DisplayType);
+            field.Text = "Name == example";
+            Assert.True(graph.Connect(variable.Output, port));
+            PumpUntil(window.Dispatcher, () => !field.IsEnabled);
+            Assert.True(graph.Disconnect(port));
+            PumpUntil(window.Dispatcher, () => field.IsEnabled);
+            Assert.Equal("Name == example", field.Text);
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
     public Task RenameReplacementFieldUsesAConnectableStringParameter() => RunOnSta(() =>
     {
         var window = new MainWindow();
@@ -3473,7 +3547,7 @@ public sealed class EditorTests
                     Assert.NotNull(Assert.IsType<Image>(caption.FindName("ApplicationIcon")).Source);
                     Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(caption.FindName("TitleText")).FontWeight);
                     var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
-                    Assert.Equal("NodeDir version 0.0.024", message.Text);
+                    Assert.Equal("NodeDir version 0.0.025", message.Text);
                     Assert.Equal(FontWeights.Normal, message.FontWeight);
                     var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
                     Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);

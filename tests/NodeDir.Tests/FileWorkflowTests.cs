@@ -4,6 +4,81 @@ namespace NodeDir.Tests;
 
 public class FileWorkflowTests
 {
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void BranchRejectsBooleanListsBeforeEitherArmCanWrite(int count)
+    {
+        using var fixture = new FolderFixture();
+        Directory.CreateDirectory(Path.Combine(fixture.Root, "input"));
+        for (var i = 0; i < count; i++)
+            fixture.File("input", $"{i}.txt");
+        var graph = new GraphData([Node("goto", "input"),
+            new("set-attribute", 0, 0, new() { ["attribute"] = "Flag", ["type"] = "Boolean", ["value"] = "true" }),
+            new("read-attribute", 0, 0, new() { ["attribute"] = "Flag", ["type"] = "Boolean" }),
+            new("branch", 0, 0, new() { ["condition"] = "true" }), Node("copy", "yes"), Node("copy", "no")],
+            [new(0, 1, "files", "files"), new(1, 2, "files", "files"), new(0, 3, "files", "files"),
+                new(2, 3, "attribute", "condition"), new(3, 4, "true", "files"), new(3, 5, "false", "files")]);
+        foreach (var evaluate in new Func<GraphData, IReadOnlyDictionary<int, NodeResult>>[] {
+            graph => WorkflowRunner.Preview(graph, fixture.Root, fixture.Root),
+            graph => WorkflowRunner.Run(graph, fixture.Root, fixture.Root) })
+        {
+            var results = evaluate(graph);
+            Assert.Equal("Branch does not support Boolean lists. Use Split for per-file conditions.", results[3].Error);
+            Assert.Empty(results[4].Files);
+            Assert.Empty(results[5].Files);
+            Assert.False(Directory.Exists(Path.Combine(fixture.Root, "yes")));
+            Assert.False(Directory.Exists(Path.Combine(fixture.Root, "no")));
+        }
+    }
+
+    [Fact]
+    public void SplitKeepsMissingBooleanRowsButRejectsASelectionWithoutCorrespondingRows()
+    {
+        using var fixture = new FolderFixture();
+        var alpha = fixture.File("input", "a.txt");
+        var beta = fixture.File("input", "b.txt");
+        var graph = new GraphData([Node("goto", "input"),
+            new("select-range", 0, 0, new() { ["value"] = "0", ["end"] = "0" }),
+            new("read-attribute", 0, 0, new() { ["attribute"] = "Unknown", ["type"] = "Boolean" }),
+            Node("split", "unused"), Node("split", "unused"), Node("copy", "no")],
+            [new(0, 1, "files", "files"), new(1, 2, "files", "files"),
+                new(1, 3, "files", "files"), new(2, 3, "attribute", "condition"),
+                new(0, 4, "files", "files"), new(2, 4, "attribute", "condition"), new(4, 5, "unmatched", "files")]);
+        var results = WorkflowRunner.Run(graph, fixture.Root, fixture.Root);
+        Assert.Empty(results[3].Files);
+        Assert.Equal(alpha, Assert.Single(results[3].Ports["unmatched"].Files));
+        Assert.Contains("missing a Boolean value", results[3].Warning);
+        Assert.Contains($"No unambiguous Boolean row for '{Path.GetFileName(beta)}'", results[4].Error);
+        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "no")));
+    }
+
+    [Fact]
+    public void SplitUsesTheSelectedDuplicateOccurrenceEvenAfterSortingAndFiltering()
+    {
+        using var fixture = new FolderFixture();
+        var file = fixture.File("input", "file.txt");
+        var graph = new GraphData([Node("goto", "input"), new("file-set-operations", 0, 0, new()),
+            new("read-attribute", 0, 0, new() { ["attribute"] = "Duplicate", ["type"] = "Boolean" }),
+            new("select-range", 0, 0, new() { ["value"] = "0", ["end"] = "0" }), Node("split", "ignored literal"),
+            Node("copy", "yes"), Node("copy", "no"),
+            new("sort", 0, 0, new() { ["value"] = "Duplicate", ["descending"] = "true" })],
+            [new(0, 1, "files", "files"), new(0, 1, "files", "files-b"), new(1, 2, "files", "files"),
+                // The marked occurrence sorts first but is still row two on the series wire.
+                new(1, 7, "files", "files"), new(7, 3, "files", "files"), new(3, 4, "files", "files"),
+                new(2, 4, "attribute", "condition"), new(4, 5, "matched", "files"), new(4, 6, "unmatched", "files")]);
+        var preview = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root);
+        Assert.Null(preview[4].Error);
+        Assert.Equal([file], preview[4].Files);
+        Assert.Empty(preview[4].Ports["unmatched"].Files);
+        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "yes")));
+        var run = WorkflowRunner.Run(graph, fixture.Root, fixture.Root);
+        Assert.Null(run[4].Error);
+        Assert.True(File.Exists(Path.Combine(fixture.Root, "yes", "file.txt")));
+        Assert.False(File.Exists(Path.Combine(fixture.Root, "no", "file.txt")));
+    }
+
     [Fact]
     public void WatchPreviewCarriesPlaceholdersThroughCopyAndRenameBesideAnIdenticalRealName()
     {
@@ -1203,11 +1278,11 @@ public class FileWorkflowTests
                 new(3, 4, "true", "files"), new(3, 5, "false", "files")]);
             var preview = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName);
             Assert.False(preview.ContainsKey(0));
-            Assert.Contains("requires a scalar", preview[3].Error);
+            Assert.Contains("Branch does not support Boolean lists", preview[3].Error);
             Assert.All(new[] { preview[4], preview[5] }, output =>
             {
                 Assert.False(output.IsInactive);
-                Assert.Contains("requires a scalar", output.Error);
+                Assert.Contains("Branch does not support Boolean lists", output.Error);
             });
         }
         finally { folder.Delete(recursive: true); }

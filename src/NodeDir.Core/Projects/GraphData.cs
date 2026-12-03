@@ -3,7 +3,12 @@ namespace NodeDir.Core;
 public sealed record ProjectOptions(bool Autosave = false, bool AutomaticPreview = true, bool FitOnOpen = true);
 public sealed record SavedNode(string Kind, double X, double Y, Dictionary<string, string> Parameters,
     PortType VariableType = PortType.String, bool EncodedFolderPath = false, string? Name = null,
-    GraphData? Network = null, BoundaryPort? Port = null, string? TemplateId = null, Guid? LoopId = null);
+    GraphData? Network = null, BoundaryPort? Port = null, string? TemplateId = null, Guid? LoopId = null)
+{
+    // In-memory compatibility mode for a saved project that predates the Boolean input.
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal bool LegacySplitExpressionInput { get; init; }
+}
 public sealed record SavedLink(int From, int To, string Source, string Target);
 public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
 {

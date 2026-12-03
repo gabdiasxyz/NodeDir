@@ -25,8 +25,25 @@ public static class ProjectFile
         var file = JsonSerializer.Deserialize<Document>(text, Json);
         if (file is not { Version: 3 or 4, Graph: not null, Options: not null })
             throw new InvalidDataException("Unsupported or invalid NodeDir project.");
-        file.Graph.Validate();
-        return (file.Graph, file.Options);
+        var graph = RestoreLegacySplitInputs(file.Graph);
+        graph.Validate();
+        return (graph, file.Options);
+    }
+
+    private static GraphData RestoreLegacySplitInputs(GraphData graph)
+    {
+        if (graph.Nodes is null || graph.Links is null)
+            return graph; // The shared validator reports malformed documents.
+        var legacyTargets = graph.Links.Where(link => link?.Target == SplitNode.Expression).Select(link => link.To).ToHashSet();
+        return graph with
+        {
+            Nodes = graph.Nodes.Select((node, index) => node switch
+            {
+                { Network: { } child } => node with { Network = RestoreLegacySplitInputs(child) },
+                { Kind: SplitNode.Id } when legacyTargets.Contains(index) => node with { LegacySplitExpressionInput = true },
+                _ => node!
+            }).ToArray()
+        };
     }
 
     public static GraphData Save(string path, GraphData graph, ProjectOptions options, string? pathBase = null)

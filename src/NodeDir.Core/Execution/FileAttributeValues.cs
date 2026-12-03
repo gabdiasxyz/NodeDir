@@ -36,7 +36,7 @@ internal static class FileAttributeValues
                 rows[i] = new(result.Files[i], get(i, result.Files[i]))
                 {
                     IsPlaceholder = result.IsPlaceholderAt(i), IsPlaceholderVisible = result.IsFileVisibleAt(i),
-                    PlaceholderOccurrence = result.PlaceholderAt(i)?.Occurrence
+                    PlaceholderOccurrence = result.PlaceholderAt(i)?.Occurrence, FileOccurrence = result.FileOccurrenceAt(i)
                 };
             }
             attribute = new([]) { Series = new(name, rows) { SourceEpoch = context.FileSelectionEpoch } };

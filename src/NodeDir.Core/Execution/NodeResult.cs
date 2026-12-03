@@ -25,6 +25,7 @@ public sealed record ValueRow(string SourcePath, IComparable? Value)
 {
     public bool IsPlaceholder { get; init; }
     internal object? PlaceholderOccurrence { get; init; }
+    internal object? FileOccurrence { get; init; }
     public bool IsPlaceholderVisible { get; init; } = true;
     public string DisplayValue => Value is null ? "Missing" : TypedValue.Format(Value);
 }
@@ -45,6 +46,7 @@ public sealed record NodeResult(IReadOnlyList<string> Files, string? Error = nul
     // For a multi-output node this is the status of the primary output, not all ports.
     public bool IsInactive { get; init; }
     public WorkflowNotice? Notice { get; init; }
+    public string? ScalarName { get; init; }
     internal NodeResult WithoutNotice() => Notice is null ? this : this with { Notice = null };
     internal static NodeResult Inactive { get; } = new([]) { IsInactive = true };
 
@@ -92,6 +94,12 @@ public sealed record NodeResult(IReadOnlyList<string> Files, string? Error = nul
     public bool IsFilePlannedAt(int row) => PlaceholderAt(row)?.Planned ?? (PlannedFiles?.Contains(Files[row]) == true);
 
     internal NodeResult WithFileRoot(string root) => this with { FileRoots = Enumerable.Repeat(root, Files.Count).ToArray() };
+    // Duplicate real paths need a stable per-row identity after projections (e.g. Sort or Select Range).
+    internal IReadOnlyList<object?>? FileOccurrences { get; init; }
+    internal object? FileOccurrenceAt(int row) => row < 0 ? null : FileOccurrences?[row];
+    internal object?[]? SelectFileOccurrences(IReadOnlyList<int> rows) =>
+        FileOccurrences is null ? null : rows.Select(FileOccurrenceAt).ToArray();
+
     internal string? FileRootAt(int row) => row < 0 ? null : FileRoots?[row];
     internal string?[]? SelectFileRoots(IReadOnlyList<int> rows) => FileRoots is null ? null : rows.Select(FileRootAt).ToArray();
 
@@ -110,7 +118,7 @@ public sealed record NodeResult(IReadOnlyList<string> Files, string? Error = nul
     internal NodeResult SelectRows(IReadOnlyList<int> rows) => this with
     {
         Files = rows.Select(row => Files[row]).ToArray(), RowAttributes = RowAttributes?.Select(rows), FileRoots = SelectFileRoots(rows),
-        Placeholders = SelectPlaceholders(rows)
+        Placeholders = SelectPlaceholders(rows), FileOccurrences = SelectFileOccurrences(rows)
     };
 
     public IEnumerable<KeyValuePair<string, string>> AttributesFor(string path, int? plannedRemovalIndex = null)

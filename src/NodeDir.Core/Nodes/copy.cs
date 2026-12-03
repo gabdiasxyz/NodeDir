@@ -260,6 +260,7 @@ internal static class CopyNode
                     PlannedRelatedSources = planned is null ? null : batch.CopiedSources.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase),
                     PlannedFiles = input.PlannedFiles, Attributes = input.Attributes,
                     RowAttributes = input.RowAttributes?.Select(sourceRows), FileRoots = input.SelectFileRoots(sourceRows),
+                   FileOccurrences = input.SelectFileOccurrences(sourceRows),
                     Placeholders = input.Placeholders is null ? null : sourceRows.Select(row => batch.PlaceholderCopies.TryGetValue(row, out var copy)
                         ? input.PlaceholderAt(row)! with { RelatedCopy = copy, RelatedRoot = batch.DestinationRoot, RelatedEntry = sampleEntries[row] } : null).ToArray()
                 }

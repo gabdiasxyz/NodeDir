@@ -2,7 +2,7 @@ namespace NodeDir.Core;
 
 public sealed record BoundaryPort(string Id, string Label, PortType Type, NodeParameter? Parameter = null);
 public sealed record GraphPort(string Id, string Label, PortType Type, NodeParameter? Parameter = null,
-    Func<IReadOnlyDictionary<string, string>, PortType>? ResolveType = null, bool AcceptsAnyType = false);
+    Func<IReadOnlyDictionary<string, string>, PortType>? ResolveType = null, bool AcceptsAnyType = false, bool AcceptsAnyValueType = false);
 
 public static class GraphPorts
 {
@@ -14,7 +14,7 @@ public static class GraphPorts
         ? source is PortType.String or PortType.Number or PortType.Boolean || (acceptsFileFlow && source.IsFileFlow()) : source == target);
 
     internal static bool AcceptsSource(PortType source, GraphPort target, SavedNode node) =>
-        AcceptsSource(source, target.Type, target.Parameter?.AcceptsAnyValueType == true,
+        AcceptsSource(source, target.Type, target.AcceptsAnyValueType || target.Parameter?.AcceptsAnyValueType == true,
             ForLoopInNode.IsValuePort(node.Kind, target.Id), target.AcceptsAnyType);
 
     // Resolve input-derived outputs together: a counted loop and a forwarding node
@@ -91,6 +91,8 @@ public static class GraphPorts
         var definition = NodeRegistry.Get(node.Kind);
         if (node.Port is { } port)
             return definition with { Name = $"{definition.Name}: {port.Label}" };
+        if (node.Kind == SplitNode.Id && node.LegacySplitExpressionInput)
+            return definition with { Parameters = [definition.Parameters[0] with { Connectable = true }] };
         if (!definition.Parameters.Any(p => p.TypeSelector is not null) && definition.PrimaryInput?.ResolveType is null && definition.PrimaryOutput?.ResolveType is null &&
             definition.ExtraOutputs?.Any(p => p.ResolveType is not null) != true)
             return definition;

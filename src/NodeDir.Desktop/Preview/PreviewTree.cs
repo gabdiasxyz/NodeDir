@@ -61,7 +61,7 @@ internal static class PreviewTree
         if (result.Error is { } error)
             yield return new("", error);
         else if (result.Scalar is { } scalar)
-            yield return new("", Display(scalar));
+            yield return new("", result.ScalarName is { } name ? $"{name} = {Display(scalar)}" : Display(scalar));
         else if (result.Series is { } series)
         {
             if (series.Rows.Count == 0)

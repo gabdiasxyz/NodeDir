@@ -47,7 +47,7 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
         CreateSelection(current.Count, output.Select(row => Input!.Files[row]).ToArray(), output, warnings);
 
     public NodeResult Selection(IReadOnlyList<string> current, IReadOnlyList<string> output, params string?[] warnings) =>
-        CreateSelection(current.Count, output, Input is not null && (Input.FileRoots is not null || Input.RowAttributes is not null)
+        CreateSelection(current.Count, output, Input is not null && (Input.FileRoots is not null || Input.RowAttributes is not null || Input.FileOccurrences is not null)
             ? MatchRows(Input, current, output)
             : [], warnings);
 
@@ -72,7 +72,7 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
             PlannedRelatedSources = Input?.PlannedRelatedSources, RelatedEpoch = Input?.RelatedEpoch,
             RelatedSourceEpochs = Input?.RelatedSourceEpochs, CopyWitnesses = Input?.CopyWitnesses, Attributes = Input?.Attributes,
             RowAttributes = Input?.RowAttributes?.Select(rows), FileRoots = Input?.SelectFileRoots(rows),
-            Placeholders = Input?.SelectPlaceholders(rows)
+            Placeholders = Input?.SelectPlaceholders(rows), FileOccurrences = Input?.SelectFileOccurrences(rows)
         };
         return Input is null && output.Count > 0 ? result.WithFileRoot(Path.GetFullPath(DefaultFolder)) : result;
     }

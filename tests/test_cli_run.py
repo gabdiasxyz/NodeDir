@@ -41,6 +41,50 @@ class ProjectRunTests(unittest.TestCase):
                                             'graph': {'nodes': nodes, 'links': links}}), encoding='utf-8')
         return self.project.read_bytes()
 
+    def test_legacy_split_condition_wire_still_runs_from_a_saved_project(self):
+        before = self.save([node('goto', './input'), node('set-attribute', 'keep', attribute='Tag', type='String'),
+                            node('variable', 'Tag == keep'), node('split', 'Tag == other'), node('copy', './output')],
+                           [link(0, 1), link(1, 3), link(2, 3, 'value', 'value'), link(3, 4, 'matched')])
+        result = self.run_cli('run', self.project)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual({p.name: p.read_bytes() for p in self.output.iterdir()}, {'original.txt': b'original contents'})
+        self.assertEqual(before, self.project.read_bytes())
+
+    def test_boolean_wire_does_not_run_a_dormant_legacy_expression_supplier(self):
+        condition = node('variable', 'true')
+        condition['variableType'] = 'Boolean'
+        before = self.save([node('goto', './input'), node('split', 'invalid expression'),
+                            node('create-folder', './unused'), condition, node('copy', './output')],
+                           [link(0, 1), link(2, 1, 'value', 'value'), link(3, 1, 'value', 'condition'),
+                            link(1, 4, 'matched')])
+        result = self.run_cli('run', self.project)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertFalse((self.folder / 'unused').exists())
+        self.assertEqual(b'original contents', (self.output / self.original.name).read_bytes())
+        self.assertEqual(before, self.project.read_bytes())
+
+    def test_saved_boolean_split_and_editable_is_blank_subnet_route_each_file(self):
+        other = self.source / 'other.bin'
+        other.write_bytes(b'other file')
+        template = ROOT / 'src/NodeDir.Core/Templates/IsBlank.ndir'
+        blank = json.loads(template.read_text(encoding='utf-8'))['graph']['nodes'][0]
+        nodes = [node('goto', './input'), node('read-property', 'Extension', attribute='Extension', type='String'),
+                 node('regex', '.txt', pattern='^(?:\\.txt|\\.bin)$', group='0'),
+                 node('contains', '', search='.txt'), node('split', 'not valid if unwired'),
+                 {'kind': 'rename-attribute', 'parameters': {'attribute': 'Selected'}},
+                 node('copy', './output'), node('copy', './other'), blank,
+                 node('variable', '  '), node('branch', 'unused')]
+        nodes[10]['parameters'] = {'condition': 'false'}
+        before = self.save(nodes, [link(0, 1), link(1, 2, 'attribute', 'value'), link(2, 3, 'value', 'value'),
+                                  link(0, 4), link(3, 5, 'value', 'input'), link(5, 4, 'attribute', 'condition'),
+                                  link(4, 7, 'unmatched'), link(4, 10, 'matched'), link(9, 8, 'value', 'text'),
+                                  link(8, 10, 'result', 'condition'), link(10, 6, 'true')], version=4)
+        result = self.run_cli('run', self.project)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual({p.name: p.read_bytes() for p in self.output.iterdir()}, {'original.txt': b'original contents'})
+        self.assertEqual({p.name: p.read_bytes() for p in (self.folder / 'other').iterdir()}, {'other.bin': b'other file'})
+        self.assertEqual(before, self.project.read_bytes())
+
     def test_watch_folder_runs_the_full_saved_selection_only_after_a_new_arrival(self):
         static_output = self.folder / 'static output'
         self.save([node('watch-folder', './input'), node('scan', '.txt'),

@@ -198,6 +198,7 @@ internal static class RenameNode
                 Attributes = FileAttributesMap.Remap(input, batch.OutputsBySource),
                 RowAttributes = input.RowAttributes?.Select(batch.SourceRows),
                 FileRoots = input.SelectFileRoots(batch.SourceRows),
+            FileOccurrences = input.SelectFileOccurrences(batch.SourceRows),
                 Placeholders = input.Placeholders is null ? null : batch.SourceRows.Select((row, index) =>
                     input.PlaceholderAt(row) is { } sample && input.Files[row] != batch.Files[index]
                         ? sample with { Planned = true, Entry = new(), Occurrence = new() } : input.PlaceholderAt(row)).ToArray(),

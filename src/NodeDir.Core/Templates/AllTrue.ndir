@@ -1,0 +1,27 @@
+{
+  "version": 4,
+  "options": {},
+  "graph": {
+    "nodes": [
+      {
+        "kind": "subnet", "name": "All True", "templateId": "all-true", "parameters": {"flags": "false"},
+        "network": {
+          "nodes": [
+            {"kind": "input", "x": 0, "y": 0, "parameters": {}, "port": {"id": "flags", "label": "Flags", "type": "Boolean", "parameter": {"id": "flags", "label": "Flags", "type": "Boolean", "defaultValue": "false", "acceptsSeries": true}}},
+            {"kind": "not", "x": 240, "y": 0, "parameters": {"value": "false"}},
+            {"kind": "any-true", "x": 480, "y": 0, "parameters": {"value": "false"}},
+            {"kind": "not", "x": 720, "y": 0, "parameters": {"value": "false"}},
+            {"kind": "output", "x": 960, "y": 0, "parameters": {}, "port": {"id": "result", "label": "Result", "type": "Boolean"}}
+          ],
+          "links": [
+            {"from": 0, "to": 1, "source": "port", "target": "value"},
+            {"from": 1, "to": 2, "source": "value", "target": "value"},
+            {"from": 2, "to": 3, "source": "value", "target": "value"},
+            {"from": 3, "to": 4, "source": "value", "target": "port"}
+          ]
+        }
+      }
+    ],
+    "links": []
+  }
+}

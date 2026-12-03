@@ -1,0 +1,25 @@
+{
+  "version": 4,
+  "options": {},
+  "graph": {
+    "nodes": [
+      {
+        "kind": "subnet", "name": "Is Blank", "templateId": "is-blank", "parameters": {"text": ""},
+        "network": {
+          "nodes": [
+            {"kind": "input", "x": 0, "y": 0, "parameters": {}, "port": {"id": "text", "label": "Text", "type": "String", "parameter": {"id": "text", "label": "Text", "type": "String", "defaultValue": "", "acceptsSeries": true}}},
+            {"kind": "format-string", "x": 240, "y": 0, "parameters": {"value": "", "operation": "3"}},
+            {"kind": "compare", "x": 480, "y": 0, "parameters": {"type": "String", "value": "", "right": "", "condition": "InputA == \"\""}},
+            {"kind": "output", "x": 720, "y": 0, "parameters": {}, "port": {"id": "result", "label": "Result", "type": "Boolean"}}
+          ],
+          "links": [
+            {"from": 0, "to": 1, "source": "port", "target": "value"},
+            {"from": 1, "to": 2, "source": "value", "target": "value"},
+            {"from": 2, "to": 3, "source": "value", "target": "port"}
+          ]
+        }
+      }
+    ],
+    "links": []
+  }
+}

@@ -69,31 +69,47 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
     {
         token.ThrowIfCancellationRequested();
         var loopTypes = GraphPorts.ResolveInferredTypes(graph);
+        var booleanSplits = graph.Links.Where(link => link.Target == SplitNode.Condition && graph.Nodes[link.To].Kind == SplitNode.Id)
+            .Select(link => link.To).ToHashSet();
         var nodes = graph.Nodes.Select((node, index) =>
         {
             var definition = GraphPorts.Describe(node);
             var type = loopTypes.GetValueOrDefault(index, PortType.String);
             var inputs = GraphPorts.Inputs(node, type);
+            var child = node.Network is { } network ? Compile(network, token, conditional, includePreviewParameters, watchPreview) : null;
             if (definition.ReferencedInputs?.Invoke(node.Parameters) is { } referenced)
                 inputs = inputs.Where(port => referenced.Contains(port.Id)).ToArray();
-            return new Settings(node, definition, inputs, GraphPorts.Outputs(node, type),
-                node.Network is { } network ? Compile(network, token, conditional, includePreviewParameters, watchPreview) : null);
+            if (node.LegacySplitExpressionInput && booleanSplits.Contains(index))
+                inputs = inputs.Where(port => port.Id != SplitNode.Expression).ToArray();
+            if (child is { DormantInputs.Count: > 0 })
+                inputs = inputs.Where(port => !child.DormantInputs.Contains(port.Id)).ToArray();
+            return new Settings(node, definition, inputs, GraphPorts.Outputs(node, type), child);
         }).ToArray();
         var referencedLinks = graph.Links.Where(link => nodes[link.To].Inputs.Any(port => port.Id == link.Target)).ToArray();
         var excluded = includePreviewParameters && !watchPreview ? [] : referencedLinks.Where(link =>
             nodes[link.To].Definition.PreviewOnlyParameters && nodes[link.To].Inputs.Any(port => port.Id == link.Target && port.Parameter is not null)).ToHashSet();
         var loops = LoopScopes.Analyze(graph);
         var runtimeLinks = referencedLinks.Where(link => !excluded.Contains(link)).ToArray();
-        // Ownership is separate from dependency traversal. Removing a Preview wire
+        // Ownership is separate from dependency traversal. Removing a dormant wire
         // must not promote its supplier (or that supplier's inputs) to a Run root.
-        var previewSuppliers = UnusedPreviewSuppliers(excluded, runtimeLinks, nodes.Length, loops, token).ToHashSet();
+        var dormantLinks = graph.Links.Where(link => (link.Target == SplitNode.Expression && booleanSplits.Contains(link.To)) ||
+            nodes[link.To].Child?.DormantInputs.Contains(link.Target) == true).ToHashSet();
+        // Propagate dormancy through Input boundaries, but not preview-only exclusions:
+        // Watch Preview can still inspect those parameters and demand their suppliers.
+        var dormantSuppliers = dormantLinks.Count == 0 ? []
+            : UnusedSuppliers(dormantLinks, referencedLinks, nodes.Length, loops, token).ToHashSet();
+        var dormantInputs = dormantSuppliers.Select(index => nodes[index].Node).Where(node => node.Kind == GraphPorts.Input)
+            .Select(node => node.Port!.Id).ToHashSet();
+        var previewSuppliers = excluded.Count == 0 ? dormantSuppliers
+            : UnusedSuppliers(excluded.Concat(dormantLinks), runtimeLinks, nodes.Length, loops, token).ToHashSet();
         bool IsScheduled(SavedLink link) => !previewSuppliers.Contains(link.From) && !previewSuppliers.Contains(link.To);
-        var runtime = excluded.Count == 0 ? graph : graph with
+        var runtime = excluded.Count == 0 && dormantLinks.Count == 0 ? graph : graph with
         {
-            Links = graph.Links.Where(link => !excluded.Contains(link) && IsScheduled(link)).ToArray()
+            Links = graph.Links.Except(dormantLinks).Where(link => !excluded.Contains(link) && IsScheduled(link)).ToArray()
         };
         var scheduledLinks = runtimeLinks.Where(IsScheduled).ToArray();
-        var inputs = (watchPreview ? runtimeLinks : scheduledLinks).ToDictionary(link => (link.To, link.Target));
+        var inputs = (watchPreview ? runtimeLinks.Where(link => !dormantSuppliers.Contains(link.From) && !dormantSuppliers.Contains(link.To))
+            : scheduledLinks).ToDictionary(link => (link.To, link.Target));
         var previewInputs = includePreviewParameters ? excluded.ToDictionary(link => (link.To, link.Target)) : [];
         var savedOrder = Enumerable.Range(0, nodes.Length);
         var queue = RunQueueSchedule.Plan(runtime with { Links = scheduledLinks }, token, conditional, loops);
@@ -102,10 +118,10 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         var producers = runtime.Links.Select(link => link.From).ToHashSet();
         var demandOnly = conditional ? DemandOnlyNodes(runtime, scheduledLinks, loops, token) : [];
 
-        return new(nodes, inputs, roots, outerRoots, producers, queue, loops, demandOnly, previewSuppliers, previewInputs);
+        return new(nodes, inputs, roots, outerRoots, producers, queue, loops, demandOnly, previewSuppliers, previewInputs, dormantInputs);
     }
 
-    private static IEnumerable<int> UnusedPreviewSuppliers(IEnumerable<SavedLink> ignoredLinks, SavedLink[] activeLinks,
+    private static IEnumerable<int> UnusedSuppliers(IEnumerable<SavedLink> ignoredLinks, SavedLink[] activeLinks,
         int nodeCount, LoopScope[] loops, CancellationToken token)
     {
         // Suppress suppliers whose remaining consumers are all skipped, without
@@ -282,7 +298,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         foreach (var node in plan.Roots)
         {
             token.ThrowIfCancellationRequested();
-            if (results.ContainsKey(node) || includeRoot?.Invoke(node) == false)
+            if (results.ContainsKey(node) || plan.PreviewSuppliers.Contains(node) || includeRoot?.Invoke(node) == false)
                 continue;
             Push(node);
             while (pending.TryPeek(out var frame))
@@ -525,7 +541,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
     }
     private sealed record Plan(Settings[] Nodes, Dictionary<(int, string), SavedLink> Links, int[] Roots,
         int[] OuterRoots, HashSet<int> Producers, RunQueueSchedule.Schedule? Queue, LoopScope[] Loops, HashSet<int> DemandOnly,
-        HashSet<int> PreviewSuppliers, Dictionary<(int, string), SavedLink> PreviewLinks)
+        HashSet<int> PreviewSuppliers, Dictionary<(int, string), SavedLink> PreviewLinks, HashSet<string> DormantInputs)
     {
         public Dictionary<int, LoopScope> Owners { get; } = Loops.SelectMany(loop => loop.Members.Select(node => (node, loop)))
             .ToDictionary(entry => entry.node, entry => entry.loop);

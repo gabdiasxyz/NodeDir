@@ -175,7 +175,7 @@
                                                       AutomationProperties.Name="{Binding DisplayLabel}" />
                                         </StackPanel>
                                         <DataTemplate.Triggers>
-                                            <DataTrigger Binding="{Binding Definition.Connectable}" Value="False">
+                                            <DataTrigger Binding="{Binding ShowsConnector}" Value="False">
                                                 <Setter TargetName="ParameterConnector" Property="Visibility" Value="Hidden" />
                                             </DataTrigger>
                                             <DataTrigger Binding="{Binding IsBoolean}" Value="True">

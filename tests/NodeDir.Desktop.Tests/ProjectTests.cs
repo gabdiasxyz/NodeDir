@@ -306,6 +306,57 @@ public sealed class ProjectTests
     public Task CrossProjectPasteRejectsComputedFoldersWithoutInsertingNodes() => RunOnSta(VerifyCrossProjectPaste);
 
     [Fact]
+    public Task BooleanSplitWiringAndAttributeTypeSurviveReloadAndDisconnectRestoresExpression() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-boolean-split-");
+        try
+        {
+            var input = folder.CreateSubdirectory("input");
+            var original = Path.Combine(input.FullName, "only.txt");
+            File.WriteAllText(original, "keep");
+            var graph = new WorkflowGraph();
+            var source = graph.Add("goto");
+            source.Value = "input";
+            var tag = graph.Add("set-attribute");
+            tag.Value = "local";
+            var condition = graph.Add("variable");
+            condition.VariableType = Core.PortType.Boolean;
+            condition.Value = "false";
+            var renamed = graph.Add("rename-attribute");
+            var split = graph.Add("split");
+            split.Value = "Attribute == local";
+            var copy = graph.Add("copy");
+            copy.Value = "output";
+            Assert.Null(split.InputPort("value"));
+            Assert.False(graph.Connect(source.Output, renamed.Input));
+            Assert.True(graph.Connect(condition.Output, renamed.Input));
+            var port = renamed.Output;
+            Assert.Equal(Core.PortType.Boolean, port.Type);
+            Assert.True(graph.Connect(renamed.Output, split.InputPort("condition")!));
+            Assert.True(graph.Connect(source.Output, tag.Input));
+            Assert.True(graph.Connect(tag.Output, split.Input));
+            Assert.True(graph.Connect(split.OutputPort("unmatched")!, copy.Input));
+            var path = Path.Combine(folder.FullName, "filter.ndir");
+            ProjectFile.Save(path, graph, new(), folder.FullName);
+            var reopened = ProjectFile.Load(path).Graph;
+            var reopenedSplit = reopened.Nodes[4];
+            Assert.Equal("Attribute == local", reopenedSplit.Value);
+            Assert.Equal(Core.PortType.Boolean, reopened.Nodes[3].Output.Type);
+            Assert.Equal(Core.PortType.Boolean, reopenedSplit.InputPort("condition")!.Type);
+            var result = reopened.Capture(folder.FullName, pathBase: folder.FullName)();
+            Assert.Equal(original, Assert.Single(result[reopenedSplit].Ports["unmatched"].Files));
+            var destination = Path.Combine(folder.FullName, "output", "only.txt");
+            Assert.False(File.Exists(destination));
+            reopened.CaptureRun(folder.FullName, default, folder.FullName)();
+            Assert.Equal("keep", File.ReadAllText(destination));
+            Assert.True(reopened.Disconnect(reopenedSplit.InputPort("condition")!));
+            result = reopened.Capture(folder.FullName, pathBase: folder.FullName)();
+            Assert.Equal(original, Assert.Single(result[reopenedSplit].Files));
+        }
+        finally { folder.Delete(recursive: true); }
+    });
+
+    [Fact]
     public Task ThrowMessageRestoresItsInferredTypeAndPreservesFolderPathOnSaveAs() => RunOnSta(() =>
     {
         var folder = Directory.CreateTempSubdirectory("nodedir-notice-path-");
@@ -393,7 +444,8 @@ public sealed class ProjectTests
             VerifyNotice(" second notice", "WARNING:", "#FFC5A858", "#FF2B2820");
             VerifyNotice(" third notice", "ERROR:", "#FFA75D5D", "#FF272222");
             Assert.Contains("Node errors: 1", preview.Text);
-            Assert.Contains(NodePaletteCatalog.Folders.Single(folder => folder.Name == "Conditional").Nodes, node => node.Id == "throw-message");
+            Assert.Contains(NodePaletteCatalog.Folders.Single(folder => folder.Name == "Utilities").Nodes, node => node.Id == "throw-message");
+            Assert.DoesNotContain(NodePaletteCatalog.Folders.Single(folder => folder.Name == "Conditional").Nodes, node => node.Id == "throw-message");
             Assert.NotNull(window.TryFindResource("NodeIcon.throw-message"));
 
             void VerifyNotice(string body, string prefix, string stroke, string background)

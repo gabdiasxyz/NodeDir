@@ -13,6 +13,9 @@
     <EmbeddedResource Include="Templates/HasFiles.ndir" LogicalName="NodeDir.HasFiles.ndir" />
     <EmbeddedResource Include="Templates/FindDuplicates.ndir" LogicalName="NodeDir.FindDuplicates.ndir" />
     <EmbeddedResource Include="Templates/GoRecursive.ndir" LogicalName="NodeDir.GoRecursive.ndir" />
+
+    <EmbeddedResource Include="Templates/IsBlank.ndir" LogicalName="NodeDir.IsBlank.ndir" />
+    <EmbeddedResource Include="Templates/AllTrue.ndir" LogicalName="NodeDir.AllTrue.ndir" />
   </ItemGroup>
 
 </Project>

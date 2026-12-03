@@ -9,6 +9,43 @@ public sealed class AttributeTests : IDisposable
     private string Folder => _folder.FullName;
     public void Dispose() => _folder.Delete(recursive: true);
 
+    [Theory]
+    [InlineData(PortType.String, "001")]
+    [InlineData(PortType.Number, "1.25")]
+    [InlineData(PortType.Boolean, "true")]
+    public void RenameAttributeForwardsTheConcreteScalarType(PortType type, string value)
+    {
+        var graph = new GraphData([new("variable", 0, 0, new() { ["value"] = value }, type),
+            new("rename-attribute", 0, 0, new() { ["attribute"] = "Renamed" }),
+            new("throw-message", 0, 0, new() { ["severity"] = "0", ["message"] = "" })],
+            [new(1, 2, "attribute", "input"), new(0, 1, "value", "input")]);
+        graph.Validate();
+        Assert.Equal(type, GraphPorts.ResolveInferredTypes(graph)[2]);
+        var output = WorkflowRunner.Preview(graph, Folder, Folder)[1];
+        Assert.Null(output.Error);
+        Assert.Equal(value, output.Scalar);
+        Assert.Equal("Renamed", output.ScalarName);
+    }
+
+    [Fact]
+    public void RenameAttributePreservesTheOriginalSeriesRowsAndEpoch()
+    {
+        var path = Path.Combine(Folder, "sample.txt");
+        var sample = new object();
+        var row = new object();
+        var input = new NodeResult([]) { Series = new("Before", [
+            new(path, null) { IsPlaceholder = true, IsPlaceholderVisible = false, PlaceholderOccurrence = sample },
+            new(path, false) { FileOccurrence = row }
+        ]) { SourceEpoch = 7 } };
+        var renamed = NodeRegistry.Get("rename-attribute").Evaluate(new(Folder, Folder,
+            new Dictionary<string, string> { ["attribute"] = "After" }, input, null, default));
+        Assert.Null(renamed.Error);
+        Assert.Equal("After", renamed.Series!.Name);
+        Assert.Equal(7, renamed.Series.SourceEpoch);
+        Assert.Same(input.Series.Rows, renamed.Series.Rows);
+        Assert.Equal("Before", input.Series.Name);
+    }
+
     [Fact]
     public void HashFilesReplacesStaleHashesAndKeepsReadableRowsInOrder()
     {
@@ -372,6 +409,35 @@ public sealed class AttributeTests : IDisposable
             Assert.Equal("old!", Assert.Single(result[7].Series!.Rows).Value);
             Assert.Contains("no longer current", result[8].Error);
             Assert.Empty(result[10].PlannedRemovals);
+        }
+    }
+
+    [Fact]
+    public void BooleanSplitRejectsAnOldValueForAReplacementAtTheSamePath()
+    {
+        var original = FileIn("input", "a.txt");
+        var replacement = FileIn("input", "b.txt");
+        File.WriteAllText(original, "original");
+        File.WriteAllText(replacement, "replacement");
+        var graph = new GraphData([
+            Node("goto", ("value", "input")), Node("select-range", ("value", "0"), ("end", "0")),
+            SetTag("old"), Node("read-attribute", ("attribute", "Tag"), ("type", "String")),
+            Node("contains", ("value", ""), ("search", "old")), Rename("^a$", "archived"), Rename("^b$", "a"),
+            Node("split", ("value", "")), Node("remove"), Node("remove")
+        ], [FileLink(0, 1), FileLink(1, 2), FileLink(2, 3), new(3, 4, "attribute", "value"), FileLink(1, 5), FileLink(0, 6),
+            FileLink(6, 7), new(4, 7, "value", "condition"), new(7, 8, "matched", "files"), new(7, 9, "unmatched", "files")]);
+        var preview = WorkflowRunner.Preview(graph, Folder, Folder);
+        Assert.Equal("original", File.ReadAllText(original));
+        Assert.Equal("replacement", File.ReadAllText(replacement));
+        var run = WorkflowRunner.Run(graph, Folder, Folder);
+        Assert.Equal("replacement", File.ReadAllText(original));
+        Assert.Equal("original", File.ReadAllText(Path.Combine(Folder, "input", "archived.txt")));
+        foreach (var results in new[] { preview, run })
+        {
+            Assert.Equal(original, Assert.Single(results[6].Files));
+            Assert.Contains("source file 'a.txt' is no longer current", results[7].Error);
+            Assert.Empty(results[8].PlannedRemovals);
+            Assert.Empty(results[9].PlannedRemovals);
         }
     }
 

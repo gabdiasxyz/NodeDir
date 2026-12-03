@@ -39,7 +39,8 @@ internal static class ValueOperation
     public static NodeParameter Operand(string id, string label, PortType type) =>
         new(id, label, type, type switch { PortType.Number => "0", PortType.Boolean => "false", _ => "" }, AcceptsSeries: true);
 
-    public static NodeResult Apply(NodeContext context, string[] ids, Func<IComparable[], IComparable?> operation)
+    public static NodeResult Apply(NodeContext context, string[] ids, Func<IComparable[], IComparable?> operation,
+        string? placeholderErrorWarning = null)
     {
         var operands = ids.Select(id => context.ReadSeries(id) is { } series
             ? (Series: series, Scalar: (IComparable?)null) : (Series: (ValueSeries?)null, Scalar: context.ReadValue(id))).ToArray();
@@ -59,6 +60,7 @@ internal static class ValueOperation
         var values = new IComparable[operands.Length];
         var realOrdinal = 0;
         var sampleOrdinal = 0;
+        var sampleFailed = false;
         for (var row = 0; row < rows.Length; row++)
         {
             context.CancellationToken.ThrowIfCancellationRequested();
@@ -82,12 +84,17 @@ internal static class ValueOperation
                 values[i] = value;
             }
             try { rows[row] = source with { Value = missing ? null : operation(values) }; }
+            catch (FormatException) when (source.IsPlaceholder && placeholderErrorWarning is not null)
+            {
+                sampleFailed = true;
+                rows[row] = source with { Value = null };
+            }
             catch (Exception error) when (error is FormatException or ArithmeticException)
             {
                 throw new FormatException($"'{Path.GetFileName(source.SourcePath)}': {error.Message}", error);
             }
         }
-        return new([]) { Series = first with { Rows = rows } };
+        return new([], Warning: sampleFailed ? placeholderErrorWarning : null) { Series = first with { Rows = rows } };
     }
 
     private static (IReadOnlyList<ValueRow> Real, IReadOnlyList<ValueRow> Samples)? Partition(IReadOnlyList<ValueRow>? rows) =>

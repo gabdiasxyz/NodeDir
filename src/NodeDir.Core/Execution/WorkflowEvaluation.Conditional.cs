@@ -541,7 +541,7 @@ internal sealed partial class WorkflowEvaluation
             }
             if (data.Node.Kind == BranchNode.Id && port.Id == BranchNode.Condition && signal.Result.Series is not null)
             {
-                Complete(new(new([], "CONDITION requires a scalar value, not a per-file series."), _epoch));
+                Complete(new(new([], "Branch does not support Boolean lists. Use Split for per-file conditions."), _epoch));
                 yield break;
             }
             inputs.Add(port.Id, signal);

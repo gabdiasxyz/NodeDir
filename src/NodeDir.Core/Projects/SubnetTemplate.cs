@@ -22,6 +22,27 @@ public static class SubnetTemplate
     public static NodeDefinition GoRecursivePaletteEntry { get; } = new(GoRecursivePaletteId, "Go Recursive", "Read files from a local folder up to a maximum subfolder depth",
         null, PortType.Files, [], _ => throw new InvalidOperationException("Insert the subnet template first."));
 
+    private sealed record Template(NodeDefinition Entry, string Resource);
+    private static readonly Dictionary<string, Template> Templates = new[]
+    {
+        new Template(MovePaletteEntry, "Move"),
+        new Template(HasFilesPaletteEntry, "HasFiles"),
+        new Template(FindDuplicatesPaletteEntry, "FindDuplicates"),
+        new Template(GoRecursivePaletteEntry, "GoRecursive"),
+        Condition("is-blank", "Is Blank", "Check whether text is empty or contains only whitespace", "IsBlank"),
+        Condition("all-true", "All True", "Return one Boolean: false if any real value is false; true for an empty list", "AllTrue")
+    }.ToDictionary(template => template.Entry.Id);
+
+    internal static IEnumerable<NodeDefinition> PaletteEntries => Templates.Values.Select(template => template.Entry);
+    internal static bool IsPaletteEntry(string id) => Templates.ContainsKey(id);
+    internal static SavedNode Instantiate(string id) => Load(Templates[id].Resource);
+    internal static string? PaletteIconId(string? templateId) => templateId is not null && IsPaletteEntry("template:" + templateId)
+        ? "template:" + templateId : null;
+
+    private static Template Condition(string id, string name, string description, string resource) =>
+        new(new("template:" + id, name, description, null, PortType.Boolean, [],
+            _ => throw new InvalidOperationException("Insert the subnet template first.")), resource);
+
     public static SavedNode Move() => Load("Move");
     public static SavedNode HasFiles() => Load("HasFiles");
     public static SavedNode FindDuplicates() => Load("FindDuplicates");

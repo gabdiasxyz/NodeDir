@@ -141,7 +141,7 @@ public sealed partial class WorkflowGraph
             else if (toInside)
             {
                 var target = GraphPorts.Inputs(original.Nodes[link.To]).Single(p => p.Id == link.Target);
-                if (target.AcceptsAnyType || target.Parameter?.AcceptsAnyValueType == true)
+                if (target.AcceptsAnyType || target.AcceptsAnyValueType || target.Parameter?.AcceptsAnyValueType == true)
                     throw new InvalidDataException("Cannot create a subnet boundary for a polymorphic input. Select its source node too.");
                 var id = $"in-{++inputCount}";
                 NodeParameter? parameter = null;
