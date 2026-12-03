@@ -12,11 +12,12 @@ internal static class DistinctFilesNode
         var current = context.ReadFileRows();
         var key = context.FileKey ?? new FileEntryKeys().GetKey;
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var samples = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var output = new List<int>();
         foreach (var row in current)
         {
             context.CancellationToken.ThrowIfCancellationRequested();
-            if (seen.Add(key(input.Files[row])))
+            if (input.IsPlaceholderAt(row) ? samples.Add(input.Files[row]) : seen.Add(key(input.Files[row])))
                 output.Add(row);
         }
         return context.SelectionRows(current, output);

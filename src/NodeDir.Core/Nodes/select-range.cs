@@ -18,7 +18,13 @@ internal static class SelectRangeNode
             return context.Selection(files, SelectRange(files, start, end, interval));
         }
         var rows = context.ReadFileRows();
-        return context.SelectionRows(rows, SelectRange(rows, start, end, interval));
+        if (context.Input.Placeholders is null)
+            return context.SelectionRows(rows, SelectRange(rows, start, end, interval));
+
+        // Preview samples have their own positions; they never consume real slots.
+        var real = SelectRange(rows.Where(row => !context.Input.IsPlaceholderAt(row)).ToArray(), start, end, interval);
+        var samples = SelectRange(rows.Where(context.Input.IsPlaceholderAt).ToArray(), start, end, interval);
+        return context.SelectionRows(rows, real.Concat(samples).Order().ToArray());
     }
 
     /// <summary>Selects every interval-th item from start through end, preserving input order.</summary>

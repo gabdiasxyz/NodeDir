@@ -30,10 +30,10 @@ internal static class NodePaletteCatalog
 
     public static IReadOnlyList<PaletteFolder> Folders { get; } =
     [
-        Folder("Files", "goto", SubnetTemplate.GoRecursivePaletteId, "scan", "sort", "select-range", "count-files", "distinct-files", "file-set-operations", "compare-folders", SubnetTemplate.FindDuplicatesPaletteId),
+        Folder("Files", "goto", NodeKind.WatchFolder, "placeholder-visibility", SubnetTemplate.GoRecursivePaletteId, "scan", "sort", "select-range", "count-files", "distinct-files", "file-set-operations", "compare-folders", SubnetTemplate.FindDuplicatesPaletteId),
         Folder("File Operations", "build-path", "create-folder", "copy", "rename", "remove", SubnetTemplate.MovePaletteId),
         Folder("File Groups", "group", "select-group", "group-by-attribute", "rename-group", "group-set-operations", "flatten-groups"),
-        Folder("Attributes", "read-property", "read-attribute", "set-attribute", "remove-attribute", "hash-files"),
+        Folder("Attributes", "read-property", "read-attribute", "set-attribute", "set-placeholder-attribute", "remove-attribute", "hash-files"),
         Folder("Logic", "add", "subtract", "multiply", "divide", "modulo", "min", "max", "abs", "floor", "aggregate"),
         Folder("Conditional", "compare", "split", "branch", ThrowMessageNode.Id, "is-string", "is-number", "is-bool", "and", "or", "not", SubnetTemplate.HasFilesPaletteId),
         Folder("String", "concat", "regex", "format-string", "trim-string"),

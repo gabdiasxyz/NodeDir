@@ -5,6 +5,232 @@ namespace NodeDir.Tests;
 public class FileWorkflowTests
 {
     [Fact]
+    public void WatchPreviewCarriesPlaceholdersThroughCopyAndRenameBesideAnIdenticalRealName()
+    {
+        using var fixture = new FolderFixture();
+        var original = fixture.File("input", "NEW_FILE.txt", "real file");
+        var graph = new GraphData([Node("watch-folder", "input"), Node("scan", ".txt"), Node("copy", "output"),
+            new("rename", 0, 0, new() { ["value"] = "^.+$", ["replacement"] = "renamed" })],
+            [new(0, 1, "files", "files"), new(1, 2, "files", "files"), new(2, 3, "files", "files")]);
+        var results = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root);
+        Assert.Equal(new[] { "NEWFILE.png", "NEW_FILE.exe", "NEW_FILE.mp4", "NEW_FILE.txt", "NEW_FILE.pdf", "NEW_FILE.txt" },
+            results[0].Files.Select(Path.GetFileName));
+        Assert.Equal(new[] { "NEW_FILE.txt", "NEW_FILE.txt" }, results[2].Files.Select(Path.GetFileName));
+        Assert.Equal(new[] { "renamed.txt", "renamed.txt" }, results[3].Files.Select(Path.GetFileName));
+        Assert.Equal("real file", File.ReadAllText(original));
+        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "output")));
+    }
+
+    [Fact]
+    public async Task WatchFolderWaitsForAnOpenWriterAndDoesNotTriggerForAChildDirectory()
+    {
+        if (!OperatingSystem.IsWindows())
+            return; // Windows share modes let this test hold a writer open deterministically.
+        using var fixture = new FolderFixture();
+        var existing = fixture.File("input", "old.txt");
+        var output = Path.Combine(fixture.Root, "output");
+        var graph = new GraphData([Node("watch-folder", "input"), Node("copy", "output")],
+            [new(0, 1, "files", "files")]);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ran = new TaskCompletionSource<IReadOnlyDictionary<int, NodeResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var session = WatchWorkflow.RunAsync(graph, fixture.Root, fixture.Root, () => started.SetResult(), (results, _) => ran.TrySetResult(results), stop.Token);
+        try
+        {
+            await started.Task.WaitAsync(stop.Token);
+            Assert.False(Directory.Exists(output));
+            fixture.File("input/nested", "ignored.txt");
+            await Task.Delay(700, stop.Token);
+            Assert.False(ran.Task.IsCompleted);
+            var unfinished = Path.Combine(fixture.Root, "input", "unfinished.txt");
+            using (var stream = File.Open(unfinished, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
+            {
+                stream.Write("first "u8);
+                stream.Flush();
+                fixture.File("input", "quick.txt");
+                await Task.Delay(850, stop.Token);
+                Assert.False(ran.Task.IsCompleted);
+                Assert.False(Directory.Exists(output));
+                stream.Write("last"u8);
+            }
+            var result = await ran.Task.WaitAsync(stop.Token);
+            Assert.Equal(new[] { existing, Path.Combine(fixture.Root, "input", "quick.txt"), unfinished }, result[0].Files);
+            Assert.Equal("first last", File.ReadAllText(Path.Combine(output, "unfinished.txt")));
+            Assert.False(File.Exists(Path.Combine(output, "ignored.txt")));
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => session);
+        }
+    }
+
+    [Fact]
+    public async Task WatchFolderAnInactiveArmDoesNotFallBackToAStaticSelectionOrWriteIntoTheWatchTree()
+    {
+        using var fixture = new FolderFixture();
+        fixture.File("input", "old.txt");
+        fixture.File("static", "static.txt");
+        var graph = new GraphData([Node("watch-folder", "input"), Node("goto", "static"),
+            new("branch", 0, 0, new() { ["condition"] = "false" }), new("file-set-operations", 0, 0, new()),
+            Node("copy", "unrelated"), Node("copy", "input/feedback")],
+            [new(0, 2, "files", "files"), new(1, 3, "files", "files-b"), new(2, 3, "true", "files"),
+                new(3, 4, "files", "files"), new(2, 5, "false", "files")]);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ran = new TaskCompletionSource<IReadOnlyDictionary<int, NodeResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var session = WatchWorkflow.RunAsync(graph, fixture.Root, fixture.Root, () => started.SetResult(), (results, _) => ran.TrySetResult(results), stop.Token);
+        try
+        {
+            await started.Task.WaitAsync(stop.Token);
+            fixture.File("input", "arrived.txt");
+            var results = await ran.Task.WaitAsync(stop.Token);
+            Assert.True(results[4].IsInactive);
+            Assert.Contains("watched folder", results[5].Error);
+            Assert.False(Directory.Exists(Path.Combine(fixture.Root, "unrelated")));
+            Assert.False(Directory.Exists(Path.Combine(fixture.Root, "input", "feedback")));
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => session);
+        }
+    }
+
+    [Fact]
+    public async Task WatchFolderCanDemandAStaticSubnetOutputWithoutRunningItsUnrelatedEffects()
+    {
+        using var fixture = new FolderFixture();
+        fixture.File("input", "old.txt");
+        var output = Path.Combine(fixture.Root, "output");
+        var supplier = new GraphData([Node("variable", output), Node("create-folder", "unrelated"),
+            new("output", 0, 0, new(), Port: new("destination", "Destination", PortType.String))],
+            [new(0, 2, "value", "port")]);
+        var graph = new GraphData([Node("watch-folder", "input"),
+            new("subnet", 0, 0, new(), Name: "Config", Network: supplier), Node("copy", "")],
+            [new(0, 2, "files", "files"), new(1, 2, "destination", "value")]);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ran = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var session = WatchWorkflow.RunAsync(graph, fixture.Root, fixture.Root, () => started.SetResult(), (_, _) => ran.TrySetResult(), stop.Token);
+        try
+        {
+            await started.Task.WaitAsync(stop.Token);
+            fixture.File("input", "arrived.txt");
+            await ran.Task.WaitAsync(stop.Token);
+            Assert.True(File.Exists(Path.Combine(output, "arrived.txt")));
+            Assert.False(Directory.Exists(Path.Combine(fixture.Root, "unrelated")));
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => session);
+        }
+    }
+
+    [Fact]
+    public async Task WatchFolderDoesNotReplayAStaticJoinWhenItsOnlyEventWireIsAnUnusedOperation()
+    {
+        using var fixture = new FolderFixture();
+        fixture.File("input", "old.txt");
+        fixture.File("static", "static.txt");
+        var graph = new GraphData([Node("watch-folder", "input"), Node("goto", "static"),
+            new("branch", 0, 0, new() { ["condition"] = "true" }), new("count-files", 0, 0, new()),
+            new("file-set-operations", 0, 0, new()), Node("copy", "unrelated")],
+            [new(0, 3, "files", "files"), new(1, 2, "files", "files"), new(2, 4, "true", "files"),
+                new(2, 4, "false", "files-b"), new(3, 4, "value", "operation"), new(4, 5, "files", "files")]);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ran = new TaskCompletionSource<IReadOnlyDictionary<int, NodeResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var session = WatchWorkflow.RunAsync(graph, fixture.Root, fixture.Root, () => started.SetResult(), (results, _) => ran.TrySetResult(results), stop.Token);
+        try
+        {
+            await started.Task.WaitAsync(stop.Token);
+            fixture.File("input", "arrived.txt");
+            var results = await ran.Task.WaitAsync(stop.Token);
+            Assert.True(results[5].IsInactive);
+            Assert.False(Directory.Exists(Path.Combine(fixture.Root, "unrelated")));
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => session);
+        }
+    }
+
+    [Fact]
+    public async Task WatchFolderCanMoveRealFilesThroughAnEventConnectedSubnet()
+    {
+        using var fixture = new FolderFixture();
+        var existing = fixture.File("input", "old.txt", "existing");
+        var move = SubnetTemplate.Move();
+        move.Parameters["destination"] = "out";
+        var graph = new GraphData([Node("watch-folder", "input"), move], [new(0, 1, "files", "source")]);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ran = new TaskCompletionSource<IReadOnlyDictionary<int, NodeResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var session = WatchWorkflow.RunAsync(graph, fixture.Root, fixture.Root, () => started.SetResult(), (results, _) => ran.TrySetResult(results), stop.Token);
+        try
+        {
+            await started.Task.WaitAsync(stop.Token);
+            Assert.True(File.Exists(existing));
+            var arrived = fixture.File("input", "arrived.txt", "new");
+            var result = await ran.Task.WaitAsync(stop.Token);
+            Assert.Equal(new[] { "arrived.txt", "old.txt" }, result[1].Files.Select(Path.GetFileName));
+            Assert.False(File.Exists(existing));
+            Assert.False(File.Exists(arrived));
+            Assert.Equal("new", File.ReadAllText(result[1].Files[0]));
+            Assert.Equal("existing", File.ReadAllText(result[1].Files[1]));
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => session);
+        }
+    }
+
+    [Fact]
+    public void WatchPlaceholdersUseIntrinsicPathMetadataWithoutRequiringFileContents()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        using var fixture = new FolderFixture();
+        var real = fixture.File("input", "real.txt");
+        var graph = new GraphData([Node("watch-folder", "input"), Node("split", "System.FileExtension == .txt"),
+            new("sort", 0, 0, new() { ["value"] = "NameWithoutExtension", ["descending"] = "true" }),
+            new("read-property", 0, 0, new() { ["value"] = "System.FileExtension", ["attribute"] = "Suffix" }),
+            new("hash-files", 0, 0, new()),
+            new("read-property", 0, 0, new() { ["value"] = "System.FileExtension", ["attribute"] = "System.FileExtension" })],
+            [new(0, 5, "files", "files"), new(5, 1, "files", "files"), new(1, 2, "matched", "files"),
+                new(2, 3, "files", "files"), new(3, 4, "files", "files")]);
+        var result = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root, watchPlaceholders: "sample.txt, ignored.png");
+        Assert.Null(result[1].Error);
+        Assert.Equal(new[] { "sample.txt", "real.txt" }, result[2].Files.Select(Path.GetFileName));
+        Assert.Contains(result[3].AttributesAt(0), attribute => attribute is { Key: "Suffix", Value: ".txt" });
+        Assert.True(result[4].IsPlaceholderAt(0));
+        Assert.DoesNotContain(result[4].AttributesAt(0), attribute => attribute.Key == "Hash");
+        Assert.Contains(result[4].AttributesAt(1), attribute => attribute.Key == "Hash");
+        Assert.Equal(real, Assert.Single(Directory.EnumerateFiles(Path.GetDirectoryName(real)!)));
+    }
+
+    [Fact]
+    public void PlaceholderPrimitivesPassRealFilesAndDoNotDemandPreviewOnlyParameterSuppliersOnRun()
+    {
+        using var fixture = new FolderFixture();
+        var real = fixture.File("input", "real.txt");
+        var graph = new GraphData([Node("goto", "input"), Node("create-folder", "preview-only"),
+            new("set-placeholder-attribute", 0, 0, new() { ["attribute"] = "Tag", ["type"] = "String", ["value"] = "sample" }),
+            Node("placeholder-visibility", "false"), Node("copy", "output")],
+            [new(0, 2, "files", "files"), new(1, 2, "value", "value"), new(2, 3, "files", "files"), new(3, 4, "files", "files")]);
+        var result = WorkflowRunner.Run(graph, fixture.Root, fixture.Root);
+        Assert.Equal(real, Assert.Single(result[3].Files));
+        Assert.Empty(result[3].AttributesAt(0));
+        Assert.False(result[3].IsPlaceholderAt(0));
+        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "preview-only")));
+        Assert.True(File.Exists(Path.Combine(fixture.Root, "output", "real.txt")));
+    }
+
+    [Fact]
     public void BuildPathReturnsAnAbsolutePathWithoutCreatingIt()
     {
         using var fixture = new FolderFixture();

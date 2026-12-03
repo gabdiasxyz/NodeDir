@@ -480,11 +480,23 @@
                         <ListBox.ItemTemplate>
                             <DataTemplate>
                                 <StackPanel Orientation="Horizontal" TextElement.FontFamily="Consolas" TextElement.FontSize="12">
+                                    <StackPanel.Style>
+                                        <Style TargetType="StackPanel">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsPlaceholder}" Value="True">
+                                                    <Setter Property="Opacity" Value="0.5" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </StackPanel.Style>
                                     <TextBlock Text="{Binding Prefix}" />
                                     <TextBlock Text="{Binding Name}">
                                         <TextBlock.Style>
                                             <Style TargetType="TextBlock">
                                                 <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsPlaceholder}" Value="True">
+                                                        <Setter Property="Foreground" Value="#A0A0A0" />
+                                                    </DataTrigger>
                                                     <DataTrigger Binding="{Binding IsPlanned}" Value="True">
                                                         <Setter Property="Foreground" Value="#78D69B" />
                                                     </DataTrigger>

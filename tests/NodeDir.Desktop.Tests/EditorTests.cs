@@ -542,6 +542,36 @@ public sealed class EditorTests
     });
 
     [Fact]
+    public Task PreviewTemplateDimsBothSyntheticMoveEffectColorsWithoutDimmingRealRows() => RunOnSta(() =>
+    {
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences("same.txt"));
+        var folder = Directory.CreateTempSubdirectory("nodedir-watch-colors-");
+        try
+        {
+            var input = folder.CreateSubdirectory("input");
+            File.WriteAllText(Path.Combine(input.FullName, "same.txt"), "real");
+            var graph = new WorkflowGraph();
+            var watch = graph.Add("watch-folder");
+            watch.Value = "input";
+            var move = graph.AddSaved(SubnetTemplate.Move(), default);
+            move.Fields.Single().Value = "out";
+            Assert.True(graph.Connect(watch.Output, move.Input));
+            var result = graph.Capture(folder.FullName, pathBase: folder.FullName, watchPlaceholders: "same.txt")()[move];
+            var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+            var effects = PreviewTree.Format(result).Where(row => row.Name == "same.txt").ToArray();
+            Assert.Equal(4, effects.Length);
+            foreach (var row in effects)
+            {
+                var text = RenderRow(list, row).Name;
+                Assert.Equal(row.IsPlaceholder ? 0.5 : 1, Assert.IsType<StackPanel>(VisualTreeHelper.GetParent(text)).Opacity);
+                var color = Assert.IsType<SolidColorBrush>(text.Foreground).Color;
+                Assert.Equal(row.IsRemoved ? Color.FromRgb(228, 124, 124) : Color.FromRgb(120, 214, 155), color);
+            }
+        }
+        finally { window.Close(); folder.Delete(recursive: true); }
+    });
+
+    [Fact]
     public Task CopyPreviewsInGreenAndOnlyRunCreatesDownstreamFiles() => RunOnSta(() =>
     {
         var folder = Directory.CreateTempSubdirectory("nodedir-copy-");
@@ -855,6 +885,478 @@ public sealed class EditorTests
             run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             PumpUntil(window.Dispatcher, () => run.IsEnabled && list.Items.Count > 0);
             Assert.False(toggle.IsChecked);
+        }
+        finally
+        {
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Fact]
+    public Task WatchRunShowsKillRefreshesWithAutoPreviewOnAndStopsWithoutChangingTabs() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-watch-editor-");
+        var inbox = folder.CreateSubdirectory("input");
+        var output = Path.Combine(folder.FullName, "out");
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences("sample.txt"));
+        try
+        {
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var source = graph.Add("watch-folder");
+            source.Value = inbox.FullName;
+            var copy = graph.Add("copy");
+            copy.Value = output;
+            Assert.True(graph.Connect(source.Output, copy.Input));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            PumpUntil(window.Dispatcher, () => editor.Items.Count == 2);
+            editor.SelectedItem = source;
+            var toggle = Assert.IsType<ToggleButton>(window.FindName("AutomaticPreviewToggle"));
+            toggle.IsChecked = true;
+            toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
+            var label = Assert.IsType<TextBlock>(window.FindName("RunProjectLabel"));
+            var title = Assert.IsType<TextBlock>(window.FindName("PreviewTitle"));
+            var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+            run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            PumpUntil(window.Dispatcher, () => label.Text == "Kill" && title.Text == "Watching.");
+            PumpUntil(window.Dispatcher, () => list.Items.Cast<PreviewRow>().Any(row => row.IsPlaceholder));
+            PumpUntil(window.Dispatcher, () => title.Text == "Watching..");
+            PumpUntil(window.Dispatcher, () => title.Text == "Watching...");
+            File.WriteAllText(Path.Combine(inbox.FullName, "arrived.txt"), "arrival");
+            PumpUntil(window.Dispatcher, () => list.Items.Cast<PreviewRow>().Any(row => row.Name == "arrived.txt"));
+            PumpUntil(window.Dispatcher, () => File.Exists(Path.Combine(output, "arrived.txt")));
+            Assert.Equal("arrival", File.ReadAllText(Path.Combine(output, "arrived.txt")));
+            Assert.False(File.Exists(Path.Combine(output, "sample.txt")));
+
+            var menu = Assert.IsType<Menu>(window.FindName("MainMenu"));
+            var tabs = Assert.IsType<ListBox>(window.FindName("ProjectTabs"));
+            menu.Items.OfType<MenuItem>().SelectMany(section => section.Items.OfType<MenuItem>())
+                .Single(item => Equals(item.Tag, "New")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Assert.Equal("Run", label.Text);
+            Assert.NotSame(graph, window.DataContext);
+            File.WriteAllText(Path.Combine(inbox.FullName, "other-tab.txt"), "background arrival");
+            PumpUntil(window.Dispatcher, () => File.Exists(Path.Combine(output, "other-tab.txt")));
+            Assert.Empty(list.Items);
+            tabs.SelectedIndex = 0;
+            Assert.Equal("Kill", label.Text);
+            PumpUntil(window.Dispatcher, () => list.Items.Cast<PreviewRow>().Any(row => row.Name == "other-tab.txt"));
+            Assert.Contains(list.Items.Cast<PreviewRow>(), row => row.Name == "sample.txt" && row.IsPlaceholder);
+            Assert.True(toggle.IsChecked);
+            run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            PumpUntil(window.Dispatcher, () => label.Text == "Run" && title.Text == "> Watch Folder");
+        }
+        finally
+        {
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Fact]
+    public Task WatchNotificationsDoNotAuthorizePreviewInAnOpenedProject() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-watch-paused-");
+        var inbox = folder.CreateSubdirectory("input");
+        var output = Path.Combine(folder.FullName, "out");
+        var project = Path.Combine(folder.FullName, "Paused.ndir");
+        var graph = new WorkflowGraph();
+        var source = graph.Add("watch-folder");
+        source.Value = inbox.FullName;
+        var copy = graph.Add("copy");
+        copy.Value = output;
+        Assert.True(graph.Connect(source.Output, copy.Input));
+        NodeDir.Core.ProjectFile.Save(project, graph.CaptureData(), new(AutomaticPreview: true, FitOnOpen: false));
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences("sample.txt"));
+        try
+        {
+            window.OpenProject(project);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            var toggle = Assert.IsType<ToggleButton>(window.FindName("AutomaticPreviewToggle"));
+            var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
+            var title = Assert.IsType<TextBlock>(window.FindName("PreviewTitle"));
+            var label = Assert.IsType<TextBlock>(window.FindName("RunProjectLabel"));
+            var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+            var arrived = Path.Combine(inbox.FullName, "arrived.txt");
+            PumpUntil(window.Dispatcher, () => editor.Items.Count == 2);
+            editor.SelectedItem = Assert.IsType<WorkflowGraph>(window.DataContext).Nodes[0];
+            Assert.False(toggle.IsChecked);
+
+            run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            PumpUntil(window.Dispatcher, () => title.Text.StartsWith("Watching", StringComparison.Ordinal));
+            File.WriteAllText(arrived, "arrival");
+            PumpUntil(window.Dispatcher, () => File.Exists(Path.Combine(output, "arrived.txt")));
+            var previewWindow = Task.Delay(TimeSpan.FromMilliseconds(750));
+            PumpUntil(window.Dispatcher, () => previewWindow.IsCompleted);
+            Assert.False(toggle.IsChecked);
+            Assert.Empty(list.Items);
+
+            var preview = Assert.IsType<MenuItem>(window.FindName("RunButton"));
+            preview.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            PumpUntil(window.Dispatcher, () => list.Items.Cast<PreviewRow>().Any(row => row.Name == "arrived.txt"));
+            Assert.True(toggle.IsChecked);
+            run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            PumpUntil(window.Dispatcher, () => label.Text == "Run");
+        }
+        finally
+        {
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Theory]
+    [InlineData("Parameter")]
+    [InlineData("Topology")]
+    [InlineData("Undo")]
+    [InlineData("Redo")]
+    public Task WatchStopsWhenTheExecutableGraphChanges(string edit) => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-watch-edit-");
+        var inbox = folder.CreateSubdirectory("input");
+        var output = Path.Combine(folder.FullName, "out");
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences("sample.txt"));
+        try
+        {
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var source = graph.Add("watch-folder");
+            source.Value = inbox.FullName;
+            var copy = graph.Add("copy");
+            copy.Value = output;
+            window.ConnectCommand.Execute(((object)source.Output, (object)copy.Input));
+            // Put an executable edit on the Redo stack before starting the watcher.
+            if (edit == "Redo")
+            {
+                window.DisconnectCommand.Execute(copy.Input);
+                ClickAction(window, "Undo");
+            }
+            var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
+            var label = Assert.IsType<TextBlock>(window.FindName("RunProjectLabel"));
+            var title = Assert.IsType<TextBlock>(window.FindName("PreviewTitle"));
+            run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            PumpUntil(window.Dispatcher, () => title.Text.StartsWith("Watching", StringComparison.Ordinal));
+
+            switch (edit)
+            {
+                case "Parameter": copy.Value = Path.Combine(folder.FullName, "new-output"); break;
+                case "Topology": window.DisconnectCommand.Execute(copy.Input); break;
+                default: ClickAction(window, edit); break;
+            }
+            File.WriteAllText(Path.Combine(inbox.FullName, "stale.txt"), "must not run");
+            PumpUntil(window.Dispatcher, () => label.Text == "Run");
+            Assert.False(Directory.Exists(output));
+        }
+        finally
+        {
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Fact]
+    public Task WatchShowsBatchOutcomeAndDiagnosticsWithoutRefreshingDisabledPreview() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-watch-outcome-");
+        var inbox = folder.CreateSubdirectory("input");
+        var output = folder.CreateSubdirectory("out");
+        File.WriteAllText(Path.Combine(output.FullName, "arrived.txt"), "existing");
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences("sample.txt"));
+        try
+        {
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var source = graph.Add("watch-folder");
+            source.Value = inbox.FullName;
+            var copy = graph.Add("copy");
+            copy.Value = output.FullName;
+            Assert.True(graph.Connect(source.Output, copy.Input));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            var toggle = Assert.IsType<ToggleButton>(window.FindName("AutomaticPreviewToggle"));
+            var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
+            var label = Assert.IsType<TextBlock>(window.FindName("RunProjectLabel"));
+            var title = Assert.IsType<TextBlock>(window.FindName("PreviewTitle"));
+            var message = Assert.IsType<TextBlock>(window.FindName("PreviewMessage"));
+            var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+            run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            PumpUntil(window.Dispatcher, () => title.Text.StartsWith("Watching", StringComparison.Ordinal));
+            editor.SelectedItem = source;
+            toggle.IsChecked = false;
+            toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            var oldPreview = list.ItemsSource;
+
+            File.WriteAllText(Path.Combine(inbox.FullName, "arrived.txt"), "arrival");
+            PumpUntil(window.Dispatcher, () => message.Text.Contains("Run finished.", StringComparison.Ordinal));
+            Assert.Contains("1 skipped", message.Text);
+            Assert.Contains("arrived.txt", message.Text);
+            Assert.Contains("already exists", message.Text);
+            Assert.Same(oldPreview, list.ItemsSource);
+            Assert.StartsWith("Watching", title.Text);
+            Assert.False(toggle.IsChecked);
+
+            run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            PumpUntil(window.Dispatcher, () => label.Text == "Run");
+            Assert.Contains("already exists", message.Text);
+            Assert.Equal("existing", File.ReadAllText(Path.Combine(output.FullName, "arrived.txt")));
+        }
+        finally
+        {
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Fact]
+    public Task WatchKeepsCompletedBatchWhenKillPrecedesDispatcherDelivery() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-watch-immediate-kill-");
+        var inbox = folder.CreateSubdirectory("input");
+        var output = folder.CreateSubdirectory("out");
+        var copied = Path.Combine(output.FullName, "arrived.txt");
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences("sample.txt"));
+        try
+        {
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var source = graph.Add("watch-folder");
+            source.Value = inbox.FullName;
+            var copy = graph.Add("copy");
+            copy.Value = output.FullName;
+            Assert.True(graph.Connect(source.Output, copy.Input));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            PumpUntil(window.Dispatcher, () => editor.Items.Count == 2);
+            editor.SelectedItem = source;
+            var toggle = Assert.IsType<ToggleButton>(window.FindName("AutomaticPreviewToggle"));
+            toggle.IsChecked = true;
+            toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
+            var label = Assert.IsType<TextBlock>(window.FindName("RunProjectLabel"));
+            var title = Assert.IsType<TextBlock>(window.FindName("PreviewTitle"));
+            var message = Assert.IsType<TextBlock>(window.FindName("PreviewMessage"));
+            var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+            run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            PumpUntil(window.Dispatcher, () => title.Text.StartsWith("Watching", StringComparison.Ordinal) &&
+                list.Items.Cast<PreviewRow>().Any(row => row.IsPlaceholder));
+            var oldPreview = list.ItemsSource;
+
+            var completed = PostWatchArrival(window.Dispatcher, Path.Combine(inbox.FullName, "arrived.txt"), copied);
+            Assert.Equal(DispatcherOperationStatus.Pending, completed.Status);
+            completed.Priority = DispatcherPriority.Inactive;
+            Assert.DoesNotContain("Run finished.", message.Text);
+            run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+
+            PumpUntil(window.Dispatcher, () => label.Text == "Run");
+            Assert.Contains("Run finished.", message.Text);
+            Assert.Contains("1 copied", message.Text);
+            Assert.Same(oldPreview, list.ItemsSource);
+            Assert.Equal("arrival", File.ReadAllText(copied));
+
+            run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            PumpUntil(window.Dispatcher, () => title.Text.StartsWith("Watching", StringComparison.Ordinal));
+            completed.Priority = DispatcherPriority.Background;
+            PumpUntil(window.Dispatcher, () => completed.Status == DispatcherOperationStatus.Completed);
+            Assert.DoesNotContain("Run finished.", message.Text);
+            run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            PumpUntil(window.Dispatcher, () => label.Text == "Run");
+        }
+        finally
+        {
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Theory]
+    [InlineData("Parameter", false)]
+    [InlineData("Parameter", true)]
+    [InlineData("Undo", false)]
+    [InlineData("Undo", true)]
+    public Task WatchDiscardsUndeliveredBatchWhenTheExecutableGraphChanges(string edit, bool killFirst) => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-watch-stale-batch-");
+        var inbox = folder.CreateSubdirectory("input");
+        var output = Path.Combine(folder.FullName, "out");
+        var copied = Path.Combine(output, "arrived.txt");
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences("sample.txt"));
+        try
+        {
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var source = graph.Add("watch-folder");
+            source.Value = inbox.FullName;
+            var copy = graph.Add("copy");
+            copy.Value = output;
+            window.ConnectCommand.Execute(((object)source.Output, (object)copy.Input));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            PumpUntil(window.Dispatcher, () => editor.Items.Count == 2);
+            editor.SelectedItem = source;
+            var toggle = Assert.IsType<ToggleButton>(window.FindName("AutomaticPreviewToggle"));
+            toggle.IsChecked = true;
+            toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
+            var label = Assert.IsType<TextBlock>(window.FindName("RunProjectLabel"));
+            var title = Assert.IsType<TextBlock>(window.FindName("PreviewTitle"));
+            var message = Assert.IsType<TextBlock>(window.FindName("PreviewMessage"));
+            var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+            run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            PumpUntil(window.Dispatcher, () => title.Text.StartsWith("Watching", StringComparison.Ordinal) &&
+                list.Items.Cast<PreviewRow>().Any(row => row.IsPlaceholder));
+
+            var completed = PostWatchArrival(window.Dispatcher, Path.Combine(inbox.FullName, "arrived.txt"), copied);
+            Assert.Equal(DispatcherOperationStatus.Pending, completed.Status);
+            completed.Priority = DispatcherPriority.Inactive;
+            Assert.DoesNotContain("Run finished.", message.Text);
+            if (killFirst)
+                run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            if (edit == "Undo")
+                ClickAction(window, "Undo");
+            else
+                copy.Value = Path.Combine(folder.FullName, "new-output");
+
+            PumpUntil(window.Dispatcher, () => label.Text == "Run");
+            Assert.DoesNotContain("Run finished.", message.Text);
+            Assert.Contains("stopped because the graph changed", message.Text);
+            completed.Priority = DispatcherPriority.Background;
+            PumpUntil(window.Dispatcher, () => completed.Status == DispatcherOperationStatus.Completed);
+            Assert.DoesNotContain("Run finished.", message.Text);
+            Assert.Equal("arrival", File.ReadAllText(copied));
+            if (edit == "Undo")
+            {
+                var previewWindow = Task.Delay(TimeSpan.FromMilliseconds(750));
+                PumpUntil(window.Dispatcher, () => previewWindow.IsCompleted);
+                Assert.Empty(list.Items);
+            }
+        }
+        finally
+        {
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Fact]
+    public Task BackgroundWatchKeepsThrowMessageErrorWithoutReplayingIt() => RunOnSta(() =>
+    {
+        const string error = "Background arrival rejected";
+        var folder = Directory.CreateTempSubdirectory("nodedir-watch-background-notice-");
+        var inbox = folder.CreateSubdirectory("input");
+        var output = folder.CreateSubdirectory("out");
+        var copied = Path.Combine(output.FullName, "arrived.txt");
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences("sample.txt"));
+        try
+        {
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var source = graph.Add("watch-folder");
+            source.Value = inbox.FullName;
+            var copy = graph.Add("copy");
+            copy.Value = output.FullName;
+            var notice = graph.Add("throw-message");
+            notice.Fields.Single(field => field.Definition.Id == "severity").SelectedChoiceIndex = 2;
+            notice.Fields.Single(field => field.Definition.Id == "message").Value = error;
+            Assert.True(graph.Connect(source.Output, copy.Input));
+            Assert.True(graph.Connect(copy.Output, notice.Input));
+            var toggle = Assert.IsType<ToggleButton>(window.FindName("AutomaticPreviewToggle"));
+            toggle.IsChecked = false;
+            toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            var title = Assert.IsType<TextBlock>(window.FindName("PreviewTitle"));
+            var message = Assert.IsType<TextBlock>(window.FindName("PreviewMessage"));
+            var banner = Assert.IsType<Border>(window.FindName("ErrorBanner"));
+            var tabs = Assert.IsType<ListBox>(window.FindName("ProjectTabs"));
+            var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
+            var label = Assert.IsType<TextBlock>(window.FindName("RunProjectLabel"));
+            run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            PumpUntil(window.Dispatcher, () => title.Text.StartsWith("Watching", StringComparison.Ordinal));
+            ClickAction(window, "New");
+            Assert.NotSame(graph, window.DataContext);
+
+            var completed = PostWatchArrival(window.Dispatcher, Path.Combine(inbox.FullName, "arrived.txt"), copied);
+            PumpUntil(window.Dispatcher, () => completed.Status == DispatcherOperationStatus.Completed);
+            Assert.DoesNotContain(error, message.Text);
+            Assert.Equal(Visibility.Collapsed, banner.Visibility);
+            File.Delete(copied);
+
+            tabs.SelectedIndex = 0;
+            Assert.Same(graph, window.DataContext);
+            Assert.False(toggle.IsChecked);
+            Assert.Contains("Node errors: 1.", message.Text);
+            Assert.Contains("ERROR: " + error, message.Text);
+            run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            PumpUntil(window.Dispatcher, () => label.Text == "Run");
+            Assert.Contains("ERROR: " + error, message.Text);
+            Assert.Equal(Visibility.Collapsed, banner.Visibility);
+            Assert.False(File.Exists(copied));
+        }
+        finally
+        {
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
+    private static DispatcherOperation PostWatchArrival(Dispatcher dispatcher, string arrival, string copied)
+    {
+        // Wait for the worker's completed-batch post without pumping the dispatcher.
+        var posted = new TaskCompletionSource<DispatcherOperation>(TaskCreationOptions.RunContinuationsAsynchronously);
+        DispatcherHookEventHandler onPosted = (_, e) =>
+        {
+            if (!dispatcher.CheckAccess() && e.Operation.Priority == DispatcherPriority.Background && File.Exists(copied))
+                posted.TrySetResult(e.Operation);
+        };
+        dispatcher.Hooks.OperationPosted += onPosted;
+        try
+        {
+            File.WriteAllText(arrival, "arrival");
+            return posted.Task.WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
+        }
+        finally { dispatcher.Hooks.OperationPosted -= onPosted; }
+    }
+
+    [Fact]
+    public Task WatchRefreshesPreviewOnRemovalWithoutRunningTheBranch() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-watch-delete-");
+        var inbox = folder.CreateSubdirectory("input");
+        var removed = Path.Combine(inbox.FullName, "removed.txt");
+        var survivor = Path.Combine(inbox.FullName, "survivor.txt");
+        var output = Path.Combine(folder.FullName, "out");
+        File.WriteAllText(removed, "remove");
+        File.WriteAllText(survivor, "keep");
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences("sample.txt"));
+        try
+        {
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var source = graph.Add("watch-folder");
+            source.Value = inbox.FullName;
+            var properties = graph.Add("read-property");
+            properties.Fields.Single(field => field.Definition.Id == "value").Value = "System.Size";
+            properties.Fields.Single(field => field.Definition.Id == "attribute").Value = "Bytes";
+            properties.Fields.Single(field => field.Definition.Id == "type").Value = "Number";
+            var copy = graph.Add("copy");
+            copy.Value = output;
+            Assert.True(graph.Connect(source.Output, properties.Input));
+            Assert.True(graph.Connect(properties.Output, copy.Input));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            PumpUntil(window.Dispatcher, () => editor.Items.Count == 3);
+            editor.SelectedItem = properties;
+            var toggle = Assert.IsType<ToggleButton>(window.FindName("AutomaticPreviewToggle"));
+            toggle.IsChecked = true;
+            toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
+            var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+            bool Has(string name) => list.Items.Cast<PreviewRow>().Any(row => row.Name == name);
+            run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            PumpUntil(window.Dispatcher, () => Has("removed.txt"));
+            File.Delete(removed);
+            PumpUntil(window.Dispatcher, () => !Has("removed.txt") && Has("survivor.txt") && Has("sample.txt"));
+            Assert.Equal(" ( Bytes = 4 )", Assert.Single(list.Items.Cast<PreviewRow>(), row => row.Name == "survivor.txt").Suffix);
+            File.AppendAllText(survivor, " more");
+            PumpUntil(window.Dispatcher, () => list.Items.Cast<PreviewRow>().Any(row => row.Name == "survivor.txt" && row.Suffix == " ( Bytes = 9 )"));
+            Assert.False(Directory.Exists(output));
+            toggle.IsChecked = false;
+            toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            File.Delete(survivor);
+            var previewWindow = Task.Delay(TimeSpan.FromMilliseconds(750));
+            PumpUntil(window.Dispatcher, () => previewWindow.IsCompleted);
+            Assert.True(Has("survivor.txt"));
+            toggle.IsChecked = true;
+            toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            PumpUntil(window.Dispatcher, () => !Has("survivor.txt") && Has("sample.txt"));
         }
         finally
         {
@@ -2970,7 +3472,7 @@ public sealed class EditorTests
                     Assert.NotNull(Assert.IsType<Image>(dialog.FindName("ApplicationIcon")).Source);
                     Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(dialog.FindName("TitleText")).FontWeight);
                     var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
-                    Assert.Equal("NodeDir version 0.0.022", message.Text);
+                    Assert.Equal("NodeDir version 0.0.023", message.Text);
                     Assert.Equal(FontWeights.Normal, message.FontWeight);
                     var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
                     Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);

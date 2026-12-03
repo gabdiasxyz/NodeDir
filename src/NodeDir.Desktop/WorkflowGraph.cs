@@ -177,22 +177,23 @@ public sealed partial class WorkflowGraph
     }
 
     // Capture editable settings on the UI thread; evaluation only uses that snapshot.
-    public Func<IReadOnlyDictionary<NodeCard, NodeResult>> Capture(string defaultFolder, CancellationToken cancellationToken = default, string? pathBase = null) =>
-        Capture(defaultFolder, cancellationToken, pathBase, execute: false);
+    public Func<IReadOnlyDictionary<NodeCard, NodeResult>> Capture(string defaultFolder, CancellationToken cancellationToken = default,
+        string? pathBase = null, string watchPlaceholders = WorkflowRunner.DefaultWatchPlaceholders) =>
+        Capture(defaultFolder, cancellationToken, pathBase, execute: false, watchPlaceholders: watchPlaceholders);
 
     internal Func<IReadOnlyDictionary<NodeCard, NodeResult>> CaptureRun(string defaultFolder, CancellationToken cancellationToken, string pathBase,
         Action<WorkflowNotice>? reportNotice = null) =>
         Capture(defaultFolder, cancellationToken, pathBase, execute: true, reportNotice);
 
     private Func<IReadOnlyDictionary<NodeCard, NodeResult>> Capture(string defaultFolder, CancellationToken cancellationToken, string? pathBase,
-        bool execute, Action<WorkflowNotice>? reportNotice = null)
+        bool execute, Action<WorkflowNotice>? reportNotice = null, string watchPlaceholders = WorkflowRunner.DefaultWatchPlaceholders)
     {
         var cards = _nodes.ToArray();
         var snapshot = this.CaptureData(cards);
         var baseFolder = pathBase ?? Environment.CurrentDirectory;
         return () => (execute
             ? WorkflowRunner.Run(snapshot, defaultFolder, baseFolder, cancellationToken, reportNotice)
-            : WorkflowRunner.Preview(snapshot, defaultFolder, baseFolder, cancellationToken))
+            : WorkflowRunner.Preview(snapshot, defaultFolder, baseFolder, cancellationToken, watchPlaceholders))
             .ToDictionary(pair => cards[pair.Key], pair => pair.Value);
     }
 }

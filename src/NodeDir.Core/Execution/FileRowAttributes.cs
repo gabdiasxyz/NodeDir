@@ -4,6 +4,19 @@ namespace NodeDir.Core;
 // occurrences of that path in an ordered selection, such as the Append duplicate marker.
 internal sealed class FileRowAttributes() : Dictionary<string, Dictionary<int, IComparable>>(StringComparer.OrdinalIgnoreCase)
 {
+    private readonly HashSet<string> _syntheticOnly = new(StringComparer.OrdinalIgnoreCase);
+
+    public bool ContainsRealKey(string name) => ContainsKey(name) && !_syntheticOnly.Contains(name);
+
+    public void Add(string name, Dictionary<int, IComparable> values, bool syntheticOnly)
+    {
+        Add(name, values);
+        if (syntheticOnly)
+            _syntheticOnly.Add(name);
+    }
+
+    public void DeclareReal(string name) => _syntheticOnly.Remove(name);
+
     public IComparable? Get(string name, int row) => this.GetValueOrDefault(name)?.GetValueOrDefault(row);
 
     public FileRowAttributes Select(IReadOnlyList<int> rows)
@@ -15,7 +28,7 @@ internal sealed class FileRowAttributes() : Dictionary<string, Dictionary<int, I
             for (var row = 0; row < rows.Count; row++)
                 if (values.TryGetValue(rows[row], out var value))
                     selected.Add(row, value);
-            result.Add(name, selected);
+            result.Add(name, selected, _syntheticOnly.Contains(name));
         }
         return result;
     }
@@ -29,7 +42,7 @@ internal sealed class FileRowAttributes() : Dictionary<string, Dictionary<int, I
         var result = new FileRowAttributes();
         foreach (var entry in this)
             if (!Comparer.Equals(entry.Key, name))
-                result.Add(entry.Key, entry.Value);
+                result.Add(entry.Key, entry.Value, _syntheticOnly.Contains(entry.Key));
         return result;
     }
 

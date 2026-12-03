@@ -59,7 +59,7 @@ public sealed class FileEntryKeys
 
     private static string LocalDestination(string operation) => $"{operation} requires a verified local {FolderRole(operation)}. Choose a local folder.";
 
-    private static string FolderRole(string operation) => operation == "Compare Folders" ? "source folder" : "destination";
+    private static string FolderRole(string operation) => operation is "Compare Folders" or "Watch Folder" ? "source folder" : "destination";
 
     private static IOException NetworkFolder(string operation) =>
         new($"{operation} does not support network {FolderRole(operation)}s. Choose a local folder.");

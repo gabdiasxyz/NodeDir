@@ -27,6 +27,7 @@ public partial class MainWindow
         ("AddNode", "Add Node", Key.Tab, ModifierKeys.None), ("About", "About", Key.None, ModifierKeys.None)
     ];
     private Dictionary<string, Shortcut> _shortcuts = LoadShortcuts();
+    private WatchFolderPlaceholderPreferences _watchFolderPlaceholderPreferences;
 
     private void MenuAction(object sender, RoutedEventArgs e)
     {
@@ -62,7 +63,7 @@ public partial class MainWindow
             case "Hotkeys": ShowHotkeys(); break;
             case "PropertyReference": new PropertyReferenceWindow { Owner = this }.ShowDialog(); break;
             case "RegexHelp": new RegexHelpWindow { Owner = this }.ShowDialog(); break;
-            case "About": MessageDialog.Inform(this, "About NodeDir", "NodeDir version 0.0.022"); break;
+            case "About": MessageDialog.Inform(this, "About NodeDir", "NodeDir version 0.0.023"); break;
         }
     }
 
@@ -116,18 +117,44 @@ public partial class MainWindow
         panel.Children.Add(new Label { Content = "_Undo Depth", Target = depth, Padding = new Thickness(0, 4, 0, 4) });
         panel.Children.Add(depth);
         panel.Children.Add(new TextBlock { Text = "Applies to all projects in this session. Use 0 to disable history.", Margin = new Thickness(0, 4, 0, 0) });
-        var error = new TextBlock { Foreground = Brushes.Salmon };
+        var placeholders = new TextBox { Text = _watchFolderPlaceholderPreferences.WatchFolderPlaceholders };
+        panel.Children.Add(new Label { Content = "Watch Folder Praceholder Files", Target = placeholders, Padding = new Thickness(0, 8, 0, 4) });
+        panel.Children.Add(placeholders);
+        panel.Children.Add(new TextBlock { Text = "Comma-separated file names for Preview only.", Margin = new Thickness(0, 4, 0, 0) });
+        var error = new TextBlock { Foreground = Brushes.Salmon, TextWrapping = TextWrapping.Wrap };
         panel.Children.Add(error);
+        var preferences = _watchFolderPlaceholderPreferences;
         var dialog = SettingsDialog("Project Preferences", panel, 430, () =>
         {
-            if (int.TryParse(depth.Text, out var value) && value >= 0)
+            if (!int.TryParse(depth.Text, out var value) || value < 0)
+            {
+                error.Text = "Enter a non-negative whole number for Undo Depth.";
+                depth.Focus();
+                return false;
+            }
+            try
+            {
+                preferences = new(WatchWorkflow.NormalizePlaceholders(placeholders.Text));
+                if (preferences != _watchFolderPlaceholderPreferences)
+                    preferences.Save();
                 return true;
-            error.Text = "Enter a non-negative whole number for Undo Depth.";
-            depth.Focus();
-            return false;
+            }
+            catch (Exception problem) when (IsDocumentError(problem))
+            {
+                error.Text = problem.Message;
+                placeholders.Focus();
+                return false;
+            }
         });
         if (dialog.ShowDialog() != true)
             return;
+        if (preferences != _watchFolderPlaceholderPreferences)
+        {
+            _watchFolderPlaceholderPreferences = preferences;
+            InvalidatePreview();
+            QueueAutomaticPreview();
+            ShowPreview();
+        }
         SetUndoDepth(int.Parse(depth.Text));
         options = new ProjectOptions(autoSave.IsChecked == true, autoPreview.IsChecked == true, fit.IsChecked == true);
         if (tab is not null && tab.Options != options)

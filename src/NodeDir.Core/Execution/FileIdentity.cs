@@ -24,6 +24,21 @@ internal static class FileIdentity
         return OpenEntry(path, genericRead, sequentialScan);
     }
 
+    internal readonly record struct DirectoryId(uint Volume, uint IndexHigh, uint IndexLow);
+
+    public static DirectoryId ReadDirectory(string path)
+    {
+        const uint readAttributes = 0x80, shareAll = 7, openExisting = 3;
+        const uint backupSemantics = 0x02000000, openReparsePoint = 0x00200000;
+        using var handle = CreateFile(path, readAttributes, shareAll, IntPtr.Zero, openExisting,
+            backupSemantics | openReparsePoint, IntPtr.Zero);
+        if (handle.IsInvalid || !GetFileInformationByHandle(handle, out var info))
+            throw NativeError();
+        if (((FileAttributes)info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+            throw new IOException("Expected an ordinary directory.");
+        return new(info.Volume, info.IndexHigh, info.IndexLow);
+    }
+
     private static SafeFileHandle OpenEntry(string path, uint access, uint flags = 0)
     {
         const uint shareRead = 1, openExisting = 3, openReparsePoint = 0x00200000;

@@ -14,6 +14,9 @@ public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
 
     internal bool HasConditionalRouting => Nodes.Any(HasConditionalOutputs);
 
+    internal bool HasPreviewOnlyParameters => Nodes.Any(node => node.Network?.HasPreviewOnlyParameters == true ||
+        NodeRegistry.TryGet(node.Kind, out var definition) && definition.PreviewOnlyParameters);
+
     internal bool HasLoops => Nodes.Any(node => node.LoopId.HasValue || node.Network?.HasLoops == true);
 
     public void Validate() => Validate(0);

@@ -2,6 +2,8 @@ import json
 import os
 from pathlib import Path
 import struct
+import signal
+import time
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
@@ -38,6 +40,69 @@ class ProjectRunTests(unittest.TestCase):
         self.project.write_text(json.dumps({'version': version, 'options': {},
                                             'graph': {'nodes': nodes, 'links': links}}), encoding='utf-8')
         return self.project.read_bytes()
+
+    def test_watch_folder_runs_the_full_saved_selection_only_after_a_new_arrival(self):
+        static_output = self.folder / 'static output'
+        self.save([node('watch-folder', './input'), node('scan', '.txt'),
+                   node('set-placeholder-attribute', 'sample', attribute='Tag', type='String'),
+                   node('placeholder-visibility', 'false'), node('copy', './output'),
+                   node('goto', './input'), node('copy', './static output')],
+                  [link(0, 1), link(1, 2), link(2, 3), link(3, 4), link(5, 6)], version=4)
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0
+        with subprocess.Popen(['dotnet', str(CLI), 'run', str(self.project)], cwd=self.root,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              creationflags=flags) as process:
+            try:
+                import queue
+                from threading import Thread
+                lines = queue.Queue()
+                def read_status():
+                    for line in process.stdout:
+                        lines.put(line.rstrip())
+                    lines.put('<process exited>')
+                Thread(target=read_status, daemon=True).start()
+                self.assertEqual('Watching.', lines.get(timeout=10))
+                time.sleep(0.6)
+                self.assertFalse(self.output.exists())
+                (self.source / 'new.txt').write_bytes(b'new contents')
+                moved = self.folder / 'moved.txt'
+                moved.write_bytes(b'moved contents')
+                moved.rename(self.source / moved.name)
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline and not all((self.output / n).exists() for n in ('new.txt', 'moved.txt')):
+                    time.sleep(0.03)
+                self.assertEqual({'original.txt': b'original contents', 'new.txt': b'new contents',
+                                  'moved.txt': b'moved contents'},
+                                 {f.name: f.read_bytes() for f in self.output.iterdir()})
+                self.assertFalse(static_output.exists())
+                self.assertIsNone(process.poll())
+                process.send_signal(signal.CTRL_BREAK_EVENT if os.name == 'nt' else signal.SIGINT)
+                self.assertEqual(0, process.wait(timeout=10))
+            finally:
+                if process.poll() is None:
+                    process.kill()
+
+    def test_watch_folder_reports_replacement_while_idle(self):
+        self.save([node('watch-folder', './input'), node('copy', './output')], [link(0, 1)], version=4)
+        with subprocess.Popen(['dotnet', str(CLI), 'run', str(self.project)], cwd=self.root,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
+            try:
+                from queue import Queue
+                from threading import Thread
+                started = Queue()
+                Thread(target=lambda: started.put(process.stdout.readline().rstrip()), daemon=True).start()
+                self.assertEqual('Watching.', started.get(timeout=10))
+                self.source.rename(self.folder / 'old input')
+                self.source.mkdir()
+                _, error = process.communicate(timeout=4)
+                self.assertEqual(1, process.returncode)
+                self.assertIn('Watch Folder location changed:', error)
+                self.assertIn(str(self.source), error)
+                self.assertIn('Restart the watcher.', error)
+                self.assertFalse(self.output.exists())
+            finally:
+                if process.poll() is None:
+                    process.kill()
 
     def copy_graph(self):
         return [node('goto', './input'), node('copy', './output')], [link(0, 1)]

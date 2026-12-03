@@ -1,0 +1,289 @@
+using System.ComponentModel;
+using System.Threading.Channels;
+
+namespace NodeDir.Core;
+
+// Notifications arm work; existing files are never enumerated at startup or on an idle timer.
+internal sealed class FolderArrivalSource : IDisposable
+{
+    internal sealed record Folder(int Node, string Display, string Key);
+    private enum ChangeKind { Created, Renamed, Deleted }
+    private readonly record struct Change(PendingFolder State, ChangeKind Kind, string Path, string? OldPath = null);
+    private readonly record struct FileStamp(long Size, DateTime Modified, FileIdentity.Witness? Identity = null);
+    private readonly record struct SelectionEntry(string Path, FileStamp? Stamp);
+
+    private static readonly TimeSpan Quiet = TimeSpan.FromMilliseconds(250);
+    private static readonly StringComparer PathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+    private readonly Channel<Change> _changes = Channel.CreateBounded<Change>(new BoundedChannelOptions(8192) { SingleReader = true });
+    private readonly List<FileSystemWatcher> _watchers = [];
+    private readonly List<PendingFolder> _folders = [];
+    private IOException? _failure;
+    private int _disposed;
+
+    private sealed class PendingFolder(Folder folder, FileIdentity.DirectoryId? identity)
+    {
+        public Folder Folder { get; } = folder;
+        public FileIdentity.DirectoryId? Identity { get; } = identity;
+        public HashSet<string> Arrivals { get; } = new(PathComparer);
+        public long Version { get; set; }
+        public SelectionEntry[]? Previous { get; set; }
+    }
+
+    public FolderArrivalSource(IEnumerable<Folder> folders, Action? onFolderChanged)
+    {
+        try
+        {
+            foreach (var folder in folders)
+            {
+                var state = new PendingFolder(folder, OperatingSystem.IsWindows() ? FileIdentity.ReadDirectory(folder.Key) : null);
+                _folders.Add(state);
+                WatchParent(folder);
+                var watcher = CreateWatcher(folder.Key, folder, NotifyFilters.FileName | NotifyFilters.DirectoryName);
+                watcher.Created += (_, e) => Record(new(state, ChangeKind.Created, e.FullPath));
+                watcher.Deleted += (_, e) => Record(new(state, ChangeKind.Deleted, e.FullPath));
+                watcher.Renamed += (_, e) =>
+                {
+                    if (!string.IsNullOrEmpty(e.Name))
+                        Record(new(state, ChangeKind.Renamed, e.FullPath, string.IsNullOrEmpty(e.OldName) ? null : e.OldFullPath));
+                    else if (!string.IsNullOrEmpty(e.OldName))
+                        Record(new(state, ChangeKind.Deleted, e.OldFullPath));
+                };
+                // Preview invalidation is independent of whether a notification can trigger effects.
+                if (onFolderChanged is not null)
+                {
+                    watcher.NotifyFilter |= NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.Attributes | NotifyFilters.CreationTime;
+                    watcher.Created += (_, _) => onFolderChanged();
+                    watcher.Renamed += (_, _) => onFolderChanged();
+                    watcher.Deleted += (_, _) => onFolderChanged();
+                    watcher.Changed += (_, _) => onFolderChanged();
+                }
+                watcher.EnableRaisingEvents = true;
+                CheckLocation(state);
+                ThrowIfStopped(CancellationToken.None);
+            }
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
+    }
+
+    private FileSystemWatcher CreateWatcher(string path, Folder folder, NotifyFilters filters)
+    {
+        var watcher = new FileSystemWatcher(path) { NotifyFilter = filters };
+        _watchers.Add(watcher);
+        watcher.Error += (_, e) => Stop(new IOException(
+            $"Watch Folder lost notifications for {folder.Display}. Restart the watcher.", e.GetException()));
+        return watcher;
+    }
+
+    private void WatchParent(Folder folder)
+    {
+        // A filesystem root has no replaceable name in a parent; keep its content watcher.
+        if (Path.GetDirectoryName(folder.Key) is not { } parent)
+            return;
+        var watcher = CreateWatcher(parent, folder, NotifyFilters.DirectoryName);
+        var name = Path.GetFileName(folder.Key);
+        watcher.Created += (_, e) => CheckName(e.Name);
+        watcher.Deleted += (_, e) => CheckName(e.Name);
+        watcher.Renamed += (_, e) => { CheckName(e.OldName); CheckName(e.Name); };
+        watcher.EnableRaisingEvents = true;
+
+        void CheckName(string? changed)
+        {
+            if (PathComparer.Equals(name, changed))
+                Stop(LocationChanged(folder));
+        }
+    }
+
+    private static IOException LocationChanged(Folder folder, Exception? inner = null) =>
+        new($"Watch Folder location changed: {folder.Display}. Restart the watcher.", inner);
+
+    private static void CheckLocation(PendingFolder state)
+    {
+        var folder = state.Folder;
+        bool unchanged;
+        try
+        {
+            // Display is absolute; re-resolve it in case a configured alias changed.
+            var (_, key) = WatchFolderNode.ResolveFolder(folder.Display, folder.Key, preview: false);
+            unchanged = PathComparer.Equals(key, folder.Key) &&
+                (state.Identity is null || FileIdentity.ReadDirectory(folder.Key) == state.Identity);
+        }
+        catch (Exception error) when (FileSafety.IsFileError(error))
+        {
+            throw LocationChanged(folder, error);
+        }
+        if (!unchanged)
+            throw LocationChanged(folder);
+    }
+
+    private void Record(Change change)
+    {
+        if (!_changes.Writer.TryWrite(change))
+            Stop(new IOException($"Watch Folder received too many notifications for {change.State.Folder.Display}. Restart the watcher."));
+    }
+
+    private void Stop(IOException error)
+    {
+        Interlocked.CompareExchange(ref _failure, error, null);
+        _changes.Writer.TryComplete();
+    }
+
+    private void ThrowIfStopped(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (Volatile.Read(ref _failure) is { } failure)
+            throw failure;
+    }
+
+    public async Task<(Folder Folder, string[] Files)> NextAsync(CancellationToken token)
+    {
+        while (true)
+        {
+            Drain(token);
+            if (!_folders.Any(state => state.Arrivals.Count > 0))
+            {
+                if (await _changes.Reader.WaitToReadAsync(token).ConfigureAwait(false))
+                    continue;
+                ThrowIfStopped(token);
+                throw new IOException("Watch Folder stopped receiving notifications.");
+            }
+
+            await Task.Delay(Quiet, token).ConfigureAwait(false);
+            Drain(token);
+            // Return one selection at a time so it does not sit through another graph run.
+            foreach (var state in _folders)
+            {
+                if (state.Arrivals.Count == 0)
+                    continue;
+                var version = state.Version;
+                var snapshot = Capture(state, token);
+                var stable = snapshot is not null && state.Previous is { } previous && snapshot.SequenceEqual(previous);
+                if (stable && snapshot is { Length: > 0 })
+                    CheckLocation(state);
+                Drain(token);
+                if (version != state.Version)
+                    continue; // This folder changed during capture; discard this sample.
+                state.Previous = snapshot;
+                if (!stable)
+                    continue;
+                state.Arrivals.Clear();
+                state.Previous = null;
+                if (snapshot is { Length: > 0 })
+                    return (state.Folder, snapshot.Select(entry => entry.Path).ToArray());
+            }
+        }
+    }
+
+    private void Drain(CancellationToken token)
+    {
+        ThrowIfStopped(token);
+        while (_changes.Reader.TryRead(out var change))
+        {
+            ThrowIfStopped(token);
+            var state = change.State;
+            switch (change.Kind)
+            {
+                case ChangeKind.Created:
+                    state.Arrivals.Add(change.Path);
+                    break;
+                case ChangeKind.Renamed:
+                    // A rename within the folder only carries forward an existing trigger.
+                    // Move-in is normally Created, or a rename with no old name.
+                    if (change.OldPath is null || state.Arrivals.Remove(change.OldPath))
+                        state.Arrivals.Add(change.Path);
+                    break;
+                case ChangeKind.Deleted:
+                    state.Arrivals.Remove(change.Path);
+                    break;
+            }
+            state.Version++;
+            state.Previous = null;
+        }
+        ThrowIfStopped(token);
+    }
+
+    private static SelectionEntry[]? Capture(PendingFolder state, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        CheckLocation(state);
+        var arrivals = new HashSet<string>(PathComparer);
+        foreach (var path in state.Arrivals)
+        {
+            token.ThrowIfCancellationRequested();
+            if (ReadAttributes(path) is { } attributes && IsOrdinary(attributes))
+                arrivals.Add(path);
+        }
+        if (arrivals.Count == 0)
+            return []; // A directory, link, or vanished file must not activate the workflow.
+
+        // Sample the same top-level selection that will be given to the graph. Two matching
+        // samples catch ordinary changes during capture without locking files across runs.
+        var selection = new List<SelectionEntry>();
+        try
+        {
+            foreach (var path in GoToNode.ListFolder(state.Folder.Key))
+            {
+                token.ThrowIfCancellationRequested();
+                if (ReadAttributes(path) is not { } attributes || (attributes & FileAttributes.Directory) != 0)
+                    return null; // Enumeration raced a removal or replacement.
+                FileStamp? stamp = null;
+                if (IsOrdinary(attributes))
+                {
+                    stamp = Probe(path);
+                    if (stamp is null)
+                        return null;
+                    arrivals.Remove(path);
+                }
+                selection.Add(new(path, stamp));
+            }
+        }
+        catch (DirectoryNotFoundException error)
+        {
+            throw LocationChanged(state.Folder, error);
+        }
+        return arrivals.Count == 0 ? selection.ToArray() : null;
+    }
+
+    private static bool IsOrdinary(FileAttributes attributes) =>
+        (attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == 0;
+
+    private static FileAttributes? ReadAttributes(string path)
+    {
+        try { return File.GetAttributes(path); }
+        catch (Exception error) when (IsMissing(error)) { return null; }
+    }
+
+    private static FileStamp? Probe(string path)
+    {
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                using var handle = FileIdentity.OpenForRead(path);
+                return IsOrdinary(File.GetAttributes(handle)) ? new(0, default, FileIdentity.Read(handle)) : null;
+            }
+            using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            return new(stream.Length, File.GetLastWriteTimeUtc(stream.SafeFileHandle));
+        }
+        catch (IOException error) when (IsMissing(error) ||
+            error.InnerException is Win32Exception { NativeErrorCode: 32 or 33 } || (error.HResult & 0xffff) is 11 or 32 or 33)
+        {
+            return null; // File moved or a writer may still have it open.
+        }
+    }
+
+    private static bool IsMissing(Exception error) => error is FileNotFoundException or DirectoryNotFoundException ||
+        error.InnerException is Win32Exception { NativeErrorCode: 2 or 3 };
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+        foreach (var watcher in _watchers)
+            watcher.Dispose();
+        _changes.Writer.TryComplete();
+    }
+}

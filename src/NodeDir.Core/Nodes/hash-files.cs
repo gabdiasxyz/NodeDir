@@ -23,6 +23,13 @@ internal static class HashFilesNode
         {
             token.ThrowIfCancellationRequested();
             var path = input.Files[row];
+            if (input.IsPlaceholderAt(row))
+            {
+                output.Add(row);
+                if (input.IsFileVisibleAt(row))
+                    failures.Add(new(path, "A Watch Folder placeholder has no file contents to hash.", Skipped: true));
+                continue;
+            }
             try
             {
                 var preview = context.Preview;
@@ -51,7 +58,7 @@ internal static class HashFilesNode
         return result with
         {
             Error = null, Warning = null, Attributes = attributes, RowAttributes = rowAttributes,
-            Effect = new("Hash Files", "hashed", output.Count, failures), SelectionEpoch = context.FileSelectionEpoch
+            Effect = new("Hash Files", "hashed", hashes.Count, failures), SelectionEpoch = context.FileSelectionEpoch
         };
     }
 

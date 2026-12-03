@@ -43,25 +43,37 @@ internal static class ValueOperation
     {
         var operands = ids.Select(id => context.ReadSeries(id) is { } series
             ? (Series: series, Scalar: (IComparable?)null) : (Series: (ValueSeries?)null, Scalar: context.ReadValue(id))).ToArray();
-        var first = operands.Select(operand => operand.Series).FirstOrDefault(series => series is not null);
-        if (first is null)
+        var firstIndex = Array.FindIndex(operands, operand => operand.Series is not null);
+        if (firstIndex < 0)
         {
             var value = operation(operands.Select(operand => operand.Scalar!).ToArray());
             return value is null ? new([], "No matching value.") : new([], Scalar: TypedValue.Format(value));
         }
-        if (operands.Any(operand => operand.Series is { } series && series.Rows.Count != first.Rows.Count))
+        var first = operands[firstIndex].Series!;
+        var lanes = operands.Select(operand => Partition(operand.Series?.Rows)).ToArray();
+        var firstLanes = lanes[firstIndex]!.Value;
+        if (lanes.Any(lane => lane is { } series && series.Real.Count != firstLanes.Real.Count))
             return new([], "Per-file inputs must have the same number of rows.");
 
         var rows = new ValueRow[first.Rows.Count];
         var values = new IComparable[operands.Length];
+        var realOrdinal = 0;
+        var sampleOrdinal = 0;
         for (var row = 0; row < rows.Length; row++)
         {
             context.CancellationToken.ThrowIfCancellationRequested();
+            var source = first.Rows[row];
+            // Keep the first series' associations and order, but zip each lane by its own ordinal.
+            var ordinal = source.IsPlaceholder ? sampleOrdinal++ : realOrdinal++;
             var missing = false;
             for (var i = 0; i < operands.Length; i++)
             {
-                var (series, scalar) = operands[i];
-                var value = series is null ? scalar : series.Rows[row].Value;
+                var value = operands[i].Scalar;
+                if (lanes[i] is { } series)
+                {
+                    var lane = source.IsPlaceholder ? series.Samples : series.Real;
+                    value = ordinal < lane.Count ? lane[ordinal].Value : null;
+                }
                 if (value is null)
                 {
                     missing = true;
@@ -69,13 +81,17 @@ internal static class ValueOperation
                 }
                 values[i] = value;
             }
-            var source = first.Rows[row].SourcePath;
-            try { rows[row] = new(source, missing ? null : operation(values)); }
+            try { rows[row] = source with { Value = missing ? null : operation(values) }; }
             catch (Exception error) when (error is FormatException or ArithmeticException)
             {
-                throw new FormatException($"'{Path.GetFileName(source)}': {error.Message}", error);
+                throw new FormatException($"'{Path.GetFileName(source.SourcePath)}': {error.Message}", error);
             }
         }
         return new([]) { Series = first with { Rows = rows } };
     }
+
+    private static (IReadOnlyList<ValueRow> Real, IReadOnlyList<ValueRow> Samples)? Partition(IReadOnlyList<ValueRow>? rows) =>
+        rows is null ? null : rows.Any(row => row.IsPlaceholder)
+            ? (rows.Where(row => !row.IsPlaceholder).ToArray(), rows.Where(row => row.IsPlaceholder).ToArray())
+            : (rows, []);
 }

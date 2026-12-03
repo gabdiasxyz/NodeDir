@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Automation;
 using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Input;
@@ -31,8 +32,11 @@ public partial class MainWindow : Window
     public ICommand DisconnectCommand { get; }
     public ICommand RemoveLinkCommand { get; }
 
-    public MainWindow()
+    public MainWindow() : this(WatchFolderPlaceholderPreferences.Load()) { }
+
+    internal MainWindow(WatchFolderPlaceholderPreferences preferences)
     {
+        _watchFolderPlaceholderPreferences = preferences;
         ConnectCommand = new EditorCommand(ConnectPorts, parameter =>
             parameter is ValueTuple<object, object> { Item1: NodePort from, Item2: NodePort to } && _graph.CanConnect(from, to));
         DisconnectCommand = new EditorCommand(parameter =>
@@ -64,6 +68,7 @@ public partial class MainWindow : Window
         ConfigurePendingWires();
         ConfigureNodePalette();
         ConfigureWorkspace();
+        ConfigureWatch();
         _refresh.Tick += async (_, _) => await RefreshPreview();
         Closed += (_, _) =>
         {
@@ -160,8 +165,11 @@ public partial class MainWindow : Window
         ShowPreview();
     }
 
-    private async void RunProjectClicked(object sender, RoutedEventArgs e) =>
-        await RefreshPreview(runProject: true);
+    private async void RunProjectClicked(object sender, RoutedEventArgs e)
+    {
+        if (!_running && _active is { } tab)
+            await RunOrKill(tab);
+    }
 
     private async Task RefreshPreview(bool explicitlyRequested = false, bool runProject = false)
     {
@@ -171,6 +179,7 @@ public partial class MainWindow : Window
             return;
         if (explicitlyRequested)
             tab.PreviewAuthorized = true;
+
         InvalidatePreview();
         using var request = new CancellationTokenSource();
         _currentPreview = request;
@@ -187,7 +196,7 @@ public partial class MainWindow : Window
             var folder = ProjectFolder(tab);
             var notices = new List<WorkflowNotice>();
             var evaluate = runProject ? tab.Graph.CaptureRun(_defaultFolder, request.Token, folder, notices.Add)
-                : tab.Graph.Capture(_defaultFolder, request.Token, folder);
+                : tab.Graph.Capture(_defaultFolder, request.Token, folder, _watchFolderPlaceholderPreferences.WatchFolderPlaceholders);
             var results = runProject ? await Task.Run(evaluate, request.Token)
                 : await _previewRunner.RunAsync(_ => evaluate(), request.Token);
             if (_currentPreview == request)
@@ -261,12 +270,19 @@ public partial class MainWindow : Window
         if (PreviewTitle is null)
             return;
         AutomaticPreviewToggle.IsChecked = _active is { PreviewAuthorized: true, Options.AutomaticPreview: true };
-        AutomaticPreviewToggle.IsEnabled = RunProjectButton.IsEnabled = _active is not null && !_running;
-        RunProjectLabel.Text = _running ? "Running…" : "Run";
+        var watcher = _active?.Watcher;
+        AutomaticPreviewToggle.IsEnabled = _active is not null && !_running;
+        RunProjectButton.IsEnabled = AutomaticPreviewToggle.IsEnabled && watcher?.Stop.IsCancellationRequested != true;
+        RunProjectLabel.Text = _running ? "Running…" : watcher is null ? "Run" : "Kill";
+        AutomationProperties.SetName(RunProjectButton, RunProjectLabel.Text);
+        RunProjectButton.ToolTip = watcher is null ? "Execute the project and apply file operations." : "Stop watching and cancel the current run.";
+        RunPlayIcon.Data = watcher is null ? RunPlayGeometry : RunStopGeometry;
         var node = LastSelectedNode;
-        PreviewTitle.Text = node is null ? "Node output" : $"> {node.Definition.Name}";
+        UpdateWatchTitle();
         PreviewMessage.Text = _active?.SaveError ?? "";
         AppendMessage(_runSummary);
+        AppendMessage(_active?.WatchSummary);
+        AppendMessage(_active?.WatchError);
         var result = node is null ? null : _results.GetValueOrDefault(node);
         var multipleExports = node is { Network: not null, Outputs.Count: > 1 } && result?.Children is not null;
         var branch = node?.Definition.Id == BranchNode.Id && result?.Ports.ContainsKey(BranchNode.False) == true;
@@ -302,7 +318,7 @@ public partial class MainWindow : Window
                 : _results.Count > 0 ? "Not evaluated" : "Choose Project → Run Preview. No files will be changed.";
             return;
         }
-        var plannedCount = result.PlannedFiles is { } planned ? result.Files.Count(planned.Contains) : 0;
+        var plannedCount = Enumerable.Range(0, result.Files.Count).Count(result.IsFilePlannedAt);
         var showsGroups = ShowsGroups(node);
         PreviewStatus.Text = multipleExports ? SubnetPreviewStatus(result)
             : loopOut ? LoopStatus(result)
@@ -418,11 +434,14 @@ public partial class MainWindow : Window
     private static string FormatDiagnostics(NodeEffect effect)
     {
         const int limit = 8;
-        var messages = effect.Diagnostics.Take(limit).Select(item => $"{(item.Skipped ? "Skipped" : "Failed")}: {item.Path} — {item.Reason}");
+        var messages = effect.Diagnostics.Take(limit).Select(FormatDiagnostic);
         if (effect.Diagnostics.Count > limit)
             messages = messages.Append($"{effect.Diagnostics.Count - limit:N0} more {effect.Action.ToLowerInvariant()} notices.");
         return string.Join("\n", messages);
     }
+
+    private static string FormatDiagnostic(NodeDiagnostic item) =>
+        $"{(item.Skipped ? "Skipped" : "Failed")}: {item.Path} — {item.Reason}";
 
     private static string SummarizeRun(IEnumerable<NodeResult> results)
     {

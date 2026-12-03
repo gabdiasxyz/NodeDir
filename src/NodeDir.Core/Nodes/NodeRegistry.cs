@@ -3,10 +3,10 @@ namespace NodeDir.Core;
 public static class NodeRegistry
 {
     public static IReadOnlyList<NodeDefinition> All { get; } =
-    [GoToNode.Definition, CompareFoldersNode.Definition, ScanNode.Definition, SortNode.Definition, SelectRangeNode.Definition, CountFilesNode.Definition, DistinctFilesNode.Definition,
+    [GoToNode.Definition, WatchFolderNode.Definition, CompareFoldersNode.Definition, ScanNode.Definition, SortNode.Definition, SelectRangeNode.Definition, CountFilesNode.Definition, DistinctFilesNode.Definition,
         VariableNode.Definition, BuildPathNode.Definition, CreateFolderNode.Definition, CopyNode.Definition, RenameNode.Definition, RunQueueNode.Definition, RemoveNode.Definition,
         InputNode.Definition, OutputNode.Definition, SplitNode.Definition, FileSetOperationsNode.Definition, ReadPropertyNode.Definition, AddNode.Definition, AggregateNode.Definition,
-        ReadAttributeNode.Definition, SetAttributeNode.Definition, RemoveAttributeNode.Definition, HashFilesNode.Definition, ConcatNode.Definition,
+        ReadAttributeNode.Definition, SetAttributeNode.Definition, SetPlaceholderAttributeNode.Definition, RemoveAttributeNode.Definition, PlaceholderVisibilityNode.Definition, HashFilesNode.Definition, ConcatNode.Definition,
         MultiplyNode.Definition, DivideNode.Definition, SubtractNode.Definition, FloorNode.Definition,
         MinNode.Definition, MaxNode.Definition, ModuloNode.Definition, AbsNode.Definition, RegexNode.Definition, FormatStringNode.Definition, TrimStringNode.Definition,
         IsStringNode.Definition, IsNumberNode.Definition, IsBoolNode.Definition,

@@ -29,28 +29,59 @@ catch (Exception error) when (error is JsonException or InvalidDataException or 
     return 1;
 }
 
-IReadOnlyDictionary<int, NodeResult> results;
-var notices = new List<WorkflowNotice>();
+using var stop = new CancellationTokenSource();
+var watching = WatchWorkflow.ContainsWatcher(graph);
+using var shutdown = watching ? new ConsoleShutdown(stop) : null;
+var failed = false;
+ConsoleCancelEventHandler cancel = (_, args) =>
+{
+    args.Cancel = true;
+    stop.Cancel();
+};
+Console.CancelKeyPress += cancel;
 try
 {
-    results = WorkflowRunner.Run(graph, WorkflowRunner.DefaultFolder, folder, reportNotice: notices.Add);
+    if (watching)
+    {
+        await WatchWorkflow.RunAsync(graph, WorkflowRunner.DefaultFolder, folder,
+            () => Console.WriteLine("Watching."), ReportRun, stop.Token);
+    }
+    else
+    {
+        var notices = new List<WorkflowNotice>();
+        var results = WorkflowRunner.Run(graph, WorkflowRunner.DefaultFolder, folder, stop.Token, notices.Add);
+        ReportRun(results, notices);
+    }
+}
+catch (OperationCanceledException) when (stop.IsCancellationRequested)
+{
+    Console.WriteLine("Run stopped.");
 }
 catch (Exception error)
 {
-    Console.Error.WriteLine($"Could not finish project run: {error.GetBaseException().Message}");
+    Console.Error.WriteLine($"Could not finish project run: {error.Message}");
     return 1;
 }
-
-var failed = false;
-foreach (var notice in notices)
+finally
 {
-    var writer = notice.Severity == NoticeSeverity.Message ? Console.Out : Console.Error;
-    writer.WriteLine(notice.DisplayText);
-    failed |= notice.Severity == NoticeSeverity.Error;
+    Console.CancelKeyPress -= cancel;
 }
-Report(graph, results, "");
-Console.WriteLine(failed ? "Run finished with errors." : "Run finished.");
 return failed ? 1 : 0;
+
+void ReportRun(IReadOnlyDictionary<int, NodeResult> results, IReadOnlyList<WorkflowNotice> notices)
+{
+    var previouslyFailed = failed;
+    failed = false;
+    foreach (var notice in notices)
+    {
+        var writer = notice.Severity == NoticeSeverity.Message ? Console.Out : Console.Error;
+        writer.WriteLine(notice.DisplayText);
+        failed |= notice.Severity == NoticeSeverity.Error;
+    }
+    Report(graph, results, "");
+    Console.WriteLine(failed ? "Run finished with errors." : "Run finished.");
+    failed |= previouslyFailed;
+}
 
 void Report(GraphData network, IReadOnlyDictionary<int, NodeResult> outputs, string prefix, IReadOnlyDictionary<int, PortType>? loopTypes = null)
 {

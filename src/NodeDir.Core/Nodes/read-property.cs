@@ -19,7 +19,7 @@ internal static class ReadPropertyNode
             : NodeTypes.Selected(parameters, FileAttributeValues.TypeId);
 
     private static PortType DeclaredType(string property) =>
-        OperatingSystem.IsWindows() ? WindowsPropertySort.GetValuePortType(property) : PortType.String;
+        OperatingSystem.IsWindows() && !PlaceholderFile.IsPathAlias(property) ? WindowsPropertySort.GetValuePortType(property) : PortType.String;
 
     private static NodeResult Evaluate(NodeContext context)
     {
@@ -28,30 +28,45 @@ internal static class ReadPropertyNode
         var name = FileAttributeValues.ReadName(context);
         if (!OperatingSystem.IsWindows())
             return new([], "Reading Windows properties requires Windows.");
-        var files = context.ReadFiles();
-        if (context.Input.PlannedFiles is { } planned && files.Any(planned.Contains))
-            throw new PreviewDeferredException("Read Property needs the planned files to exist. Use Run to read their attributes.");
+        var rows = context.ReadFileRows();
+        var input = context.Input;
+        var files = rows.Select(row => input.Files[row]).ToArray();
         var property = context.Value(PropertyId).Trim();
-        var keys = WindowsPropertySort.ReadValues(files, property);
+        var usesPathMetadata = input.Placeholders is not null || PlaceholderFile.IsPathAlias(property);
+        if (!usesPathMetadata && input.PlannedFiles is { } planned && files.Any(planned.Contains))
+            throw new PreviewDeferredException("Read Property needs the planned files to exist. Use Run to read their attributes.");
+        var keys = usesPathMetadata ? PlaceholderFile.ReadProperties(input, rows, property) : WindowsPropertySort.ReadValues(files, property);
         var values = new Dictionary<string, IComparable>(StringComparer.OrdinalIgnoreCase);
+        var byRow = new Dictionary<int, IComparable>();
         var missing = false;
-        for (var index = 0; index < files.Count; index++)
+        for (var index = 0; index < files.Length; index++)
         {
             context.CancellationToken.ThrowIfCancellationRequested();
             keys[index] = FileAttributeValues.NormalizeProperty(keys[index]);
             if (keys[index] is { } value)
-                values[files[index]] = value;
+            {
+                if (input.Placeholders is null)
+                    values[files[index]] = value;
+                else
+                    byRow.Add(index, value);
+            }
             else
                 missing = true;
         }
         var attributes = FileAttributeValues.Copy(context.Input);
         attributes.Remove(name);
         attributes.Add(name, values);
-        var result = context.Selection(files, files, missing ? $"Some files do not provide the property for '{name}'." : null);
-        result = result with { Attributes = attributes, RowAttributes = result.RowAttributes?.Without(name) };
+        var result = context.SelectionRows(rows, rows, missing ? $"Some files do not provide the property for '{name}'." : null);
+        var rowAttributes = result.RowAttributes?.Without(name);
+        if (input.Placeholders is not null)
+        {
+            rowAttributes ??= new();
+            rowAttributes.Add(name, byRow);
+        }
+        result = result with { Attributes = attributes, RowAttributes = rowAttributes };
         var auto = context.Value(FileAttributeValues.TypeId) == Auto;
         var type = context.OutputTypes[FileAttributeValues.OutputId];
-        if (auto && type != WindowsPropertySort.GetValuePortType(property))
+        if (auto && type != DeclaredType(property))
             return FileAttributeValues.WithAttributeOutput(result, new([], "The connected property has a different type. Choose an explicit attribute type."));
         return FileAttributeValues.WithSeries(result, context, name, (index, file) => FileAttributeValues.ReadTyped(keys[index], type, name, file));
     }

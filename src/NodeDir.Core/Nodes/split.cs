@@ -7,7 +7,7 @@ internal static class SplitNode
 {
     public const string Matched = "matched", Unmatched = "unmatched";
 
-    public static NodeDefinition Definition { get; } = new("split", "Split", "Partition files by a named attribute, e.g. Size >= 1000",
+    public static NodeDefinition Definition { get; } = new("split", "Split", "Partition by a named attribute; placeholders can also use basic path properties",
         PortType.Files, PortType.Files, [new("value", "CONDITION", PortType.String, "")], Evaluate,
         PrimaryOutput: new(Matched, "Matched", PortType.Files), ExtraOutputs: [new(Unmatched, "Unmatched", PortType.Files)]);
 
@@ -21,8 +21,14 @@ internal static class SplitNode
         if (value.Length >= 2 && value[0] == '"' && value[^1] == '"')
             value = value[1..^1];
 
-        if (!context.Input.HasAttribute(property))
-            return new([], $"Unknown file attribute: {property}. Define it upstream with Read Property or Set Attribute.");
+        var input = context.Input;
+        var rows = context.ReadFileRows();
+        var hasRealAttribute = input.HasRealAttribute(property);
+        var intrinsic = PlaceholderFile.SupportsPathProperty(property);
+        var hasSamples = rows.Any(input.IsPlaceholderAt);
+        var unknown = $"Unknown file attribute: {property}. Define it upstream with Read Property or Set Attribute.";
+        if (!hasRealAttribute && (!hasSamples || (!intrinsic && !input.HasAttribute(property))))
+            return new([], unknown);
 
         Regex? regex = null;
         if (op == "matches")
@@ -31,32 +37,50 @@ internal static class SplitNode
             catch (ArgumentException) { return new([], "Invalid regular expression in Split condition."); }
         }
 
-        var rows = context.ReadFileRows();
         var matched = new List<int>();
         var unmatched = new List<int>();
         var missing = false;
+        var unknownForReal = false;
+        var invalidSample = false;
         try
         {
             foreach (var row in rows)
             {
                 context.CancellationToken.ThrowIfCancellationRequested();
-                var actual = context.Input.AttributeAt(property, row);
+                var sample = input.IsPlaceholderAt(row);
+                if (!sample && !hasRealAttribute)
+                {
+                    // An undeclared attribute on Run exposes neither port, not even Unmatched.
+                    unknownForReal = true;
+                    continue;
+                }
+                var actual = input.AttributeAt(property, row);
+                if (sample && actual is null && intrinsic)
+                    actual = PlaceholderFile.PathProperty(input.Files[row], property);
                 if (actual is null)
                 {
                     missing = true;
                     unmatched.Add(row);
                 }
                 else
-                    (Matches(actual, op, value, regex) ? matched : unmatched).Add(row);
+                {
+                    try { (Matches(actual, op, value, regex) ? matched : unmatched).Add(row); }
+                    catch (Exception error) when (sample && error is FormatException or RegexMatchTimeoutException)
+                    {
+                        invalidSample = true;
+                    }
+                }
             }
         }
         catch (FormatException error) { return new([], error.Message); }
         catch (RegexMatchTimeoutException) { return new([], "The Split regular expression took too long to match."); }
 
         var warning = missing ? $"Files missing '{property}' were sent to Unmatched." : null;
-        return context.SelectionRows(rows, matched, warning) with
+        var unknownWarning = unknownForReal ? $"{unknown} Real files were not routed." : null;
+        var sampleWarning = invalidSample ? "Some placeholder values could not be compared and were not routed." : null;
+        return context.SelectionRows(rows, matched, warning, unknownWarning, sampleWarning) with
         {
-            Ports = new Dictionary<string, NodeResult> { [Unmatched] = context.SelectionRows(rows, unmatched, warning) }
+            Ports = new Dictionary<string, NodeResult> { [Unmatched] = context.SelectionRows(rows, unmatched, warning, unknownWarning, sampleWarning) }
         };
     }
 

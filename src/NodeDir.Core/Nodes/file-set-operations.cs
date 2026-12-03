@@ -17,30 +17,38 @@ internal static class FileSetOperationsNode
         var key = context.FileKey ?? new FileEntryKeys().GetKey;
         var token = context.CancellationToken;
         var operation = OrderedSetOperation.Read(context);
-        var (a, b) = OrderedSetOperation.Select(operation, Rows(current), Rows(second), row => key(row.Path),
+        var (a, b) = OrderedSetOperation.Select(operation, Rows(current), Rows(second), row => Identity(row.Result, row.Index, key),
             StringComparer.OrdinalIgnoreCase, token);
         var left = current.SelectRows(a.Select(row => row.Index).ToArray());
         var right = second.SelectRows(b.Select(row => row.Index).ToArray());
         var selection = operation == SetOperation.Append
             ? MarkDuplicates(FileSelectionCombiner.CombineRows([left, right], token), key, token)
-            : FileSelectionCombiner.Combine([left, right], token);
+            : left.Placeholders is not null || right.Placeholders is not null
+                ? FileSelectionCombiner.CombineRows([left, right], token) : FileSelectionCombiner.Combine([left, right], token);
         if (operation is SetOperation.Union or SetOperation.Intersection)
             selection = MergeCommonAttributes(selection, left, second, key, token);
         return selection with { Warning = context.Selection(current.Files, [], second.Warning).Warning };
     }
 
-    private static (string Path, int Index)[] Rows(NodeResult result) => result.Files.Select((path, index) => (path, index)).ToArray();
+    private static (NodeResult Result, int Index)[] Rows(NodeResult result) => Enumerable.Range(0, result.Files.Count)
+        .Select(index => (result, index)).ToArray();
+
+    private static string Identity(NodeResult result, int row, Func<string, string> key) => result.IsPlaceholderAt(row)
+        ? "\0" + result.Files[row] : key(result.Files[row]);
 
     private static NodeResult MarkDuplicates(NodeResult result, Func<string, string> key, CancellationToken token)
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var marked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var flags = new Dictionary<int, IComparable>();
+        var markedReal = false;
         for (var i = 0; i < result.Files.Count; i++)
         {
             token.ThrowIfCancellationRequested();
-            var identity = key(result.Files[i]);
-            flags.Add(i, !seen.Add(identity) && marked.Add(identity));
+            var identity = Identity(result, i, key);
+            var duplicateRow = !seen.Add(identity) && marked.Add(identity);
+            flags.Add(i, duplicateRow);
+            markedReal |= duplicateRow && !result.IsPlaceholderAt(i);
         }
         const string duplicate = "Duplicate";
         if (marked.Count == 0 && !result.HasAttribute(duplicate))
@@ -51,7 +59,10 @@ internal static class FileSetOperationsNode
         if (marked.Count > 0)
         {
             rows ??= new();
-            rows.Add(duplicate, flags);
+            if (!markedReal)
+                foreach (var row in flags.Keys.Where(row => !result.IsPlaceholderAt(row)).ToArray())
+                    flags.Remove(row);
+            rows.Add(duplicate, flags, syntheticOnly: !markedReal);
         }
         return result with { Attributes = attributes, RowAttributes = rows };
     }
@@ -63,12 +74,13 @@ internal static class FileSetOperationsNode
         for (var row = 0; row < left.Files.Count; row++)
         {
             token.ThrowIfCancellationRequested();
-            aRows.Add(key(left.Files[row]), row);
+            aRows.Add(Identity(left, row, key), row);
         }
         if (aRows.Count == 0 || right.Files.Count == 0)
             return result;
 
         var attributes = FileAttributeValues.Copy(result);
+        var rowAttributes = result.Placeholders is null ? null : result.RowAttributes ?? new();
         var rightNames = (right.Attributes?.Keys ?? []).Concat(right.RowAttributes?.Keys.AsEnumerable() ?? [])
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var additions = rightNames.ToDictionary(name => name, _ => new Dictionary<string, IComparable>(StringComparer.OrdinalIgnoreCase),
@@ -76,13 +88,22 @@ internal static class FileSetOperationsNode
         for (var row = 0; row < right.Files.Count; row++)
         {
             token.ThrowIfCancellationRequested();
-            if (!aRows.TryGetValue(key(right.Files[row]), out var target))
+            if (!aRows.TryGetValue(Identity(right, row, key), out var target))
                 continue;
             foreach (var name in rightNames)
             {
                 if (left.AttributeAt(name, target) is not null || right.AttributeAt(name, row) is not { } value)
                     continue;
-                additions[name].TryAdd(left.Files[target], value);
+                if (rowAttributes is null)
+                    additions[name].TryAdd(left.Files[target], value);
+                else
+                {
+                    if (!rowAttributes.TryGetValue(name, out var values))
+                        rowAttributes.Add(name, values = [], syntheticOnly: result.IsPlaceholderAt(target));
+                    else if (!result.IsPlaceholderAt(target))
+                        rowAttributes.DeclareReal(name);
+                    values.TryAdd(target, value);
+                }
             }
         }
         foreach (var (name, values) in additions)
@@ -94,7 +115,7 @@ internal static class FileSetOperationsNode
                     values.TryAdd(path, value);
             attributes[name] = values;
         }
-        return result with { Attributes = attributes };
+        return result with { Attributes = attributes, RowAttributes = rowAttributes ?? result.RowAttributes };
     }
 }
 
@@ -117,7 +138,7 @@ internal static class FileSelectionCombiner
                 if (selection.AttributeAt(name, index) is { } value)
                     values.Add(index, value);
             }
-            rows.Add(name, values);
+            rows.Add(name, values, syntheticOnly: !selection.HasRealAttribute(name));
         }
         return selection with { RowAttributes = rows, Attributes = null };
     }
@@ -134,6 +155,8 @@ internal static class FileSelectionCombiner
         var files = new List<string>();
         var roots = selections.Any(input => input.FileRoots is not null) ? new List<string?>() : null;
         FileRowAttributes? rows = null;
+        var placeholders = selections.Any(input => input.Placeholders is not null) ? new List<PlaceholderFile?>() : null;
+        var occurrences = placeholders is null ? null : new HashSet<object>();
         foreach (var input in selections)
         {
             if (input.RowAttributes is { } overrides)
@@ -142,11 +165,22 @@ internal static class FileSelectionCombiner
                 foreach (var (name, values) in overrides)
                 {
                     if (!rows.TryGetValue(name, out var merged))
-                        rows.Add(name, merged = []);
+                        rows.Add(name, merged = [], syntheticOnly: !overrides.ContainsRealKey(name));
+                    else if (overrides.ContainsRealKey(name))
+                        rows.DeclareReal(name);
                     foreach (var (row, value) in values)
                         merged.Add(files.Count + row, value);
                 }
             }
+            if (placeholders is not null)
+                for (var row = 0; row < input.Files.Count; row++)
+                {
+                    var sample = input.PlaceholderAt(row);
+                    // Append can repeat the exact same upstream sample. Keep separate series slots.
+                    if (sample is not null && !occurrences!.Add(sample.Occurrence))
+                        sample = sample with { Occurrence = new() };
+                    placeholders.Add(sample);
+                }
             files.AddRange(input.Files);
             if (roots is not null)
                 roots.AddRange(input.FileRoots ?? Enumerable.Repeat<string?>(null, input.Files.Count));
@@ -162,14 +196,17 @@ internal static class FileSelectionCombiner
             PlannedRelatedSources = plannedRelatedSources,
             RelatedSourceEpochs = relatedEpochs,
             Attributes = attributes.ToDictionary(pair => pair.Key, pair => (IReadOnlyDictionary<string, IComparable>)pair.Value, StringComparer.OrdinalIgnoreCase),
-            RowAttributes = rows, FileRoots = roots
+            RowAttributes = rows, FileRoots = roots, Placeholders = placeholders
         };
 
         void Collect(NodeResult input, IReadOnlyList<string> files)
         {
-            foreach (var file in files)
+            for (var row = 0; row < files.Count; row++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (input.IsPlaceholderAt(row))
+                    continue;
+                var file = files[row];
                 if (input.PlannedFiles?.Contains(file) == true)
                     planned.Add(file);
                 if (input.RelatedFiles?.GetValueOrDefault(file) is not { } destination || !related.TryAdd(file, destination))

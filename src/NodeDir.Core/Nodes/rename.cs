@@ -28,7 +28,8 @@ public static class FileRename
 
     internal static Batch Process(IReadOnlyList<string> files, string pattern, string replacement,
         PathReservations? reservations, CancellationToken token, Predicate<string>? isCurrent,
-        Predicate<string>? hasRelatedCopy = null)
+        Predicate<string>? hasRelatedCopy = null, Action<string>? checkWatchDestination = null,
+        IReadOnlyList<PlaceholderFile?>? placeholders = null)
     {
         if (pattern.Length == 0)
             throw new ArgumentException("Enter a regular expression such as ^.+$.");
@@ -36,10 +37,12 @@ public static class FileRename
         var parts = NumberToken.Split(replacement);
         // Compute names before moving anything; invalid or timed-out regex evaluation is not a partial run.
         var names = new string[files.Count];
+        var sampleNumber = 0;
+        var realNumber = 0;
         for (var i = 0; i < files.Count; i++)
         {
             token.ThrowIfCancellationRequested();
-            var number = i + 1;
+            var number = placeholders?[i] is null ? ++realNumber : ++sampleNumber;
             var stem = Path.GetFileNameWithoutExtension(files[i]);
             names[i] = parts.Length == 1 ? regex.Replace(stem, replacement)
                 : regex.Replace(stem, match => ExpandReplacement(match, parts, number));
@@ -61,6 +64,24 @@ public static class FileRename
             var filename = names[i] + Path.GetExtension(source);
             try
             {
+                if (placeholders?[i] is { } placeholder)
+                {
+                    if (reservations is null)
+                        throw new InvalidOperationException("A Watch Folder placeholder cannot be renamed on Run.");
+                    if (placeholder.Entry.Invalidated)
+                        throw new IOException("The placeholder was already changed by an earlier node.");
+                    if (names[i].Length == 0 || !FileSafety.IsValidFilename(filename))
+                        throw new ArgumentException("The replacement must produce a valid file name without a directory.");
+                    if (placeholder.RelatedCopy is not null && filename != Path.GetFileName(source))
+                        throw new IOException("Rename cannot change this source name without losing copy verification.");
+                    var sample = Path.Combine(Path.GetDirectoryName(source)!, filename);
+                    if (filename != Path.GetFileName(source))
+                        placeholder.Entry.Invalidated = true;
+                    output.Add(sample);
+                    sourceRows.Add(i);
+                    outputsBySource.Add(new(source, sample));
+                    continue;
+                }
                 var sourceKey = entryKeys.GetKey(source);
                 if (changedEntries.Contains(sourceKey))
                 {
@@ -84,10 +105,18 @@ public static class FileRename
                     throw new IOException("Rename cannot change this source name without losing copy verification.");
                 var folder = Path.GetDirectoryName(source)!;
                 var destination = Path.Combine(folder, filename);
+                var physicalFolder = folder;
+                if (checkWatchDestination is not null)
+                {
+                    physicalFolder = FileEntryKeys.GetLocalDestination(folder, folder, reservations is not null, "Rename").FolderKey;
+                    checkWatchDestination(physicalFolder);
+                }
+                var physicalSource = Path.Combine(physicalFolder, Path.GetFileName(source));
+                var physicalDestination = Path.Combine(physicalFolder, filename);
                 var destinationKey = entryKeys.GetKey(destination);
                 var caseOnly = OperatingSystem.IsWindows() && string.Equals(source, destination, StringComparison.OrdinalIgnoreCase);
                 var success = reservations is null
-                    ? (caseOnly || FileSafety.ReadAttributes(destination) is null) && FileSafety.TryMoveWithoutOverwrite(source, destination)
+                    ? (caseOnly || FileSafety.ReadAttributes(physicalDestination) is null) && FileSafety.TryMoveWithoutOverwrite(physicalSource, physicalDestination)
                     : TryPlanRename(reservations, source, destination, folder, caseOnly);
                 if (!success)
                 {
@@ -104,7 +133,8 @@ public static class FileRename
             }
             catch (Exception error) when (error is not PreviewDeferredException && FileSafety.IsFileError(error))
             {
-                notices.Add(new(source, error.Message, Skipped: false));
+                if (placeholders?[i]?.Visible != false)
+                    notices.Add(new(source, error.Message, Skipped: false));
             }
         }
         return new(output, changed, notices, moved) { OutputsBySource = outputsBySource, SourceRows = sourceRows };
@@ -147,11 +177,12 @@ internal static class RenameNode
         {
             var related = input.RelatedFiles;
             var batch = FileRename.Process(input.Files, pattern, replacement, context.Preview,
-                context.CancellationToken, context.IsCurrent, related is { Count: > 0 } ? related.ContainsKey : null);
+                context.CancellationToken, context.IsCurrent, related is { Count: > 0 } ? related.ContainsKey : null,
+                context.CheckWatchDestination, input.Placeholders);
             var planned = context.Preview is null ? null : batch.Files.Where(file => batch.ChangedPaths.Contains(file) ||
                 input.PlannedFiles?.Contains(file) == true).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var unchanged = related is { Count: > 0 } ? batch.OutputsBySource
-                .Where(pair => pair.Key == pair.Value && related.ContainsKey(pair.Key))
+                .Where((pair, index) => !input.IsPlaceholderAt(batch.SourceRows[index]) && pair.Key == pair.Value && related.ContainsKey(pair.Key))
                 .Select(pair => pair.Key).ToHashSet(StringComparer.OrdinalIgnoreCase) : null;
             return new(batch.Files)
             {
@@ -167,6 +198,9 @@ internal static class RenameNode
                 Attributes = FileAttributesMap.Remap(input, batch.OutputsBySource),
                 RowAttributes = input.RowAttributes?.Select(batch.SourceRows),
                 FileRoots = input.SelectFileRoots(batch.SourceRows),
+                Placeholders = input.Placeholders is null ? null : batch.SourceRows.Select((row, index) =>
+                    input.PlaceholderAt(row) is { } sample && input.Files[row] != batch.Files[index]
+                        ? sample with { Planned = true, Entry = new(), Occurrence = new() } : input.PlaceholderAt(row)).ToArray(),
                 InvalidatedPaths = batch.MovedSources.Concat(batch.ChangedPaths).ToArray()
             };
 

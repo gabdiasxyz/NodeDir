@@ -6,6 +6,101 @@ namespace NodeDir.Desktop.Tests;
 public sealed class PreviewTests
 {
     [Fact]
+    public void WatchPlaceholdersAppearBeforeSortedRealFilesWithOccurrenceSpecificFormatting()
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-watch-preview-");
+        try
+        {
+            File.WriteAllText(Path.Combine(folder.FullName, "shared.txt"), "real contents");
+            File.WriteAllText(Path.Combine(folder.FullName, "a.txt"), "first alphabetically");
+            var graph = new GraphData([new("watch-folder", 0, 0, new() { ["value"] = folder.FullName }),
+                new("sort", 0, 0, new() { ["value"] = "System.FileName", ["descending"] = "false" })], [new(0, 1, "files", "files")]);
+            var result = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName, watchPlaceholders: " shared.txt , z.txt, ")[1];
+            Assert.Equal(new[] { "a.txt", "shared.txt", "shared.txt", "z.txt" }, result.Files.Select(Path.GetFileName));
+            var preview = PreviewTree.Format(result);
+            Assert.Single(preview, row => row.Name == folder.Name + "/");
+            var rows = preview.Where(row => row.Name.EndsWith(".txt", StringComparison.Ordinal)).ToArray();
+            Assert.Equal(new[] { "shared.txt", "z.txt", "a.txt", "shared.txt" }, rows.Select(row => row.Name));
+            Assert.Equal(new[] { true, true, false, false }, rows.Select(row => row.IsPlaceholder));
+            Assert.Equal(new[] { "├─ [2] ", "├─ [4] ", "├─ [1] ", "└─ [3] " }, rows.Select(row => row.Prefix));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void WatchPlaceholdersAndRealFilesShareEachExtensionGroupInPreview()
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-watch-groups-");
+        try
+        {
+            File.WriteAllText(Path.Combine(folder.FullName, "real.png"), "png fixture");
+            File.WriteAllText(Path.Combine(folder.FullName, "real.txt"), "text fixture");
+            var graph = new GraphData([new("watch-folder", 0, 0, new() { ["value"] = folder.FullName }),
+                new("read-property", 0, 0, new() { ["value"] = "System.FileExtension", ["attribute"] = "Extension", ["type"] = "String" }),
+                new("group-by-attribute", 0, 0, new() { ["attribute"] = "Extension" })],
+                [new(0, 1, "files", "files"), new(1, 2, "files", "files")]);
+            var result = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName, watchPlaceholders: "sample.png, sample.txt")[2];
+            Assert.Null(result.Error);
+            Assert.Equal(2, result.Groups.Count);
+            var rows = PreviewTree.Groups(result).ToArray();
+            Assert.Equal(new[] { "group: Extension_0", folder.Name + "/", "sample.png", "real.png", "",
+                "group: Extension_1", folder.Name + "/", "sample.txt", "real.txt" }, rows.Select(row => row.Name));
+            Assert.Equal(new[] { "sample.png", "sample.txt" }, rows.Where(row => row.IsPlaceholder).Select(row => row.Name));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void WatchPlaceholdersShowSyntheticMoveEffectsAndLeaveTheRealFileAndDefaultsUntouched()
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-watch-move-");
+        try
+        {
+            var inbox = folder.CreateSubdirectory("input");
+            var original = Path.Combine(inbox.FullName, "shared.txt");
+            File.WriteAllText(original, "real contents");
+            var move = SubnetTemplate.Move();
+            move.Parameters["destination"] = "out";
+            var graph = new GraphData([new("watch-folder", 0, 0, new() { ["value"] = "input" }), move,
+                new("rename", 0, 0, new() { ["value"] = "^.+$", ["replacement"] = "changed" })],
+                [new(0, 1, "files", "source"), new(1, 2, "moved", "files")]);
+            var results = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName, watchPlaceholders: "shared.txt");
+            var sampleRows = PreviewTree.Format(results[1]).Where(row => row.IsPlaceholder).ToArray();
+            Assert.Contains(sampleRows, row => row.Name == "shared.txt" && row.IsPlanned);
+            Assert.Contains(sampleRows, row => row.Name == "shared.txt" && row.IsRemoved);
+            Assert.Contains(PreviewTree.Format(results[2]), row => row.Name == "changed.txt" && row.IsPlaceholder && row.IsPlanned);
+            Assert.Contains(PreviewTree.Format(results[0]), row => row.Name == "shared.txt" && row.IsPlaceholder && !row.IsPlanned && !row.IsRemoved);
+            Assert.False(Directory.Exists(Path.Combine(folder.FullName, "out")));
+            Assert.Equal("real contents", File.ReadAllText(original));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void PlaceholderVisibilityHidesOnlyTheSyntheticOccurrenceAndCanBeReenabledAfterCopy()
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-watch-visibility-");
+        try
+        {
+            var inbox = folder.CreateSubdirectory("input");
+            File.WriteAllText(Path.Combine(inbox.FullName, "shared.txt"), "real contents");
+            var graph = new GraphData([new("watch-folder", 0, 0, new() { ["value"] = "input" }),
+                new("set-placeholder-attribute", 0, 0, new() { ["attribute"] = "Tag", ["type"] = "String", ["value"] = "sample" }),
+                new("placeholder-visibility", 0, 0, new() { ["value"] = "false" }),
+                new("copy", 0, 0, new() { ["value"] = "out" }), new("placeholder-visibility", 0, 0, new() { ["value"] = "true" })],
+                [new(0, 1, "files", "files"), new(1, 2, "files", "files"), new(2, 3, "files", "files"), new(3, 4, "files", "files")]);
+            var results = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName, watchPlaceholders: "shared.txt");
+            Assert.Equal(2, results[3].Files.Count);
+            Assert.False(Assert.Single(PreviewTree.Format(results[3]), row => row.Name == "shared.txt").IsPlaceholder);
+            var visible = PreviewTree.Format(results[4]).Where(row => row.Name == "shared.txt").ToArray();
+            Assert.Equal(new[] { true, false }, visible.Select(row => row.IsPlaceholder));
+            Assert.Equal(new[] { " ( Tag = sample )", "" }, visible.Select(row => row.Suffix));
+            Assert.False(Directory.Exists(Path.Combine(folder.FullName, "out")));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
     public void UsesNearestCommonFolderForOriginalAndPlannedPaths()
     {
         var lines = PreviewTree.Format([

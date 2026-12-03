@@ -94,6 +94,7 @@ public partial class MainWindow
         finally { _switching = false; }
         UpdateSubnetNavigation();
         InvalidatePreview();
+
         QueueAutomaticPreview();
         ShowPreview();
         if (IsLoaded && _active is { Visited: false, Options.FitOnOpen: true } tab)
@@ -242,6 +243,7 @@ public partial class MainWindow
     {
         if (tab is null || !ConfirmClose([tab]))
             return;
+        tab.Watcher?.Stop.Cancel();
         var wasActive = tab == _active;
         var index = _projects.IndexOf(tab);
         _autosaveSuppressed.Remove(tab);
@@ -349,6 +351,10 @@ public partial class MainWindow
         public WorkflowGraph Canvas => Subnets.LastOrDefault()?.Subnet.Network ?? Graph;
         public ProjectOptions Options { get; set; } = new();
         public bool PreviewAuthorized { get; set; } = true;
+        public WatchSession? Watcher { get; set; }
+        public string? WatchError { get; set; }
+        public string? WatchSummary { get; set; }
+
         public bool Dirty { get; private set; }
         public bool Visited { get; set; }
         public double Zoom { get; set; } = 1;

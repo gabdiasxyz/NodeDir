@@ -39,6 +39,7 @@ public partial class MainWindow
 
     private void CommitEdit(HistorySnapshot? before)
     {
+        StopWatcherForEdit();
         _editingText = null;
         RecordEdit(before);
         GraphEdited();
@@ -115,6 +116,7 @@ public partial class MainWindow
         var zoom = Editor.ViewportZoom;
         var selection = LastSelectedNode?.HistoryId;
         var frames = tab.Subnets.ToArray();
+        StopWatcherForEdit();
         tab.Graph = graph;
         tab.Revision = target.Revision;
         // History must not implicitly authorize evaluation across a file import.
@@ -161,6 +163,7 @@ public partial class MainWindow
     {
         if (_running || _switching || _applyingSavedPaths || _active is null)
             return;
+        StopWatcherForEdit();
         var text = field is not null && Keyboard.FocusedElement is TextBox candidate && ReferenceEquals(candidate.DataContext, field)
             ? candidate : null;
         if (text is not null && ReferenceEquals(text, _editingText))

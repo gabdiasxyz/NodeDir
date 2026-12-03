@@ -23,6 +23,9 @@ public sealed record NodeDiagnostic(string Path, string Reason, bool Skipped);
 public sealed record NodeEffect(string Action, string Verb, int Succeeded, IReadOnlyList<NodeDiagnostic> Diagnostics);
 public sealed record ValueRow(string SourcePath, IComparable? Value)
 {
+    public bool IsPlaceholder { get; init; }
+    internal object? PlaceholderOccurrence { get; init; }
+    public bool IsPlaceholderVisible { get; init; } = true;
     public string DisplayValue => Value is null ? "Missing" : TypedValue.Format(Value);
 }
 public sealed record ValueSeries(string Name, IReadOnlyList<ValueRow> Rows)
@@ -47,12 +50,14 @@ public sealed record NodeResult(IReadOnlyList<string> Files, string? Error = nul
 
     internal NodeResult AsSelection() => this with
     {
-        Effect = null, InvalidatedPaths = [], PlannedRemovals = [], PlannedRemovalAttributes = [], Children = null,
-        Ports = new Dictionary<string, NodeResult>(), Iterations = [], IsIterationInspection = false
+        Effect = null, InvalidatedPaths = [], PlannedRemovals = [], PlannedRemovalAttributes = [], PlaceholderRemovals = null, Children = null,
+        Ports = new Dictionary<string, NodeResult>(), Iterations = [], IsIterationInspection = false, IsPreviewInspection = false
             };
     public IReadOnlyList<IterationFailure> IterationFailures { get; init; } = [];
     public IReadOnlyList<LoopIteration> Iterations { get; init; } = [];
     public bool IsIterationInspection { get; internal init; }
+    internal bool IsPreviewInspection { get; init; }
+    internal bool IsInspection => IsIterationInspection || IsPreviewInspection;
     public IReadOnlyList<FileGroup> Groups { get; init; } = [];
     internal int? SelectionEpoch { get; init; }
     public ValueSeries? Series { get; init; }
@@ -75,6 +80,16 @@ public sealed record NodeResult(IReadOnlyList<string> Files, string? Error = nul
     internal FileRowAttributes? RowAttributes { get; init; }
     // One entry per file occurrence: the same file may arrive from more than one root.
     internal IReadOnlyList<string?>? FileRoots { get; init; }
+    // An occurrence can be virtual even when its displayed path also occurs on disk.
+    internal IReadOnlyList<PlaceholderFile?>? Placeholders { get; init; }
+    public bool IsPlaceholderAt(int row) => row >= 0 && Placeholders?[row] is not null;
+    internal PlaceholderFile? PlaceholderAt(int row) => row < 0 ? null : Placeholders?[row];
+    internal PlaceholderFile?[]? SelectPlaceholders(IReadOnlyList<int> rows) => Placeholders is null ? null : rows.Select(PlaceholderAt).ToArray();
+    internal IReadOnlyList<PlaceholderFile?>? PlaceholderRemovals { get; init; }
+    public bool IsPlaceholderRemovalAt(int row) => PlaceholderRemovals?[row] is not null;
+    public bool IsFileVisibleAt(int row) => PlaceholderAt(row)?.Visible != false;
+    public bool IsRemovalVisibleAt(int row) => PlaceholderRemovals?[row]?.Visible != false;
+    public bool IsFilePlannedAt(int row) => PlaceholderAt(row)?.Planned ?? (PlannedFiles?.Contains(Files[row]) == true);
 
     internal NodeResult WithFileRoot(string root) => this with { FileRoots = Enumerable.Repeat(root, Files.Count).ToArray() };
     internal string? FileRootAt(int row) => row < 0 ? null : FileRoots?[row];
@@ -85,6 +100,8 @@ public sealed record NodeResult(IReadOnlyList<string> Files, string? Error = nul
 
     internal bool HasAttribute(string name) => RowAttributes?.ContainsKey(name) == true || Attributes?.ContainsKey(name) == true;
 
+    internal bool HasRealAttribute(string name) => RowAttributes?.ContainsRealKey(name) == true || Attributes?.ContainsKey(name) == true;
+
     internal IComparable? AttributeAt(string name, int row) => RowAttributes?.Get(name, row)
         ?? Attributes?.GetValueOrDefault(name)?.GetValueOrDefault(Files[row]);
 
@@ -92,7 +109,8 @@ public sealed record NodeResult(IReadOnlyList<string> Files, string? Error = nul
 
     internal NodeResult SelectRows(IReadOnlyList<int> rows) => this with
     {
-        Files = rows.Select(row => Files[row]).ToArray(), RowAttributes = RowAttributes?.Select(rows), FileRoots = SelectFileRoots(rows)
+        Files = rows.Select(row => Files[row]).ToArray(), RowAttributes = RowAttributes?.Select(rows), FileRoots = SelectFileRoots(rows),
+        Placeholders = SelectPlaceholders(rows)
     };
 
     public IEnumerable<KeyValuePair<string, string>> AttributesFor(string path, int? plannedRemovalIndex = null)
@@ -121,7 +139,7 @@ public sealed record NodeResult(IReadOnlyList<string> Files, string? Error = nul
 
     public IEnumerable<NodeResult> DescendantsAndSelf()
     {
-        if (IsIterationInspection)
+        if (IsInspection)
             yield break;
         yield return this;
         foreach (var iteration in Iterations)

@@ -68,6 +68,11 @@
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,5 V3 H6 L8,5 H15 V14 H1 Z" />
         </DrawingImage.Drawing>
     </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.watch-folder">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,13 V3 H6 L8,5 H15 V13 Z M3,9 Q8,4.5 13,9 Q8,13.5 3,9 Z M8,8 V10" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
     <DrawingImage x:Key="NodeIcon.go-recursive">
         <DrawingImage.Drawing>
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,3 V1 H4 L6,3 H10 V7 H1 Z M3,7 V14 H8 M8,12 V10 H11 L13,12 H16 V16 H8 Z" />
@@ -241,6 +246,16 @@
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,5 H14 L11,2 M14,5 L11,8 M14,11 H2 L5,8 M2,11 L5,14" />
         </DrawingImage.Drawing>
     </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.set-placeholder-attribute">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,4 H8 L14,9 L8,14 H1 Z M4,8 V10 M12,1 V6 M9.5,3.5 H14.5" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.placeholder-visibility">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,8 Q8,0 15,8 Q8,16 1,8 Z M6,8 A2,2 0 1 0 10,8 A2,2 0 1 0 6,8 M2,14 L14,2" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
     <DrawingImage x:Key="NodeIcon.set-attribute">
         <DrawingImage.Drawing>
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,3 H12 V7 M2,3 V14 H8 M4,6 H9 M4,9 H7 M9,11 H15 M12,8 V14" />
@@ -366,6 +381,7 @@
             <Trigger Property="Tag" Value="palette-folder"><Setter Property="Source" Value="{StaticResource NodeIcon.palette-folder}" /></Trigger>
             <Trigger Property="Tag" Value="palette-back"><Setter Property="Source" Value="{StaticResource NodeIcon.palette-back}" /></Trigger>
             <Trigger Property="Tag" Value="{x:Static local:NodeKind.GoTo}"><Setter Property="Source" Value="{StaticResource NodeIcon.goto}" /></Trigger>
+            <Trigger Property="Tag" Value="{x:Static local:NodeKind.WatchFolder}"><Setter Property="Source" Value="{StaticResource NodeIcon.watch-folder}" /></Trigger>
             <Trigger Property="Tag" Value="{x:Static local:NodeKind.Scan}"><Setter Property="Source" Value="{StaticResource NodeIcon.scan}" /></Trigger>
             <Trigger Property="Tag" Value="{x:Static local:NodeKind.Sort}"><Setter Property="Source" Value="{StaticResource NodeIcon.sort}" /></Trigger>
             <Trigger Property="Tag" Value="{x:Static local:NodeKind.SelectRange}"><Setter Property="Source" Value="{StaticResource NodeIcon.select-range}" /></Trigger>
@@ -419,6 +435,8 @@
             <Trigger Property="Tag" Value="or"><Setter Property="Source" Value="{StaticResource NodeIcon.or}" /></Trigger>
             <Trigger Property="Tag" Value="not"><Setter Property="Source" Value="{StaticResource NodeIcon.not}" /></Trigger>
             <Trigger Property="Tag" Value="convert"><Setter Property="Source" Value="{StaticResource NodeIcon.convert}" /></Trigger>
+            <Trigger Property="Tag" Value="placeholder-visibility"><Setter Property="Source" Value="{StaticResource NodeIcon.placeholder-visibility}" /></Trigger>
+            <Trigger Property="Tag" Value="set-placeholder-attribute"><Setter Property="Source" Value="{StaticResource NodeIcon.set-placeholder-attribute}" /></Trigger>
             <Trigger Property="Tag" Value="set-attribute"><Setter Property="Source" Value="{StaticResource NodeIcon.set-attribute}" /></Trigger>
             <Trigger Property="Tag" Value="read-attribute"><Setter Property="Source" Value="{StaticResource NodeIcon.read-attribute}" /></Trigger>
             <Trigger Property="Tag" Value="remove-attribute"><Setter Property="Source" Value="{StaticResource NodeIcon.remove-attribute}" /></Trigger>

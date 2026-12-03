@@ -33,7 +33,11 @@ internal static class FileAttributeValues
             for (var i = 0; i < rows.Length; i++)
             {
                 context.CancellationToken.ThrowIfCancellationRequested();
-                rows[i] = new(result.Files[i], get(i, result.Files[i]));
+                rows[i] = new(result.Files[i], get(i, result.Files[i]))
+                {
+                    IsPlaceholder = result.IsPlaceholderAt(i), IsPlaceholderVisible = result.IsFileVisibleAt(i),
+                    PlaceholderOccurrence = result.PlaceholderAt(i)?.Occurrence
+                };
             }
             attribute = new([]) { Series = new(name, rows) { SourceEpoch = context.FileSelectionEpoch } };
         }

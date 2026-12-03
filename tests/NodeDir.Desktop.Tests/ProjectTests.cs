@@ -12,6 +12,22 @@ namespace NodeDir.Desktop.Tests;
 public sealed class ProjectTests
 {
     [Fact]
+    public void WatchFolderPlaceholderPreferencesTrimNamesAndCanDisableSamples()
+    {
+        var directory = Directory.CreateTempSubdirectory("nodedir-watch-prefs-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "preferences.json");
+            Assert.Equal("NEWFILE.png, NEW_FILE.exe, NEW_FILE.mp4, NEW_FILE.txt, NEW_FILE.pdf", WatchFolderPlaceholderPreferences.Load(path).WatchFolderPlaceholders);
+            new WatchFolderPlaceholderPreferences("  custom.png, movie.mp4 ,  ").Save(path);
+            Assert.Equal("custom.png, movie.mp4", WatchFolderPlaceholderPreferences.Load(path).WatchFolderPlaceholders);
+            new WatchFolderPlaceholderPreferences("").Save(path);
+            Assert.Equal("", WatchFolderPlaceholderPreferences.Load(path).WatchFolderPlaceholders);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
     public void RoundTripRestoresGraphAndPreferencesWithPortablePaths()
     {
         var directory = Directory.CreateTempSubdirectory("nodedir-project-");

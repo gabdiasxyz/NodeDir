@@ -7,6 +7,7 @@ public static class FileCopy
     {
         internal List<int> SourceRows { get; init; } = [];
         internal List<int> CopiedSourceRows { get; init; } = [];
+        internal Dictionary<int, string> PlaceholderCopies { get; init; } = [];
         internal string DestinationRoot { get; init; } = "";
         public IReadOnlyDictionary<string, string> CopiedSources { get; init; } = new Dictionary<string, string>();
         internal IReadOnlyDictionary<string, FileIdentity.CopyWitness>? Witnesses { get; init; }
@@ -24,13 +25,18 @@ public static class FileCopy
 
     internal static Batch Process(IReadOnlyList<string> files, string folder, PathReservations? reservations, CancellationToken token,
         Predicate<string>? isCurrent, string pathBase, bool captureProvenance = false, IReadOnlySet<string>? plannedSources = null,
-        bool preserveRelativePaths = false, IReadOnlyList<string?>? sourceRoots = null)
+        bool preserveRelativePaths = false, IReadOnlyList<string?>? sourceRoots = null,
+        Action<string>? checkWatchDestination = null, IReadOnlyList<PlaceholderFile?>? placeholders = null)
     {
         token.ThrowIfCancellationRequested();
         var (destinationFolder, folderKey) = FileEntryKeys.GetCopyFolder(folder, pathBase, reservations is not null);
+        var syntheticOnly = reservations is not null && files.Count > 0 && placeholders?.All(sample => sample is not null) == true;
+        if (!syntheticOnly)
+            checkWatchDestination?.Invoke(folderKey);
         var outputs = new List<string>();
         var sourceRows = new List<int>();
         var copiedSourceRows = new List<int>();
+        var placeholderCopies = new Dictionary<int, string>();
         var copiedSources = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var witnesses = captureProvenance && reservations is null && OperatingSystem.IsWindows()
             ? new Dictionary<string, FileIdentity.CopyWitness>(StringComparer.OrdinalIgnoreCase) : null;
@@ -55,8 +61,22 @@ public static class FileCopy
                     destination = Path.Combine([destinationFolder, .. parts]);
                 if (folderError is not null)
                     throw new IOException(folderError);
+                if (placeholders?[row] is { } placeholder)
+                {
+                    if (reservations is null)
+                        throw new InvalidOperationException("A Watch Folder placeholder cannot be copied on Run.");
+                    if (placeholder.Entry.Invalidated)
+                        throw new IOException("The placeholder was already changed by an earlier node.");
+                    // Samples do not look up the source or compete with real destination reservations.
+                    outputs.Add(destination);
+                    sourceRows.Add(row);
+                    placeholderCopies.Add(row, destination);
+                    continue;
+                }
                 var targetFolder = parts is null ? destinationFolder : Path.GetDirectoryName(destination)!;
                 var targetKey = parts is null ? folderKey : VerifyNestedFolder(folderKey, parts, reservations);
+                if (parts is not null)
+                    checkWatchDestination?.Invoke(targetKey);
                 var verifiedSource = preserveRelativePaths ? VerifiedSource(source) : null;
                 if (isCurrent?.Invoke(verifiedSource ?? source) == false || reservations?.IsVacated(verifiedSource ?? source) == true)
                 {
@@ -78,10 +98,11 @@ public static class FileCopy
                     }
                 }
                 // With preserved paths, use the verified spelling for physical I/O but retain the user's root in outputs.
-                var target = preserveRelativePaths ? Path.Combine(targetKey, name) : destination;
+                var physicalFolder = preserveRelativePaths || checkWatchDestination is not null ? targetKey : targetFolder;
+                var target = Path.Combine(physicalFolder, name);
                 if (reservations is not null ? !reservations.TryReserveUnoccupied(destination, targetFolder, targetKey, attributes)
                     : FileSafety.ReadAttributes(target) is not null ||
-                      !TryCopyWithoutOverwrite(verifiedSource ?? source, target, preserveRelativePaths ? targetKey : targetFolder, token, witnesses is not null, out witness))
+                      !TryCopyWithoutOverwrite(verifiedSource ?? source, target, physicalFolder, token, witnesses is not null, out witness))
                 {
                     notices.Add(new(destination, "Destination already exists or is already planned.", Skipped: true));
                     continue;
@@ -98,11 +119,12 @@ public static class FileCopy
             }
             catch (Exception error) when ((error is not PreviewDeferredException || (preserveRelativePaths && reservations is null)) && FileSafety.IsFileError(error))
             {
-                notices.Add(new(destination, error.Message, Skipped: false));
+                if (placeholders?[row]?.Visible != false)
+                    notices.Add(new(destination, error.Message, Skipped: false));
             }
         }
         return new(outputs, notices) { CopiedSources = copiedSources, Witnesses = witnesses, SourceRows = sourceRows,
-            CopiedSourceRows = copiedSourceRows, DestinationRoot = destinationFolder };
+            CopiedSourceRows = copiedSourceRows, PlaceholderCopies = placeholderCopies, DestinationRoot = destinationFolder };
     }
 
     private static string[] RelativeComponents(string source, string? root)
@@ -215,23 +237,31 @@ internal static class CopyNode
             return new([], "Enter a destination folder.");
         var batch = FileCopy.Process(input.Files, value, context.Preview, context.CancellationToken, context.IsCurrent, context.PathBase,
             captureProvenance: true, plannedSources: input.PlannedFiles,
-            preserveRelativePaths: context.Value(PreserveRelativePaths) == "true", sourceRoots: input.FileRoots);
-        var planned = context.Preview is null ? null : batch.Files.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            preserveRelativePaths: context.Value(PreserveRelativePaths) == "true", sourceRoots: input.FileRoots,
+            checkWatchDestination: context.CheckWatchDestination, placeholders: input.Placeholders);
+        var planned = context.Preview is null ? null : batch.Files.Where((_, index) => !input.IsPlaceholderAt(batch.SourceRows[index]))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var sourceRows = batch.CopiedSourceRows.Concat(batch.PlaceholderCopies.Keys).Order().ToArray();
+        var sampleEntries = batch.PlaceholderCopies.Keys.ToDictionary(row => row, _ => new PlaceholderEntry());
         return new NodeResult(batch.Files).WithFileRoot(batch.DestinationRoot) with
         {
-            Effect = new("Copy", "copied", batch.Files.Count, batch.Notices.Select(n => new NodeDiagnostic(n.Destination, n.Reason, n.Skipped)).ToArray()),
+            Effect = new("Copy", "copied", batch.Files.Count - batch.PlaceholderCopies.Count, batch.Notices.Select(n => new NodeDiagnostic(n.Destination, n.Reason, n.Skipped)).ToArray()),
             PlannedFiles = planned,
             Attributes = FileAttributesMap.Remap(input, batch.SourceRows.Select((row, index) => KeyValuePair.Create(input.Files[row], batch.Files[index]))),
             RowAttributes = input.RowAttributes?.Select(batch.SourceRows),
+            Placeholders = input.Placeholders is null ? null : batch.SourceRows.Select(row => input.PlaceholderAt(row) is { } sample
+                ? sample with { Planned = true, Entry = sampleEntries[row], Occurrence = new(), RelatedCopy = null, RelatedRoot = null, RelatedEntry = null } : null).ToArray(),
             Ports = new Dictionary<string, NodeResult>
             {
-                [CopiedSources] = new(batch.CopiedSources.Keys.ToArray())
+                [CopiedSources] = new(sourceRows.Select(row => input.Files[row]).ToArray())
                 {
                     RelatedFiles = batch.CopiedSources, CopyWitnesses = batch.Witnesses,
                     RelatedFileRoots = batch.CopiedSources.Keys.ToDictionary(source => source, _ => batch.DestinationRoot, StringComparer.OrdinalIgnoreCase),
                     PlannedRelatedSources = planned is null ? null : batch.CopiedSources.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase),
                     PlannedFiles = input.PlannedFiles, Attributes = input.Attributes,
-                    RowAttributes = input.RowAttributes?.Select(batch.CopiedSourceRows), FileRoots = input.SelectFileRoots(batch.CopiedSourceRows)
+                    RowAttributes = input.RowAttributes?.Select(sourceRows), FileRoots = input.SelectFileRoots(sourceRows),
+                    Placeholders = input.Placeholders is null ? null : sourceRows.Select(row => batch.PlaceholderCopies.TryGetValue(row, out var copy)
+                        ? input.PlaceholderAt(row)! with { RelatedCopy = copy, RelatedRoot = batch.DestinationRoot, RelatedEntry = sampleEntries[row] } : null).ToArray()
                 }
             }
         };

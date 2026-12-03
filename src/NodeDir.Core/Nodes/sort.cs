@@ -11,7 +11,8 @@ internal static class SortNode
         var files = context.ReadFiles();
         var property = context.Value("value").Trim();
         var descending = context.Value("descending") == "true";
-        if (OperatingSystem.IsWindows() && context.Input is { } input && input.HasAttribute(property))
+        if (OperatingSystem.IsWindows() && context.Input is { } input &&
+            (input.HasRealAttribute(property) || input.HasAttribute(property) && context.ReadFileRows().All(input.IsPlaceholderAt)))
         {
             var rows = context.ReadFileRows();
             var keys = rows.Select(row => (Row: row, Key: input.AttributeAt(property, row))).ToArray();
@@ -21,6 +22,22 @@ internal static class SortNode
             var absent = keys.Where(item => item.Key is null).Select(item => item.Row).ToArray();
             return context.SelectionRows(rows, [.. sorted.Select(item => item.Row), .. absent],
                 Warning(absent.Select(row => input.Files[row]).ToArray(), "Some files do not have this attribute"));
+        }
+        if (context.Input is { } samples && (samples.Placeholders is not null || PlaceholderFile.IsPathAlias(property)))
+        {
+            var rows = context.ReadFileRows();
+            var keys = PlaceholderFile.ReadProperties(samples, rows, property);
+            for (var index = 0; index < rows.Length; index++)
+                if (samples.IsPlaceholderAt(rows[index]) && samples.AttributeAt(property, rows[index]) is { } key)
+                    keys[index] = key;
+            var comparer = OperatingSystem.IsWindows() ? Comparer<IComparable>.Create(WindowsPropertySort.CompareKeys)
+                : Comparer<IComparable>.Default;
+            var indices = Enumerable.Range(0, rows.Length).ToArray();
+            var present = indices.Where(index => keys[index] is not null);
+            var missingRows = indices.Where(index => keys[index] is null).Select(index => rows[index]).ToArray();
+            var sorted = descending ? present.OrderByDescending(index => keys[index]!, comparer) : present.OrderBy(index => keys[index]!, comparer);
+            return context.SelectionRows(rows, [.. sorted.Select(index => rows[index]), .. missingRows],
+                Warning(missingRows.Select(row => samples.Files[row]).ToArray(), "Some files do not provide this property"));
         }
         if (context.Input?.PlannedFiles is { } planned && files.Any(planned.Contains))
             throw new PreviewDeferredException("Sort needs the planned files to exist. Use Run to see the sorted output.");

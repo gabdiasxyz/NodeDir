@@ -49,7 +49,7 @@ internal static class GroupSetOperationsNode
                 var rows = Enumerable.Range(0, group.Selection.Files.Count).Where(row =>
                 {
                     context.CancellationToken.ThrowIfCancellationRequested();
-                    return context.IsCurrentAtEpoch?.Invoke(group.Selection.Files[row], group.Epoch) != false;
+                    return group.Selection.IsPlaceholderAt(row) || context.IsCurrentAtEpoch?.Invoke(group.Selection.Files[row], group.Epoch) != false;
                 }).ToArray();
                 stale |= rows.Length != group.Selection.Files.Count;
                 return group.Selection.SelectRows(rows);

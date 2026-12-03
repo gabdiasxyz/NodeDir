@@ -41,6 +41,7 @@ public sealed record NodeDefinition(string Id, string Name, string Description,
 {
     internal Func<IReadOnlyDictionary<string, string>, string[]>? ReferencedInputs { get; init; }
     internal bool PrimaryOutputIsAbsolutePath { get; init; }
+    internal bool PreviewOnlyParameters { get; init; }
     internal bool ReadsInputTypesOnly { get; init; }
     internal bool GatesOutputsByResult { get; init; }
     internal bool ForwardsInput { get; init; }

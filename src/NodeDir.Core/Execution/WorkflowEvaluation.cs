@@ -3,10 +3,11 @@ using System.Runtime.InteropServices;
 namespace NodeDir.Core;
 
 internal sealed partial class WorkflowEvaluation(string defaultFolder, string pathBase, bool execute, CancellationToken token,
-    Action<WorkflowNotice>? reportNotice = null)
+    Action<WorkflowNotice>? reportNotice = null, WatchRun? watch = null, string watchPlaceholders = WorkflowRunner.DefaultWatchPlaceholders)
 {
     private readonly FileEntryKeys _keys = new();
     private PathReservations? _preview;
+    private Action<string>? _checkWatchDestination;
     private readonly Dictionary<string, int> _lastChange = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _changedFolders = new(StringComparer.OrdinalIgnoreCase);
     private int _epoch;
@@ -16,13 +17,55 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
     public IReadOnlyDictionary<int, NodeResult> Evaluate(GraphData graph)
     {
         graph.Validate();
-        var conditional = graph.HasConditionalRouting;
-        var plan = Compile(graph, token, conditional);
+        int[] previewTriggers = !execute && !graph.HasLoops &&
+            !graph.Nodes.Any(node => node.Network is { } child && WatchWorkflow.ContainsWatcher(child))
+            ? WatchIndices(graph).ToArray() : [];
+        var hasRouting = graph.HasConditionalRouting;
+        var conditional = hasRouting || watch is not null || previewTriggers.Length > 0 ||
+            execute && graph.HasPreviewOnlyParameters;
+        var plan = Compile(graph, token, conditional, includePreviewParameters: !execute, watchPreview: previewTriggers.Length > 0);
         _preview = execute ? null : new(_keys);
-        return conditional || graph.HasLoops ? RunConditional(plan) : Run(plan, new Dictionary<string, Signal>()).Results;
+        _checkWatchDestination = watch is not null ? watch.CheckDestination : null;
+        if (!execute)
+        {
+            var watched = PreviewWatchedFolders(graph).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if (watched.Length != 0)
+                _checkWatchDestination = new WatchRun(-1, NodeResult.Inactive, watched).CheckDestination;
+        }
+        if (previewTriggers.Length > 0)
+            return PreviewWatchEvents(graph, plan, previewTriggers, hasRouting);
+        return conditional || graph.HasLoops ? RunConditional(new(plan, watchNode: watch?.Node)) : Run(plan, new Dictionary<string, Signal>()).Results;
     }
 
-    private static Plan Compile(GraphData graph, CancellationToken token, bool conditional = false)
+    private static IEnumerable<int> WatchIndices(GraphData graph) =>
+        Enumerable.Range(0, graph.Nodes.Length).Where(index => graph.Nodes[index].Kind == WatchFolderNode.Id);
+
+    private IEnumerable<string> PreviewWatchedFolders(GraphData graph)
+    {
+        foreach (var node in graph.Nodes)
+        {
+            token.ThrowIfCancellationRequested();
+            if (node.Network is { } network)
+                foreach (var key in PreviewWatchedFolders(network))
+                    yield return key;
+            if (node.Kind != WatchFolderNode.Id)
+                continue;
+            string folder;
+            try
+            {
+                folder = WatchFolderNode.ResolveFolder(node.Parameters[WatchFolderNode.Folder], pathBase, preview: true).Key;
+            }
+            catch (Exception error) when (IsFileError(error))
+            {
+                // The corresponding Watch Folder node reports its own invalid or unverified location.
+                continue;
+            }
+            yield return folder;
+        }
+    }
+
+    private static Plan Compile(GraphData graph, CancellationToken token, bool conditional = false,
+        bool includePreviewParameters = true, bool watchPreview = false)
     {
         token.ThrowIfCancellationRequested();
         var loopTypes = GraphPorts.ResolveInferredTypes(graph);
@@ -34,27 +77,66 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             if (definition.ReferencedInputs?.Invoke(node.Parameters) is { } referenced)
                 inputs = inputs.Where(port => referenced.Contains(port.Id)).ToArray();
             return new Settings(node, definition, inputs, GraphPorts.Outputs(node, type),
-                node.Network is { } network ? Compile(network, token, conditional) : null);
+                node.Network is { } network ? Compile(network, token, conditional, includePreviewParameters, watchPreview) : null);
         }).ToArray();
-        var activeLinks = graph.Links.Where(link => nodes[link.To].Inputs.Any(port => port.Id == link.Target)).ToArray();
-        var inputs = activeLinks.ToDictionary(link => (link.To, link.Target));
-        var savedOrder = Enumerable.Range(0, nodes.Length);
+        var referencedLinks = graph.Links.Where(link => nodes[link.To].Inputs.Any(port => port.Id == link.Target)).ToArray();
+        var excluded = includePreviewParameters && !watchPreview ? [] : referencedLinks.Where(link =>
+            nodes[link.To].Definition.PreviewOnlyParameters && nodes[link.To].Inputs.Any(port => port.Id == link.Target && port.Parameter is not null)).ToHashSet();
         var loops = LoopScopes.Analyze(graph);
-        var queue = RunQueueSchedule.Plan(graph with { Links = activeLinks }, token, conditional, loops);
+        var runtimeLinks = referencedLinks.Where(link => !excluded.Contains(link)).ToArray();
+        // Ownership is separate from dependency traversal. Removing a Preview wire
+        // must not promote its supplier (or that supplier's inputs) to a Run root.
+        var previewSuppliers = UnusedPreviewSuppliers(excluded, runtimeLinks, nodes.Length, loops, token).ToHashSet();
+        bool IsScheduled(SavedLink link) => !previewSuppliers.Contains(link.From) && !previewSuppliers.Contains(link.To);
+        var runtime = excluded.Count == 0 ? graph : graph with
+        {
+            Links = graph.Links.Where(link => !excluded.Contains(link) && IsScheduled(link)).ToArray()
+        };
+        var scheduledLinks = runtimeLinks.Where(IsScheduled).ToArray();
+        var inputs = (watchPreview ? runtimeLinks : scheduledLinks).ToDictionary(link => (link.To, link.Target));
+        var previewInputs = includePreviewParameters ? excluded.ToDictionary(link => (link.To, link.Target)) : [];
+        var savedOrder = Enumerable.Range(0, nodes.Length);
+        var queue = RunQueueSchedule.Plan(runtime with { Links = scheduledLinks }, token, conditional, loops);
         var roots = (queue?.Roots.Concat(savedOrder) ?? savedOrder).ToArray();
         var outerRoots = loops.Length > 0 && queue is not null ? queue.OuterRoots.Concat(savedOrder).ToArray() : roots;
-        // An ignored wire must not turn its producer into an independent terminal in a conditional run.
-        var producers = graph.Links.Select(link => link.From).ToHashSet();
-        return new(nodes, inputs, roots, outerRoots, producers, queue, loops,
-            conditional ? DemandOnlyNodes(graph, activeLinks, loops, token) : []);
+        var producers = runtime.Links.Select(link => link.From).ToHashSet();
+        var demandOnly = conditional ? DemandOnlyNodes(runtime, scheduledLinks, loops, token) : [];
+
+        return new(nodes, inputs, roots, outerRoots, producers, queue, loops, demandOnly, previewSuppliers, previewInputs);
     }
 
-    private static HashSet<int> DemandOnlyNodes(GraphData graph, SavedLink[] activeLinks, LoopScope[] loops, CancellationToken token)
+    private static IEnumerable<int> UnusedPreviewSuppliers(IEnumerable<SavedLink> ignoredLinks, SavedLink[] activeLinks,
+        int nodeCount, LoopScope[] loops, CancellationToken token)
+    {
+        // Suppress suppliers whose remaining consumers are all skipped, without
+        // making a shared producer (or the destination's siblings) demand-only.
+        var edges = activeLinks.Select(link => (link.From, link.To)).Concat(LoopBoundaryEdges(loops)).ToArray();
+        var incoming = edges.ToLookup(edge => edge.To, edge => edge.From);
+        var consumers = new int[nodeCount];
+        foreach (var edge in edges)
+            consumers[edge.From]++;
+        var pending = new Queue<int>(ignoredLinks.Select(link => link.From));
+        var skipped = new HashSet<int>();
+        while (pending.TryDequeue(out var index))
+        {
+            token.ThrowIfCancellationRequested();
+            if (consumers[index] != 0 || !skipped.Add(index))
+                continue;
+            yield return index;
+            foreach (var supplier in incoming[index])
+                if (--consumers[supplier] == 0)
+                    pending.Enqueue(supplier);
+        }
+    }
+
+    private static IEnumerable<(int From, int To)> LoopBoundaryEdges(LoopScope[] loops) => loops.SelectMany(loop =>
+        new[] { (From: loop.In, To: loop.Out), (From: loop.Metadata, To: loop.Out) });
+
+    private static HashSet<int> DemandOnlyNodes(GraphData graph, SavedLink[] scheduledLinks, LoopScope[] loops, CancellationToken token)
     {
         // A route can suppress suppliers as well as its own downstream consumers. Keep
         // their connected component demand-driven, without reordering independent roots.
-        var edges = graph.Links.Select(link => (link.From, link.To)).Concat(loops.SelectMany(loop =>
-            new[] { (From: loop.In, To: loop.Out), (From: loop.Metadata, To: loop.Out) }));
+        var edges = graph.Links.Select(link => (link.From, link.To)).Concat(LoopBoundaryEdges(loops));
         var neighbors = edges.SelectMany(edge => new[] { edge, (From: edge.To, To: edge.From) })
             .ToLookup(edge => edge.From, edge => edge.To);
         // HasConditionalOutputs includes subnets with routing inside them. Ordinary
@@ -62,7 +144,8 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         var pending = new Queue<int>(Enumerable.Range(0, graph.Nodes.Length).Where(index =>
             GraphData.HasConditionalOutputs(graph.Nodes[index]) ||
             graph.Nodes[index].Kind is GraphPorts.Input or GraphPorts.Output)
-            .Concat(graph.Links.Except(activeLinks).Select(link => link.To)));
+            .Concat(graph.Links.Except(scheduledLinks).Select(link => link.To))
+            .Concat(SharedWatchDependents(graph, scheduledLinks, token)));
         var demandOnly = new HashSet<int>();
         while (pending.TryDequeue(out var index))
         {
@@ -72,6 +155,32 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                     pending.Enqueue(neighbor);
         }
         return demandOnly;
+    }
+
+    private static IEnumerable<int> SharedWatchDependents(GraphData graph, SavedLink[] links, CancellationToken token)
+    {
+        var watchers = WatchIndices(graph).ToArray();
+        if (watchers.Length < 2)
+            yield break;
+        // Where triggers meet, an arrival can deactivate a required input. Keep those
+        // components demand-driven, but do not reorder independent eager Watch branches.
+        var outgoing = links.ToLookup(link => link.From, link => link.To);
+        var first = new Dictionary<int, int>();
+        var shared = new HashSet<int>();
+        var pending = new Queue<(int Node, int Watcher)>(watchers.Select(index => (index, index)));
+        while (pending.TryDequeue(out var item))
+        {
+            token.ThrowIfCancellationRequested();
+            var (node, watcher) = item;
+            if (!first.TryAdd(node, watcher))
+            {
+                if (first[node] == watcher || !shared.Add(node))
+                    continue;
+                yield return node;
+            }
+            foreach (var target in outgoing[node])
+                pending.Enqueue((target, watcher));
+        }
     }
 
     internal static void ValidateCollapseOrder(GraphData original, GraphData candidate, int[] selected)
@@ -164,7 +273,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         }
     }
 
-    private NetworkResult Run(Plan plan, IReadOnlyDictionary<string, Signal> external)
+    private NetworkResult Run(Plan plan, IReadOnlyDictionary<string, Signal> external, Predicate<int>? includeRoot = null)
     {
         var results = new Dictionary<int, NodeResult>();
         var values = new Dictionary<(int, string), Signal>();
@@ -173,7 +282,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         foreach (var node in plan.Roots)
         {
             token.ThrowIfCancellationRequested();
-            if (results.ContainsKey(node))
+            if (results.ContainsKey(node) || includeRoot?.Invoke(node) == false)
                 continue;
             Push(node);
             while (pending.TryPeek(out var frame))
@@ -262,10 +371,12 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         {
             // Keep child effects out of the wrapper; reporting walks actual operators once.
             Effect = null, InvalidatedPaths = [], Children = results,
-            PlannedRemovals = _preview is null ? [] : results.Values.Where(output => !output.IsIterationInspection)
+            PlannedRemovals = _preview is null ? [] : results.Values.Where(output => !output.IsInspection)
                 .SelectMany(output => output.PlannedRemovals).ToArray(),
-            PlannedRemovalAttributes = _preview is null ? [] : results.Values.Where(output => !output.IsIterationInspection)
+            PlannedRemovalAttributes = _preview is null ? [] : results.Values.Where(output => !output.IsInspection)
                 .SelectMany(output => output.PlannedRemovalAttributes).ToArray(),
+            PlaceholderRemovals = _preview is null ? null : results.Values.Where(output => !output.IsInspection)
+                .SelectMany(output => output.PlaceholderRemovals ?? Enumerable.Repeat<PlaceholderFile?>(null, output.PlannedRemovals.Count)).ToArray(),
             Ports = exports.ToDictionary(pair => pair.Key, pair => pair.Value.Result)
         };
 
@@ -312,8 +423,12 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             var result = data.Definition.Evaluate(new(defaultFolder, pathBase, parameters, file?.Result, _preview, token,
                 file is null ? null : path => IsCurrent(path, file.Epoch), node.VariableType, execute ? null : ReadPreviewFolder)
             {
+                WatchPlaceholders = watchPlaceholders,
+                WatchSelection = watch is not null && node.Kind == WatchFolderNode.Id ? watch.Selection : null,
+                CheckWatchDestination = _checkWatchDestination,
                 ValueTypes = data.Definition.Parameters.ToDictionary(p => p.Id, p =>
-                    p.AcceptsAnyValueType && inputs.ContainsKey(p.Id) && plan.Links.TryGetValue((index, p.Id), out var link)
+                    p.AcceptsAnyValueType && inputs.ContainsKey(p.Id) &&
+                    (plan.Links.TryGetValue((index, p.Id), out var link) || plan.PreviewLinks.TryGetValue((index, p.Id), out link))
                         ? plan.Nodes[link.From].Outputs.Single(port => port.Id == link.Source).Type : p.Type),
                 SeriesInputs = seriesInputs,
                 FileSelectionEpoch = file?.Epoch ?? _epoch,
@@ -333,7 +448,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                     _lastChange[_keys.GetKey(path)] = _epoch;
             }
             if (!execute && result.Effect is not null)
-                foreach (var path in result.InvalidatedPaths.Concat(result.Files.Where(path => result.PlannedFiles?.Contains(path) == true)))
+                foreach (var path in result.InvalidatedPaths.Concat(result.Files.Where((path, row) => !result.IsPlaceholderAt(row) && result.PlannedFiles?.Contains(path) == true)))
                     _changedFolders.Add(_keys.GetFolderKey(Path.GetDirectoryName(path)!));
             if (result.Ports.Count > 0)
                 result = result with { Ports = result.Ports.ToDictionary(pair => pair.Key,
@@ -361,7 +476,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
     private NodeResult CurrentSelection(Signal signal)
     {
         var result = signal.Result;
-        var rows = Enumerable.Range(0, result.Files.Count).Where(row => IsCurrent(result.Files[row], signal.Epoch)).ToArray();
+        var rows = Enumerable.Range(0, result.Files.Count).Where(row => result.IsPlaceholderAt(row) || IsCurrent(result.Files[row], signal.Epoch)).ToArray();
         return result.SelectRows(rows) with { Warning = rows.Length < result.Files.Count
             ? "Some selected files were already renamed by an earlier node." : null };
     }
@@ -409,7 +524,8 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         public bool ShortCircuitsInputs => Child is null && Node.Kind != GraphPorts.Output;
     }
     private sealed record Plan(Settings[] Nodes, Dictionary<(int, string), SavedLink> Links, int[] Roots,
-        int[] OuterRoots, HashSet<int> Producers, RunQueueSchedule.Schedule? Queue, LoopScope[] Loops, HashSet<int> DemandOnly)
+        int[] OuterRoots, HashSet<int> Producers, RunQueueSchedule.Schedule? Queue, LoopScope[] Loops, HashSet<int> DemandOnly,
+        HashSet<int> PreviewSuppliers, Dictionary<(int, string), SavedLink> PreviewLinks)
     {
         public Dictionary<int, LoopScope> Owners { get; } = Loops.SelectMany(loop => loop.Members.Select(node => (node, loop)))
             .ToDictionary(entry => entry.node, entry => entry.loop);
@@ -421,14 +537,14 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         public int[] Terminals(LoopScope? loop)
         {
             if (loop is null)
-                return _outerTerminals ??= OuterRoots.Where(index => (!DemandOnly.Contains(index) || !Producers.Contains(index)) &&
+                return _outerTerminals ??= OuterRoots.Where(index => !PreviewSuppliers.Contains(index) && (!DemandOnly.Contains(index) || !Producers.Contains(index)) &&
                     Nodes[index].Node.Kind != GraphPorts.Input && (!Owners.TryGetValue(index, out var owner) || owner.Out == index))
                     .Distinct().ToArray();
             // Body operators run only when reached by an active terminal. Out is the local
             // return boundary even when its result is connected on the parent canvas.
             return _loopTerminals.TryGetValue(loop.Out, out var terminals) ? terminals
                 : _loopTerminals[loop.Out] = Roots.Where(index => index == loop.Out || (loop.Members.Contains(index) &&
-                    index != loop.In && index != loop.Metadata && !Producers.Contains(index))).Distinct().ToArray();
+                    index != loop.In && index != loop.Metadata && !Producers.Contains(index) && !PreviewSuppliers.Contains(index))).Distinct().ToArray();
         }
     }
     private sealed record Signal(NodeResult Result, int Epoch);

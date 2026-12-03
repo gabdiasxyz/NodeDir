@@ -13,30 +13,63 @@ internal static class GroupByAttributeNode
         if (context.Input is not { } input)
             return new([], "Connect a file list to Group By Attribute.");
         var attribute = FileAttributeValues.ReadName(context);
-        if (!input.HasAttribute(attribute))
-            return new([], $"Unknown file attribute: {attribute}. Define it upstream with Read Property or Set Attribute.");
-
         var all = Enumerable.Range(0, input.Files.Count).ToArray();
-        var byValue = new Dictionary<IComparable, List<int>>();
-        var ordered = new List<(string Name, List<int> Rows)>();
-        List<int>? missing = null;
-        for (var row = 0; row < input.Files.Count; row++)
+        var hasRealAttribute = input.HasRealAttribute(attribute);
+        var unknown = $"Unknown file attribute: {attribute}. Define it upstream with Read Property or Set Attribute.";
+        if (!hasRealAttribute && (!input.HasAttribute(attribute) || !all.Any(input.IsPlaceholderAt)))
+            return new([], unknown);
+
+        var byValue = new Dictionary<IComparable, Bucket>();
+        var ordered = new List<Bucket>();
+        Bucket? missing = null;
+        var samples = new List<int>();
+        var skippedReal = false;
+        // Assign group names in Run order before adding any sample-only groups.
+        foreach (var row in all)
         {
             context.CancellationToken.ThrowIfCancellationRequested();
+            if (input.IsPlaceholderAt(row))
+                samples.Add(row);
+            else if (hasRealAttribute)
+                GetBucket(row).RealRows.Add(row);
+            else // A placeholder declaration cannot create a Missing group for real files.
+                skippedReal = true;
+        }
+        foreach (var row in samples)
+        {
+            context.CancellationToken.ThrowIfCancellationRequested();
+            (GetBucket(row).SampleRows ??= []).Add(row);
+        }
+
+        return new([], Warning: skippedReal ? $"{unknown} Real files were not grouped." : null)
+        {
+            Groups = ordered.Select(group => new FileGroup(group.Name, context.SelectionRows(all,
+                group.SampleRows is { } sampleRows ? [.. sampleRows, .. group.RealRows] : group.RealRows))
+                { Epoch = context.FileSelectionEpoch }).ToArray()
+        };
+
+        Bucket GetBucket(int row)
+        {
             if (input.AttributeAt(attribute, row) is not { } value)
             {
                 if (missing is null)
-                    ordered.Add(("Missing", missing = []));
-                missing.Add(row);
-                continue;
+                    ordered.Add(missing = new("Missing"));
+                return missing;
             }
-            if (!byValue.TryGetValue(value, out var files))
+            if (!byValue.TryGetValue(value, out var bucket))
             {
-                ordered.Add(($"{attribute}_{byValue.Count.ToString(CultureInfo.InvariantCulture)}", files = []));
-                byValue.Add(value, files);
+                bucket = new($"{attribute}_{byValue.Count.ToString(CultureInfo.InvariantCulture)}");
+                ordered.Add(bucket);
+                byValue.Add(value, bucket);
             }
-            files.Add(row);
+            return bucket;
         }
-        return new([]) { Groups = ordered.Select(group => new FileGroup(group.Name, context.SelectionRows(all, group.Rows)) { Epoch = context.FileSelectionEpoch }).ToArray() };
+    }
+
+    private sealed class Bucket(string name)
+    {
+        public string Name { get; } = name;
+        public List<int> RealRows { get; } = [];
+        public List<int>? SampleRows { get; set; }
     }
 }

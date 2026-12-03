@@ -7,6 +7,16 @@ public sealed class PathReservations(FileEntryKeys? pathKeys = null)
     private readonly HashSet<string> _folders = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _vacated = new(StringComparer.OrdinalIgnoreCase);
 
+    internal PathReservations Snapshot()
+    {
+        var copy = new PathReservations(_pathKeys);
+        foreach (var (path, attributes) in _files)
+            copy._files.Add(path, attributes);
+        copy._folders.UnionWith(_folders);
+        copy._vacated.UnionWith(_vacated);
+        return copy;
+    }
+
     internal bool ContainsResolvedFile(string path) => _files.ContainsKey(path);
     internal bool HasPlannedFolders => _folders.Count > 0;
     internal bool IsPlannedFolder(string path) => _folders.Contains(path);

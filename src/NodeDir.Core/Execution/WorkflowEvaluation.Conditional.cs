@@ -4,13 +4,127 @@ internal sealed partial class WorkflowEvaluation
 {
     // Value requests execute operators. Gate requests only trace activation, except when they
     // need the value of a Branch condition. Both use the same cache, schedule and mutation epoch.
-    private IReadOnlyDictionary<int, NodeResult> RunConditional(Plan plan)
+    private Dictionary<int, NodeResult> RunConditional(Scope network, Predicate<int>? includeRoot = null)
     {
-        var network = new Scope(plan);
         foreach (var terminal in network.Terminals)
-            Resolve(new(network, terminal));
+            if ((network.EventNodes is null || network.EventNodes.Contains(terminal)) && includeRoot?.Invoke(terminal) != false)
+                Resolve(new(network, terminal));
         Finish(network);
         return network.Results;
+    }
+
+    private IReadOnlyDictionary<int, NodeResult> PreviewWatchEvents(GraphData graph, Plan plan, int[] triggers, bool hasRouting)
+    {
+        var eventResults = new Dictionary<int, NodeResult>();
+        var eventNodes = new HashSet<int>();
+        foreach (var trigger in triggers)
+        {
+            var scope = new Scope(plan, watchNode: trigger);
+            eventNodes.UnionWith(scope.EventNodes!);
+            ResetSimulation();
+            foreach (var (index, result) in RunConditional(scope))
+                eventResults[index] = eventResults.TryGetValue(index, out var earlier)
+                    ? MergeWatchPreviews(plan.Nodes[index], earlier, result) : result;
+        }
+        // Keep disconnected/static branches inspectable, but never lend their reservations
+        // to an arrival. A supplier demanded by an arrival is inspected in that context.
+        var standalone = StandaloneNodes(plan, eventNodes);
+        ResetSimulation();
+        var results = standalone.Count == 0 ? [] : hasRouting
+            ? RunConditional(new(plan), standalone.Contains)
+            : Run(Compile(graph, token), new Dictionary<string, Signal>(), standalone.Contains).Results;
+        foreach (var (index, result) in eventResults)
+            if (HasActiveOutput(plan.Nodes[index], result) || !results.ContainsKey(index))
+                results[index] = result;
+        return results;
+
+        void ResetSimulation()
+        {
+            token.ThrowIfCancellationRequested();
+            // Every simulation starts from the same disk, with no effects from its peers.
+            _preview = new(_keys);
+            _lastChange.Clear();
+            _changedFolders.Clear();
+            _epoch = 0;
+            _deferredMutation = false;
+        }
+    }
+
+    private static bool HasActiveOutput(Settings data, NodeResult result) =>
+        ((data.Child is null || data.Outputs.Length == 0) && !result.IsInactive) || result.Ports.Values.Any(port => !port.IsInactive);
+
+    private static NodeResult MergeWatchPreviews(Settings data, NodeResult earlier, NodeResult current)
+    {
+        if (!HasActiveOutput(data, earlier))
+            return current;
+        if (!HasActiveOutput(data, current))
+            return earlier;
+
+        // IsInactive describes only the primary output. Keep an unambiguous arm
+        // inspectable, but never combine claims for the same port across arrivals.
+        if (data.Child is not null && data.Outputs.Length > 0)
+        {
+            var exports = earlier.Ports.Keys.Union(current.Ports.Keys).ToDictionary(id => id,
+                id => MergeOutput(earlier.Ports.GetValueOrDefault(id), current.Ports.GetValueOrDefault(id))!);
+            return (exports.GetValueOrDefault(data.Outputs[0].Id) ?? new([])) with
+            {
+                Ports = exports, IsPreviewInspection = earlier.IsPreviewInspection && current.IsPreviewInspection
+            };
+        }
+        var result = MergeOutput(earlier, current)!;
+        return data.Outputs.Length <= 1 ? result : result with
+        {
+            Ports = data.Outputs.Skip(1).ToDictionary(port => port.Id,
+                port => MergeOutput(PortResult(earlier, port.Id), PortResult(current, port.Id))!)
+        };
+
+        static NodeResult PortResult(NodeResult result, string id) => result.Ports.GetValueOrDefault(id) ??
+            new([], result.Error, result.Warning) { IsInactive = result.IsInactive, PreviewDeferred = result.PreviewDeferred };
+
+        static NodeResult? MergeOutput(NodeResult? earlier, NodeResult? current) =>
+            earlier is null || earlier.IsInactive ? current ?? earlier : current is null || current.IsInactive ? earlier
+                : new([], "Preview depends on which Watch Folder receives a file.")
+                { PreviewDeferred = true, IsPreviewInspection = earlier.IsPreviewInspection && current.IsPreviewInspection };
+    }
+
+    private HashSet<int> StandaloneNodes(Plan plan, HashSet<int> eventNodes)
+    {
+        // A static supplier used only by an event is not a standalone branch. Seed
+        // the inspection from static terminals, then keep their possible dependencies.
+        var pending = new Queue<int>(plan.OuterRoots.Where(index => !plan.Producers.Contains(index) &&
+            !plan.PreviewSuppliers.Contains(index) && !eventNodes.Contains(index)).Distinct());
+        var standalone = new HashSet<int>();
+        var incoming = plan.Links.Values.ToLookup(link => link.To, link => link.From);
+        while (pending.TryDequeue(out var index))
+        {
+            token.ThrowIfCancellationRequested();
+            if (standalone.Add(index))
+                foreach (var supplier in incoming[index])
+                    pending.Enqueue(supplier);
+        }
+        return standalone;
+    }
+
+    internal static void ValidateWatchStructure(GraphData graph, int[] watchNodes, CancellationToken token)
+    {
+        var plan = Compile(graph, token, conditional: true, includePreviewParameters: false);
+        foreach (var watcher in watchNodes)
+            Validate(new(plan, watchNode: watcher));
+
+        void Validate(Scope scope)
+        {
+            foreach (var index in scope.EventNodes!)
+            {
+                token.ThrowIfCancellationRequested();
+                var data = scope.Plan.Nodes[index];
+                if (data.Child is null)
+                    continue;
+                var child = scope.Child(index);
+                if (child.OutputNodes.Values.Any(output => !child.EventNodes!.Contains(output)))
+                    throw new InvalidDataException($"Every output of watched subnet '{data.Definition.Name}' must depend on the Watch Folder input. Move static outputs to a separate subnet.");
+                Validate(child);
+            }
+        }
     }
 
     private void Resolve(Request initial)
@@ -42,6 +156,8 @@ internal sealed partial class WorkflowEvaluation
     {
         token.ThrowIfCancellationRequested();
         scope.RecordInactiveNodes();
+        foreach (var (index, result) in scope.InspectionResults)
+            scope.Results.TryAdd(index, result);
         foreach (var (index, child) in scope.Children)
         {
             Finish(child);
@@ -77,7 +193,9 @@ internal sealed partial class WorkflowEvaluation
         }
 
         bool? active = true;
-        if (output != NodeGate)
+        if (data.Node.Kind == WatchFolderNode.Id && scope.EventNodes is { } eventNodes && !eventNodes.Contains(index))
+            active = false;
+        else if (output != NodeGate)
         {
             var nodeGate = new Request(scope, index, NodeGate, kind);
             yield return nodeGate;
@@ -115,9 +233,15 @@ internal sealed partial class WorkflowEvaluation
             else if (active != false && data.Child is not null)
             {
                 var child = scope.Child(index);
-                var boundary = new Request(child, child.OutputNodes[output!], NodeGate, kind);
-                yield return boundary;
-                active &= boundary.Activation;
+                var outputNode = child.OutputNodes[output!];
+                if (scope.EventNodes?.Contains(index) == true && child.EventNodes?.Contains(outputNode) != true)
+                    active = false;
+                else
+                {
+                    var boundary = new Request(child, outputNode, NodeGate, kind);
+                    yield return boundary;
+                    active &= boundary.Activation;
+                }
             }
         }
         else if (scope.OwnsLoopOut(index) is { } loop)
@@ -169,10 +293,30 @@ internal sealed partial class WorkflowEvaluation
                 // one missing wire, let the operator report its normal configuration error.
                 if (selections.Length == 2)
                 {
-                    foreach (var (_, source) in selections)
+                    var watchSelections = selections.Where(input => input.Source.Scope.WatchNodes?.Contains(input.Source.Node) == true).ToArray();
+                    if (watchSelections.Length > 0)
+                    {
+                        foreach (var (_, source) in watchSelections)
+                            yield return source;
+                        if (watchSelections.All(input => input.Source.Activation == false))
+                        {
+                            Complete(false);
+                            yield break;
+                        }
+                    }
+                    foreach (var (_, source) in selections.Except(watchSelections))
                         yield return source;
                     var left = selections[0].Source.Activation;
                     var right = selections[1].Source.Activation;
+                    if ((left == false || right == false) && scope.EventNodes?.Contains(index) == true &&
+                        !selections.Any(input => input.Source.Activation != false &&
+                            input.Source.Scope.EventNodes?.Contains(input.Source.Node) == true))
+                    {
+                        // Forwarding one selection ignores Operation. A trigger wired only
+                        // to that unused parameter cannot activate a static selection.
+                        Complete(false);
+                        yield break;
+                    }
                     active = left | right;
                     if (left is null || right is null)
                         active = null; // The operation may still be required.
@@ -190,10 +334,15 @@ internal sealed partial class WorkflowEvaluation
                     }
             }
         }
-        if (probeOnly)
-            scope.ProbeGates.Add((index, output!), active);
-        else
-            scope.Gates.Add((index, output!), active == true);
+        Complete(active);
+
+        void Complete(bool? result)
+        {
+            if (probeOnly)
+                scope.ProbeGates.Add((index, output!), result);
+            else
+                scope.Gates.Add((index, output!), result == true);
+        }
     }
 
     private bool GateMayExecuteEffect(Request source) =>
@@ -310,6 +459,11 @@ internal sealed partial class WorkflowEvaluation
             Complete(new(NodeResult.Inactive, _epoch));
             yield break;
         }
+        if (_inspectingPreviewParameter && data.Definition.HasEffects && !scope.IsPreviewSupplier(index))
+        {
+            Complete(new(Defer(data, UncertainPreviewParameter), _epoch));
+            yield break;
+        }
 
         if (data.Node.Kind == GraphPorts.Input)
         {
@@ -392,6 +546,40 @@ internal sealed partial class WorkflowEvaluation
             }
             inputs.Add(port.Id, signal);
         }
+        var hasDisplayOverride = false;
+        foreach (var port in data.Inputs)
+            if (scope.Plan.PreviewLinks.TryGetValue((index, port.Id), out var previewLink))
+            {
+                Signal signal;
+                if (_inspectingPreviewParameter)
+                {
+                    // A nested read-only supplier can reuse this private scope. Do not
+                    // introduce speculative file operations into that shared snapshot.
+                    var supplier = new Request(scope, previewLink.From, previewLink.Source);
+                    if (MayExecuteEffect(supplier))
+                    {
+                        Complete(new(Defer(data, UncertainPreviewParameter), _epoch));
+                        yield break;
+                    }
+                    yield return supplier with { Kind = RequestKind.Gate };
+                    if (!supplier.Active)
+                        continue;
+                    yield return supplier;
+                    signal = supplier.Signal;
+                }
+                else
+                    signal = InspectPreviewParameter(scope, previewLink);
+                if (signal.Result.IsInactive)
+                    continue; // This arrival does not supply a display override.
+                if (signal.Result.Error is { } error)
+                {
+                    var name = scope.Plan.Nodes[previewLink.From].Definition.Name;
+                    Complete(new(Defer(data, $"Preview-only input from {name}: {error}"), _epoch));
+                    yield break;
+                }
+                inputs.Add(port.Id, signal);
+                hasDisplayOverride = true;
+            }
         if (data.Node.Kind == GraphPorts.Output)
             Complete(inputs.GetValueOrDefault(GraphPorts.Boundary) ?? new(new([], $"Connect {data.Node.Port!.Label} to Output."), _epoch));
         else if (scope.Iteration?.Out == index)
@@ -402,7 +590,11 @@ internal sealed partial class WorkflowEvaluation
             Complete(live with { Result = live.Result.AsSelection() });
         }
         else
-            Complete(EvaluateOperator(scope.Plan, index, inputs));
+        {
+            var evaluated = EvaluateOperator(scope.Plan, index, inputs);
+            Complete(hasDisplayOverride && evaluated.Result.Error is { } error && !evaluated.Result.PreviewDeferred
+                ? new(Defer(data, $"Cannot apply the Preview-only input: {error}"), _epoch) : evaluated);
+        }
 
         void Complete(Signal signal)
         {
@@ -426,6 +618,48 @@ internal sealed partial class WorkflowEvaluation
     }
 
     private const string NodeGate = "";
+    private const string UncertainPreviewParameter = "This Preview-only parameter depends on a file operation that cannot be inspected in this context. Its downstream Preview cannot be planned safely.";
+    private bool _inspectingPreviewParameter;
+
+    private Signal InspectPreviewParameter(Scope liveScope, SavedLink link)
+    {
+        if (liveScope.Values.TryGetValue((link.From, link.Source), out var liveValue))
+            return liveValue;
+
+        // Inspect at this point in the arrival, with a private filesystem simulation
+        // and caches. No speculative value or mutation can enter the real plan.
+        var inspection = new WorkflowEvaluation(defaultFolder, pathBase, false, token, watchPlaceholders: watchPlaceholders)
+        {
+            _preview = _preview!.Snapshot(),
+            _epoch = _epoch,
+            _deferredMutation = _deferredMutation,
+            _checkWatchDestination = _checkWatchDestination,
+            _inspectingPreviewParameter = true
+        };
+        foreach (var (path, epoch) in _lastChange)
+            inspection._lastChange.Add(path, epoch);
+        inspection._changedFolders.UnionWith(_changedFolders);
+
+        var chain = new Stack<Scope>();
+        for (Scope? current = liveScope; current is not null; current = current.Parent)
+            chain.Push(current);
+        var original = chain.Pop();
+        var root = new Scope(original.Plan, watchNode: original.WatchTrigger, basis: original);
+        var scope = root;
+        while (chain.TryPop(out var next))
+            scope = scope.Child(next.ParentIndex);
+
+        var source = new Request(scope, link.From, link.Source);
+        inspection.Resolve(source with { Kind = RequestKind.Gate });
+        if (source.Active)
+            inspection.Resolve(source);
+        inspection.Finish(root);
+        for (Scope? current = scope, live = liveScope; current is not null; current = current.Parent, live = live!.Parent)
+            foreach (var (index, result) in current.Results)
+                if (current.IsPreviewSupplier(index))
+                    live!.InspectionResults.TryAdd(index, result with { IsPreviewInspection = true });
+        return source.Active ? source.Signal : new(NodeResult.Inactive, _epoch);
+    }
 
     private enum RequestKind { Value, Gate, Probe }
 
@@ -436,17 +670,45 @@ internal sealed partial class WorkflowEvaluation
         public Signal Signal => Scope.Values[(Node, Port!)];
     }
 
-    private sealed class Scope(Plan plan, Scope? parent = null, int parentIndex = -1, Scope? outer = null, LoopScope? iteration = null)
+    private sealed class Scope(Plan plan, Scope? parent = null, int parentIndex = -1, Scope? outer = null,
+        LoopScope? iteration = null, int? watchNode = null, Scope? basis = null)
     {
+        public HashSet<int>? EventNodes { get; } = watchNode is { } root ? EventReach(plan, [root])
+            : parent?.EventNodes is { } parentNodes ? EventReach(plan, BoundarySeeds(plan, parent, parentIndex, parentNodes)) : null;
+        public HashSet<int>? WatchNodes { get; } = watchNode.HasValue ? EventReach(plan,
+            Enumerable.Range(0, plan.Nodes.Length).Where(index => plan.Nodes[index].Node.Kind == WatchFolderNode.Id))
+            : parent?.WatchNodes is { } watchNodes ? EventReach(plan, BoundarySeeds(plan, parent, parentIndex, watchNodes)) : null;
+
+        private static IEnumerable<int> BoundarySeeds(Plan plan, Scope parent, int parentIndex, HashSet<int> nodes) =>
+            Enumerable.Range(0, plan.Nodes.Length).Where(index =>
+                plan.Nodes[index].Node is { Kind: GraphPorts.Input, Port: { } port } &&
+                parent.Source(parentIndex, port.Id) is { } source && nodes.Contains(source.Node));
+
+        private static HashSet<int> EventReach(Plan plan, IEnumerable<int> seeds)
+        {
+            var outgoing = plan.Links.Values.ToLookup(link => link.From, link => link.To);
+            var todo = new Queue<int>(seeds);
+            var reached = new HashSet<int>();
+            while (todo.TryDequeue(out var index))
+                if (reached.Add(index))
+                    foreach (var dependent in outgoing[index])
+                        todo.Enqueue(dependent);
+            return reached;
+        }
+
         public Plan Plan { get; } = plan;
         public Scope? Parent { get; } = parent;
         public int ParentIndex { get; } = parentIndex;
-        public Dictionary<int, NodeResult> Results { get; } = [];
-        public Dictionary<(int, string), Signal> Values { get; } = [];
-        public Dictionary<string, Signal> Exports { get; } = [];
+        public int? WatchTrigger { get; } = watchNode;
+        // Keep already-resolved selections, including per-occurrence sample identity.
+        // Never publish new values from this private copy back to the active scope.
+        public Dictionary<int, NodeResult> Results { get; } = basis is null ? [] : new(basis.Results);
+        public Dictionary<int, NodeResult> InspectionResults { get; } = [];
+        public Dictionary<(int, string), Signal> Values { get; } = basis is null ? [] : new(basis.Values);
+        public Dictionary<string, Signal> Exports { get; } = basis is null ? [] : new(basis.Exports);
         public Dictionary<Request, bool> EffectDependencies { get; } = [];
-        public Dictionary<(int, string), bool> Gates { get; } = [];
-        public Dictionary<(int, string), bool?> ProbeGates { get; } = [];
+        public Dictionary<(int, string), bool> Gates { get; } = basis is null ? [] : new(basis.Gates);
+        public Dictionary<(int, string), bool?> ProbeGates { get; } = basis is null ? [] : new(basis.ProbeGates);
         public bool IsGateResolved(int node, string port, bool probeOnly) => probeOnly
             ? ProbeGates.ContainsKey((node, port)) : Gates.ContainsKey((node, port));
         public Dictionary<string, int> OutputNodes => Plan.OutputNodes;
@@ -456,17 +718,29 @@ internal sealed partial class WorkflowEvaluation
         public bool IsIterationSeed(int node) => Iteration is { } loop && (node == loop.In || node == loop.Metadata);
         public LoopScope? OwnsLoopOut(int node) => Iteration is null && Plan.Owners.GetValueOrDefault(node) is { } loop && loop.Out == node ? loop : null;
         public Dictionary<int, Scope> Children { get; } = [];
-        public HashSet<int> OpenSubnets { get; } = [];
+        public HashSet<int> OpenSubnets { get; } = basis is null ? [] : new(basis.OpenSubnets);
 
-        public IEnumerable<int> DemandedTerminals(string? output) => output is null ? Terminals
-            : Terminals.Where(node => Plan.Nodes[node].Node.Kind != GraphPorts.Output || Plan.Nodes[node].Node.Port!.Id == output);
+        public IEnumerable<int> DemandedTerminals(string? output) => Terminals.Where(node =>
+        {
+            var candidate = Plan.Nodes[node].Node;
+            if (output is not null && candidate.Kind == GraphPorts.Output && candidate.Port!.Id != output)
+                return false;
+            if (EventNodes is null)
+                return true;
+            if (Parent?.EventNodes?.Contains(ParentIndex) == true)
+                return EventNodes.Contains(node);
+            // A static subnet may provide a requested value, but its independent terminals
+            // are not part of this event and must not repeat with every arrival.
+            return output is not null && candidate.Kind == GraphPorts.Output;
+        });
         public Scope Child(int index) => Children.TryGetValue(index, out var child) ? child
-            : Children[index] = new(Plan.Nodes[index].Child!, this, index);
+            : Children[index] = new(Plan.Nodes[index].Child!, this, index, basis: basis?.Children.GetValueOrDefault(index));
         public Request? Source(int index, string port) => Plan.Links.TryGetValue((index, port), out var link)
             ? new(Iteration is null || Iteration.Members.Contains(link.From) ? this : outer!, link.From, link.Source) : null;
         public Request? ParentSource(string port) => Parent?.Source(ParentIndex, port);
         public bool IsActive(int index, string port) => Gates[(index, port)];
         public bool HasValue(int node, string? port) => port is null ? Results.ContainsKey(node) : Values.ContainsKey((node, port));
+        public bool IsPreviewSupplier(int node) => Plan.PreviewSuppliers.Contains(node) || Parent?.IsPreviewSupplier(ParentIndex) == true;
         public bool KnownInactive(int node, string port) => Gates.TryGetValue((node, port), out var active) ? !active
             : ProbeGates.TryGetValue((node, port), out var probe) && probe == false;
 

@@ -19,7 +19,7 @@ internal static class FlattenGroupsNode
             var current = Enumerable.Range(0, files.Count).Where(row =>
             {
                 context.CancellationToken.ThrowIfCancellationRequested();
-                return context.IsCurrentAtEpoch?.Invoke(files[row], group.Epoch) != false;
+                return group.Selection.IsPlaceholderAt(row) || context.IsCurrentAtEpoch?.Invoke(files[row], group.Epoch) != false;
             }).ToArray();
             stale |= current.Length != files.Count;
             return group.Selection.SelectRows(current);

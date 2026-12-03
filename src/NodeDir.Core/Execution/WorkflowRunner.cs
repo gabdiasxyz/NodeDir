@@ -12,13 +12,19 @@ namespace NodeDir.Core;
 /// </remarks>
 public static class WorkflowRunner
 {
+    public const string DefaultWatchPlaceholders = "NEWFILE.png, NEW_FILE.exe, NEW_FILE.mp4, NEW_FILE.txt, NEW_FILE.pdf";
+
     public static string DefaultFolder => Path.GetPathRoot(Environment.SystemDirectory) ?? Path.GetFullPath("/");
 
     public static IReadOnlyDictionary<int, NodeResult> Run(GraphData graph, string defaultFolder, string pathBase,
-        CancellationToken cancellationToken = default, Action<WorkflowNotice>? reportNotice = null) =>
-        new WorkflowEvaluation(defaultFolder, pathBase, execute: true, cancellationToken, reportNotice).Evaluate(graph);
+        CancellationToken cancellationToken = default, Action<WorkflowNotice>? reportNotice = null)
+            {
+                if (WatchWorkflow.ContainsWatcher(graph))
+                    throw new InvalidOperationException("Start Watch Folder with WatchWorkflow.RunAsync.");
+                return new WorkflowEvaluation(defaultFolder, pathBase, execute: true, cancellationToken, reportNotice).Evaluate(graph);
+            }
 
     public static IReadOnlyDictionary<int, NodeResult> Preview(GraphData graph, string defaultFolder, string pathBase,
-        CancellationToken cancellationToken = default) =>
-        new WorkflowEvaluation(defaultFolder, pathBase, execute: false, cancellationToken).Evaluate(graph);
+        CancellationToken cancellationToken = default, string watchPlaceholders = DefaultWatchPlaceholders) =>
+        new WorkflowEvaluation(defaultFolder, pathBase, execute: false, cancellationToken, watchPlaceholders: watchPlaceholders).Evaluate(graph);
 }

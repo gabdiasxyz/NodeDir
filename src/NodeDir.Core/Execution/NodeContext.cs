@@ -5,6 +5,9 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
     PortType variableType = PortType.String, Func<string, IReadOnlyList<string>>? listFolder = null,
     Predicate<string>? isRelatedCurrent = null)
 {
+    internal string WatchPlaceholders { get; init; } = WorkflowRunner.DefaultWatchPlaceholders;
+    internal NodeResult? WatchSelection { get; init; }
+    internal Action<string>? CheckWatchDestination { get; init; }
     public string DefaultFolder { get; } = defaultFolder;
     public string PathBase { get; } = pathBase;
     public NodeResult? Input { get; } = input;
@@ -34,10 +37,10 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
     internal IReadOnlyList<string> ReadFolder(string folder) => listFolder?.Invoke(folder) ?? GoToNode.ListFolder(folder);
 
     public IReadOnlyList<string> ReadFiles() => Input is null ? ReadFolder(DefaultFolder)
-        : IsCurrent is null ? Input.Files : Input.Files.Where(path => IsCurrent(path)).ToArray();
+        : IsCurrent is null ? Input.Files : ReadFileRows().Select(row => Input.Files[row]).ToArray();
 
     internal int[] ReadFileRows() => Input is { } input
-        ? Enumerable.Range(0, input.Files.Count).Where(row => IsCurrent?.Invoke(input.Files[row]) != false).ToArray()
+        ? Enumerable.Range(0, input.Files.Count).Where(row => input.IsPlaceholderAt(row) || IsCurrent?.Invoke(input.Files[row]) != false).ToArray()
         : [];
 
     internal NodeResult SelectionRows(IReadOnlyList<int> current, IReadOnlyList<int> output, params string?[] warnings) =>
@@ -45,8 +48,17 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
 
     public NodeResult Selection(IReadOnlyList<string> current, IReadOnlyList<string> output, params string?[] warnings) =>
         CreateSelection(current.Count, output, Input is not null && (Input.FileRoots is not null || Input.RowAttributes is not null)
-            ? ReferenceEquals(Input.Files, output) ? Enumerable.Range(0, output.Count).ToArray() : FileRowAttributes.Match(Input.Files, output)
+            ? MatchRows(Input, current, output)
             : [], warnings);
+
+    private int[] MatchRows(NodeResult input, IReadOnlyList<string> current, IReadOnlyList<string> output)
+    {
+        var rows = ReferenceEquals(input.Files, current) ? Enumerable.Range(0, current.Count).ToArray()
+            : ReadFileRows();
+        if (ReferenceEquals(current, output))
+            return rows;
+        return FileRowAttributes.Match(current, output).Select(row => row < 0 ? -1 : rows[row]).ToArray();
+    }
 
     private NodeResult CreateSelection(int currentCount, IReadOnlyList<string> output, IReadOnlyList<int> rows, string?[] warnings)
     {
@@ -59,7 +71,8 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
             PlannedFiles = Input?.PlannedFiles, RelatedFiles = Input?.RelatedFiles, RelatedFileRoots = Input?.RelatedFileRoots,
             PlannedRelatedSources = Input?.PlannedRelatedSources, RelatedEpoch = Input?.RelatedEpoch,
             RelatedSourceEpochs = Input?.RelatedSourceEpochs, CopyWitnesses = Input?.CopyWitnesses, Attributes = Input?.Attributes,
-            RowAttributes = Input?.RowAttributes?.Select(rows), FileRoots = Input?.SelectFileRoots(rows)
+            RowAttributes = Input?.RowAttributes?.Select(rows), FileRoots = Input?.SelectFileRoots(rows),
+            Placeholders = Input?.SelectPlaceholders(rows)
         };
         return Input is null && output.Count > 0 ? result.WithFileRoot(Path.GetFullPath(DefaultFolder)) : result;
     }

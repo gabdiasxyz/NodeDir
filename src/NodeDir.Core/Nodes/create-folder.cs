@@ -14,8 +14,10 @@ internal static class CreateFolderNode
         if (operand.Length == 0)
             return new([], "Enter a folder path.");
         var (destination, key) = FileEntryKeys.GetLocalDestination(operand, context.PathBase, context.Preview is not null, Name);
+        context.CheckWatchDestination?.Invoke(key);
         context.CancellationToken.ThrowIfCancellationRequested();
-        var created = context.Preview is { } preview ? preview.PlanFolder(key) : CreateFolder(destination);
+        var created = context.Preview is { } preview ? preview.PlanFolder(key)
+            : CreateFolder(context.CheckWatchDestination is null ? destination : key);
         var warning = context.Preview is not null && created ? "Will create folder on Run." : null;
         return new([], Scalar: destination, Warning: warning)
         {
