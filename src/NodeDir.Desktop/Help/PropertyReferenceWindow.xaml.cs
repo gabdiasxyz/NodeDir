@@ -11,6 +11,12 @@ public partial class PropertyReferenceWindow : Window
 
     public PropertyReferenceWindow() => InitializeComponent();
 
+    internal PropertyReferenceWindow(Window owner) : this()
+    {
+        Owner = owner;
+        Icon = owner.Icon ?? WindowIcons.DefaultApplication;
+    }
+
     private async void LoadReference(object sender, RoutedEventArgs e)
     {
         Loaded -= LoadReference;

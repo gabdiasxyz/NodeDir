@@ -3469,10 +3469,11 @@ public sealed class EditorTests
                     Assert.True(surface.CornerRadius.TopLeft >= 6);
                     Assert.Equal(Colors.Transparent, Assert.IsType<SolidColorBrush>(dialog.Background).Color);
                     Assert.Equal(Color.FromRgb(28, 28, 28), Assert.IsType<SolidColorBrush>(surface.Background).Color);
-                    Assert.NotNull(Assert.IsType<Image>(dialog.FindName("ApplicationIcon")).Source);
-                    Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(dialog.FindName("TitleText")).FontWeight);
+                    var caption = Assert.IsType<DialogCaption>(dialog.FindName("Caption"));
+                    Assert.NotNull(Assert.IsType<Image>(caption.FindName("ApplicationIcon")).Source);
+                    Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(caption.FindName("TitleText")).FontWeight);
                     var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
-                    Assert.Equal("NodeDir version 0.0.023", message.Text);
+                    Assert.Equal("NodeDir version 0.0.024", message.Text);
                     Assert.Equal(FontWeights.Normal, message.FontWeight);
                     var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
                     Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);
@@ -3488,7 +3489,7 @@ public sealed class EditorTests
                     Assert.Equal(fill.R, fill.B);
                     Assert.False(Assert.IsType<Button>(dialog.FindName("SecondaryAction")).IsVisible);
                     Assert.False(Assert.IsType<Button>(dialog.FindName("CancelAction")).IsVisible);
-                    var close = Assert.IsType<Button>(dialog.FindName("TitleClose"));
+                    var close = Assert.IsType<Button>(caption.FindName("TitleClose"));
                     var captionClose = Assert.IsType<Button>(window.FindName("CaptionClose"));
                     Assert.Same(close.FindResource("WindowCloseButton"), close.Style);
                     Assert.Equal(captionClose.Content.ToString(), close.Content.ToString());
@@ -3507,57 +3508,154 @@ public sealed class EditorTests
     });
 
     [Fact]
-    public Task HelpMenuOpensTheRegexGuideBelowPropertyReference() => RunOnSta(() =>
+    public Task HelpMenuListsOnlyTheSupportedEntries() => RunOnSta(() =>
     {
         var window = new MainWindow();
         try
         {
             var menu = Assert.IsType<Menu>(window.FindName("MainMenu"));
             var help = menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "_Help"));
-            var entry = Assert.Single(help.Items.OfType<MenuItem>(), item => Equals(item.Header, "Regex Help"));
-            var reference = help.Items.OfType<MenuItem>().Single(item => Equals(item.Tag, "PropertyReference"));
-            Assert.Equal(help.Items.IndexOf(reference) + 1, help.Items.IndexOf(entry));
-            new System.Windows.Interop.WindowInteropHelper(window).EnsureHandle();
-            Window? guide = null;
-            var inspect = window.Dispatcher.InvokeAsync(() =>
-            {
-                guide = window.OwnedWindows.OfType<Window>().OfType<RegexHelpWindow>().FirstOrDefault();
-                guide?.Close();
-            }, DispatcherPriority.ApplicationIdle);
-            entry.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
-            Assert.True(inspect.Task.IsCompletedSuccessfully);
-            Assert.NotNull(guide);
-            Assert.Equal("Regex Help", guide.Title);
-            var viewer = Assert.IsType<FlowDocumentScrollViewer>(guide.Content);
-            Assert.False(viewer.IsSelectionEnabled);
-            Assert.Same(System.Windows.Input.Cursors.Arrow, viewer.Cursor);
-            var document = viewer.Document;
-            Assert.Equal(800d, viewer.MaxWidth);
-            Assert.Equal(new Thickness(10, 18, 10, 18), document.PagePadding);
-            Assert.Equal(TextAlignment.Left, document.TextAlignment);
-            var text = new System.Windows.Documents.TextRange(document.ContentStart, document.ContentEnd).Text;
-            Assert.Contains("Regex Pattern", text);
-            Assert.Contains("Replacement", text);
-            Assert.Contains("{#}", text);
-            Assert.Contains("{##}", text);
-            Assert.Contains("{###}", text);
-            Assert.DoesNotContain("Rename", text);
-
-            var runs = document.Blocks.OfType<System.Windows.Documents.Paragraph>()
-                .SelectMany(paragraph => paragraph.Inlines.OfType<System.Windows.Documents.Run>()).ToArray();
-            var body = Assert.Single(runs, run => run.Text.StartsWith("A regular expression"));
-            Assert.Equal(12d, body.FontSize);
-            Assert.Equal(new TextBox().FontFamily.Source, body.FontFamily.Source);
-            foreach (var heading in new[] { "REGULAR EXPRESSIONS IN NODEDIR", "Regex Pattern: What to match", "Replacement: What to put in its place", "NUMBERING:" })
-                Assert.Contains(runs, run => run.Text.StartsWith(heading) && run.FontWeight == FontWeights.Bold);
-            var examples = runs.Where(run => run.Text == "Example:").ToArray();
-            Assert.Equal(2, examples.Length);
-            Assert.All(examples, run => Assert.Equal(FontWeights.Bold, run.FontWeight));
-            foreach (var snippet in new[] { @"^draft-(\d+)$", @"\s+", "final-$1", "{###}", "$1_{###}" })
-                Assert.Contains(runs, run => run.Text == snippet && run.FontFamily.Source == "Consolas" && run.Background is SolidColorBrush);
+            Assert.Equal(new[] { "_Documentation", "_Property Reference", "_About" },
+                help.Items.OfType<MenuItem>().Select(item => Assert.IsType<string>(item.Header)));
         }
         finally { window.Close(); }
+    });
+
+    [Theory]
+    [InlineData("PropertyReference", "Property Reference")]
+    [InlineData("Hotkeys", "Hotkeys")]
+    [InlineData("Preferences", "Project Preferences")]
+    public Task EditorMenuDialogsUseTheOwnedNodeDirChrome(string action, string title) => RunOnSta(() =>
+    {
+        var owner = new MainWindow
+        {
+            ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = -10000, Top = -10000
+        };
+        try
+        {
+            owner.Show();
+            var handle = new WindowInteropHelper(owner).EnsureHandle();
+            var inspect = owner.Dispatcher.InvokeAsync(() =>
+            {
+                var dialog = Assert.Single(owner.OwnedWindows.OfType<Window>(), window => window.IsVisible);
+                var closed = false;
+                dialog.Closed += (_, _) => closed = true;
+                try
+                {
+                    Assert.Same(owner, dialog.Owner);
+                    Assert.False(ModalTestWindow.IsWindowEnabled(handle));
+                    Assert.Equal(title, dialog.Title);
+                    Assert.Equal(WindowStartupLocation.CenterOwner, dialog.WindowStartupLocation);
+                    Assert.False(dialog.ShowInTaskbar);
+                    Assert.Equal(WindowStyle.None, dialog.WindowStyle);
+                    Assert.True(dialog.AllowsTransparency);
+                    var surface = Assert.IsType<Border>(dialog.Content);
+                    Assert.Equal(new CornerRadius(8), surface.CornerRadius);
+                    Assert.Equal(new Thickness(0.85), surface.BorderThickness);
+                    Assert.False(surface.UseLayoutRounding);
+                    Assert.Equal(Color.FromRgb(85, 85, 85), Assert.IsType<SolidColorBrush>(surface.BorderBrush).Color);
+                    Assert.Equal(Color.FromRgb(28, 28, 28), Assert.IsType<SolidColorBrush>(surface.Background).Color);
+                    Assert.Same(owner.Icon ?? WindowIcons.DefaultApplication, Assert.Single(VisualDescendants(surface).OfType<Image>()).Source);
+                    var close = Assert.Single(VisualDescendants(surface).OfType<Button>(), button => AutomationName(button) == "Close");
+                    Assert.Same(close.FindResource("WindowCloseButton"), close.Style);
+                    Assert.NotNull(close.InputHitTest(new Point(close.ActualWidth / 2, close.ActualHeight / 2)));
+                    var cancel = Assert.Single(VisualDescendants(surface).OfType<Button>(), button => button.IsCancel);
+                    switch (action)
+                    {
+                        case "PropertyReference":
+                            var search = Assert.IsType<TextBox>(dialog.FindName("PropertyFilter"));
+                            Assert.Same(search, FocusManager.GetFocusedElement(dialog));
+                            Assert.True(search.IsKeyboardFocused);
+                            var inputFrame = Assert.Single(VisualDescendants(search).OfType<Border>(), border => border.Name == "InputFrame");
+                            Assert.Equal(Color.FromRgb(190, 190, 190), Assert.IsType<SolidColorBrush>(inputFrame.BorderBrush).Color);
+                            var rightEdge = surface.PointToScreen(new Point(surface.ActualWidth - 2, surface.ActualHeight / 2));
+                            Assert.Equal((nint)11, SendMessage(new WindowInteropHelper(dialog).Handle, 0x0084 /* WM_NCHITTEST */, 0,
+                                PackPoint(rightEdge))); // HTRIGHT
+                            var table = Assert.IsType<DataGrid>(dialog.FindName("Properties"));
+                            PumpUntil(dialog.Dispatcher, () => table.Items.Count > 100);
+                            search.Text = "System.Image.HorizontalSize";
+                            Assert.Equal("System.Image.HorizontalSize", Assert.IsType<PropertyReferenceRow>(Assert.Single(table.Items.Cast<object>())).CanonicalName);
+                            break;
+                        case "Hotkeys":
+                            var rows = VisualDescendants(surface).OfType<Button>().Where(button => button.Tag is string).ToArray();
+                            Assert.NotEmpty(rows);
+                            var first = rows[0];
+                            var second = rows[1];
+                            var secondOriginal = second.Content;
+                            var freeKey = Enum.GetValues<Key>().First(key => key is >= Key.F1 and <= Key.F24 &&
+                                rows.All(button => !Equals(button.Content, key.ToString())));
+                            Assert.True(first.IsKeyboardFocused);
+                            first.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                            Assert.Equal("Press keys…", first.Content);
+                            PressRecordingKey(first, freeKey);
+                            Assert.Equal(freeKey.ToString(), first.Content);
+                            second.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                            PressRecordingKey(second, freeKey);
+                            Assert.Equal("Press keys…", second.Content);
+                            Assert.Contains(VisualDescendants(surface).OfType<TextBlock>(), block => block.Text.Contains("is already assigned"));
+                            PressRecordingKey(second, Key.Escape);
+                            Assert.True(dialog.IsVisible);
+                            Assert.Equal(secondOriginal, second.Content);
+                            first.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                            PressRecordingKey(first, Key.Back);
+                            Assert.Equal("Unassigned", first.Content);
+                            Assert.Equal("Apply", Assert.Single(VisualDescendants(surface).OfType<Button>(), button => button.IsDefault).Content);
+                            ((System.Windows.Automation.Provider.IInvokeProvider)new System.Windows.Automation.Peers.ButtonAutomationPeer(close)).Invoke();
+                            void PressRecordingKey(Button target, Key key) => target.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,
+                                PresentationSource.FromVisual(target)!, 0, key) { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+                            break;
+                        case "Preferences":
+                            var headings = VisualDescendants(surface).OfType<TextBlock>().Select(block => block.Text).ToArray();
+                            Assert.Contains("Project", headings);
+                            Assert.Contains("Editing", headings);
+                            Assert.Contains("Watch Folder", headings);
+                            var options = VisualDescendants(surface).OfType<CheckBox>().ToArray();
+                            Assert.Equal(3, options.Length);
+                            Assert.True(options[0].IsKeyboardFocused);
+                            Assert.All(options, option =>
+                            {
+                                var caption = Assert.Single(VisualDescendants(option).OfType<TextBlock>());
+                                var foreground = Assert.IsType<SolidColorBrush>(caption.Foreground).Color;
+                                Assert.True(foreground.R >= 220 && foreground.R == foreground.G && foreground.G == foreground.B);
+                            });
+                            var label = Assert.Single(VisualDescendants(surface).OfType<Label>(), control => Equals(control.Content, "Watch Folder Placeholder Files"));
+                            var placeholderFiles = Assert.IsType<TextBox>(label.Target);
+                            placeholderFiles.Text = WorkflowRunner.DefaultWatchPlaceholders;
+                            dialog.UpdateLayout();
+                            Assert.Equal(1, placeholderFiles.LineCount);
+                            placeholderFiles.Text = "not-saved.txt";
+                            dialog.UpdateLayout();
+                            var singleLineHeight = placeholderFiles.ActualHeight;
+                            Assert.InRange(singleLineHeight, 26, 36);
+                            Assert.InRange(placeholderFiles.GetRectFromCharacterIndex(0).Left, 5, 11);
+                            placeholderFiles.Text = string.Join(", ", Enumerable.Range(1, 80).Select(index => $"example-{index:00}.txt"));
+                            dialog.UpdateLayout();
+                            Assert.InRange(placeholderFiles.ActualHeight, singleLineHeight + 1, 84);
+                            Assert.True(Assert.IsType<ScrollViewer>(placeholderFiles.Template.FindName("PART_ContentHost", placeholderFiles)).ScrollableHeight > 0);
+                            var depthLabel = Assert.Single(VisualDescendants(surface).OfType<Label>(), control => Equals(control.Content, "_Undo Depth"));
+                            Assert.IsType<TextBox>(depthLabel.Target).Text = "0";
+                            Assert.Equal("Save", Assert.Single(VisualDescendants(surface).OfType<Button>(), button => button.IsDefault).Content);
+                            break;
+                    }
+                    if (action != "Hotkeys")
+                    {
+                        InputManager.Current.ProcessInput(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(dialog)!, 0, Key.Escape)
+                        {
+                            RoutedEvent = Keyboard.KeyDownEvent, Source = cancel
+                        });
+                    }
+                    dialog.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                    Assert.True(closed);
+                }
+                finally { if (!closed) dialog.Close(); }
+            }, DispatcherPriority.ApplicationIdle);
+            ClickAction(owner, action);
+            Assert.True(inspect.Task.IsCompleted);
+            inspect.Task.GetAwaiter().GetResult();
+            Assert.True(ModalTestWindow.IsWindowEnabled(handle));
+        }
+        finally { owner.Close(); }
     });
 
     [Fact]

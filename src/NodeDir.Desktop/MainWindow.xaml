@@ -265,7 +265,6 @@
             <MenuItem Header="_Help" Style="{StaticResource CompactMenuHeader}">
                 <MenuItem Header="_Documentation" />
                 <MenuItem Header="_Property Reference" Tag="PropertyReference" Click="MenuAction" />
-                <MenuItem Header="Regex Help" Tag="RegexHelp" Click="MenuAction" />
                 <MenuItem Header="_About" Tag="About" Click="MenuAction" />
             </MenuItem>
         </Menu>

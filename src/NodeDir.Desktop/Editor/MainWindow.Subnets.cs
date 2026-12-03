@@ -133,7 +133,7 @@ public partial class MainWindow
             panel.Children.Add(new TextBlock { Text = "Parameter name" });
             var input = new TextBox { Text = field.DisplayLabel, Margin = new Thickness(0, 4, 0, 8) };
             panel.Children.Add(input);
-            var dialog = SettingsDialog("Promote Parameter", panel, 300);
+            var dialog = new SettingsDialog(this, "Promote Parameter", new Border { Child = panel, Padding = new Thickness(16) }, 300);
             dialog.Loaded += (_, _) => { input.Focus(); input.SelectAll(); };
             if (dialog.ShowDialog() != true || string.IsNullOrWhiteSpace(input.Text))
                 return;
@@ -158,7 +158,8 @@ public partial class MainWindow
         panel.Children.Add(label);
         panel.Children.Add(new TextBlock { Text = "Port type" });
         panel.Children.Add(type);
-        return SettingsDialog(kind == GraphPorts.Input ? "Add Input" : "Add Output", panel, 300).ShowDialog() == true &&
+        return new SettingsDialog(this, kind == GraphPorts.Input ? "Add Input" : "Add Output",
+            new Border { Child = panel, Padding = new Thickness(16) }, 300, initialFocus: label).ShowDialog() == true &&
             type.SelectedItem is PortType value && !string.IsNullOrWhiteSpace(label.Text)
             ? _graph.AddBoundary(kind, label.Text.Trim(), value, location) : null;
     }

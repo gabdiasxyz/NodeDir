@@ -5,7 +5,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
-using System.Windows.Media;
 
 namespace NodeDir.Desktop;
 
@@ -61,9 +60,8 @@ public partial class MainWindow
             case "Preview": await RefreshPreview(explicitlyRequested: true); break;
             case "Preferences": ShowPreferences(); break;
             case "Hotkeys": ShowHotkeys(); break;
-            case "PropertyReference": new PropertyReferenceWindow { Owner = this }.ShowDialog(); break;
-            case "RegexHelp": new RegexHelpWindow { Owner = this }.ShowDialog(); break;
-            case "About": MessageDialog.Inform(this, "About NodeDir", "NodeDir version 0.0.023"); break;
+            case "PropertyReference": new PropertyReferenceWindow(this).ShowDialog(); break;
+            case "About": MessageDialog.Inform(this, "About NodeDir", "NodeDir version 0.0.024"); break;
         }
     }
 
@@ -108,46 +106,21 @@ public partial class MainWindow
     private void ShowPreferences()
     {
         var tab = _active;
-        var panel = new StackPanel();
         var options = tab?.Options ?? new ProjectOptions();
-        var autoSave = AddOption("Autosave after edits", options.Autosave);
-        var autoPreview = AddOption("Automatically refresh preview", options.AutomaticPreview);
-        var fit = AddOption("Fit graph when opening this project", options.FitOnOpen);
-        var depth = new TextBox { Text = _undoDepth.ToString(), Width = 80, HorizontalAlignment = HorizontalAlignment.Left };
-        panel.Children.Add(new Label { Content = "_Undo Depth", Target = depth, Padding = new Thickness(0, 4, 0, 4) });
-        panel.Children.Add(depth);
-        panel.Children.Add(new TextBlock { Text = "Applies to all projects in this session. Use 0 to disable history.", Margin = new Thickness(0, 4, 0, 0) });
-        var placeholders = new TextBox { Text = _watchFolderPlaceholderPreferences.WatchFolderPlaceholders };
-        panel.Children.Add(new Label { Content = "Watch Folder Praceholder Files", Target = placeholders, Padding = new Thickness(0, 8, 0, 4) });
-        panel.Children.Add(placeholders);
-        panel.Children.Add(new TextBlock { Text = "Comma-separated file names for Preview only.", Margin = new Thickness(0, 4, 0, 0) });
-        var error = new TextBlock { Foreground = Brushes.Salmon, TextWrapping = TextWrapping.Wrap };
-        panel.Children.Add(error);
+        var form = new PreferencesForm();
+        form.Autosave.IsChecked = options.Autosave;
+        form.AutoPreview.IsChecked = options.AutomaticPreview;
+        form.FitOnOpen.IsChecked = options.FitOnOpen;
+        form.ProjectOptions.IsEnabled = tab is not null;
+        form.UndoDepth.Text = _undoDepth.ToString();
+        form.PlaceholderFiles.Text = _watchFolderPlaceholderPreferences.WatchFolderPlaceholders;
         var preferences = _watchFolderPlaceholderPreferences;
-        var dialog = SettingsDialog("Project Preferences", panel, 430, () =>
-        {
-            if (!int.TryParse(depth.Text, out var value) || value < 0)
-            {
-                error.Text = "Enter a non-negative whole number for Undo Depth.";
-                depth.Focus();
-                return false;
-            }
-            try
-            {
-                preferences = new(WatchWorkflow.NormalizePlaceholders(placeholders.Text));
-                if (preferences != _watchFolderPlaceholderPreferences)
-                    preferences.Save();
-                return true;
-            }
-            catch (Exception problem) when (IsDocumentError(problem))
-            {
-                error.Text = problem.Message;
-                placeholders.Focus();
-                return false;
-            }
-        });
+        var depth = _undoDepth;
+        var dialog = new SettingsDialog(this, "Project Preferences", form, 510, primary: "Save",
+            initialFocus: tab is not null ? form.AutoPreview : form.UndoDepth, canApply: TrySave);
         if (dialog.ShowDialog() != true)
             return;
+
         if (preferences != _watchFolderPlaceholderPreferences)
         {
             _watchFolderPlaceholderPreferences = preferences;
@@ -155,8 +128,8 @@ public partial class MainWindow
             QueueAutomaticPreview();
             ShowPreview();
         }
-        SetUndoDepth(int.Parse(depth.Text));
-        options = new ProjectOptions(autoSave.IsChecked == true, autoPreview.IsChecked == true, fit.IsChecked == true);
+        SetUndoDepth(depth);
+        options = new ProjectOptions(form.Autosave.IsChecked == true, form.AutoPreview.IsChecked == true, form.FitOnOpen.IsChecked == true);
         if (tab is not null && tab.Options != options)
         {
             tab.Options = options;
@@ -164,43 +137,69 @@ public partial class MainWindow
         }
         return;
 
-        CheckBox AddOption(string label, bool value)
+        bool TrySave()
         {
-            var box = new CheckBox { Content = label, IsChecked = value, IsEnabled = tab is not null, Margin = new Thickness(0, 0, 0, 9) };
-            panel.Children.Add(box);
-            return box;
+            if (!int.TryParse(form.UndoDepth.Text, out depth) || depth < 0)
+            {
+                form.ShowError("Enter a non-negative whole number for Undo Depth.", form.UndoDepth);
+                return false;
+            }
+            try
+            {
+                preferences = new(WatchWorkflow.NormalizePlaceholders(form.PlaceholderFiles.Text));
+                if (preferences != _watchFolderPlaceholderPreferences)
+                    preferences.Save();
+                return true;
+            }
+            catch (Exception problem) when (IsDocumentError(problem))
+            {
+                form.ShowError(problem.Message, form.PlaceholderFiles);
+                return false;
+            }
         }
     }
 
     private void ShowHotkeys()
     {
+        const string instructions = "Choose a shortcut, then press a key or combination. Esc cancels recording; Backspace clears the shortcut.";
         var values = new Dictionary<string, Shortcut>(_shortcuts);
-        var panel = new StackPanel();
-        var hint = new TextBlock { Text = "Click a shortcut, then press a key or a combination. Esc cancels; Backspace clears.",
-            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12) };
+        var panel = new DockPanel { Margin = new Thickness(16, 12, 16, 8) };
+        var hint = new TextBlock { Text = instructions, TextWrapping = TextWrapping.Wrap, MinHeight = 34 };
+        hint.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
+        DockPanel.SetDock(hint, Dock.Top);
         panel.Children.Add(hint);
+        var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 384, Focusable = false };
+        var rows = new StackPanel { Margin = new Thickness(0, 0, 8, 0) };
+        scroll.Content = rows;
+        panel.Children.Add(scroll);
+
         var buttons = new Dictionary<string, Button>();
         string? recording = null;
         foreach (var (id, name, _, _) in Actions)
         {
-            var row = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
-            var button = new Button { Content = values[id].Label, MinWidth = 135 };
+            var row = new DockPanel { Margin = new Thickness(0, 0, 0, 3) };
+            var button = new Button { Tag = id, Content = values[id].Label, Width = 148, Margin = new Thickness(8, 0, 0, 0) };
+            button.SetResourceReference(StyleProperty, "DialogAction");
+            button.SetBinding(System.Windows.Automation.AutomationProperties.NameProperty, new System.Windows.Data.Binding(nameof(Content))
+            {
+                RelativeSource = System.Windows.Data.RelativeSource.Self, StringFormat = $"{name}: {{0}}"
+            });
             buttons[id] = button;
             DockPanel.SetDock(button, Dock.Right);
             row.Children.Add(button);
-            row.Children.Add(new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center });
-            panel.Children.Add(row);
+            row.Children.Add(new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
+            rows.Children.Add(row);
             button.Click += (_, _) =>
             {
-                if (recording is not null)
-                    buttons[recording].Content = values[recording].Label;
+                StopRecording();
                 recording = id;
                 button.Content = "Press keys…";
                 button.Focus();
             };
+            button.LostKeyboardFocus += (_, _) => { if (recording == id) StopRecording(); };
         }
-        var dialog = SettingsDialog("Hotkeys", new ScrollViewer { Content = panel, MaxHeight = 500,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto }, 490);
+
+        var dialog = new SettingsDialog(this, "Hotkeys", panel, 500, initialFocus: buttons[Actions[0].Id]);
         dialog.PreviewKeyDown += (_, args) =>
         {
             if (recording is not { } id)
@@ -221,9 +220,7 @@ public partial class MainWindow
                 }
                 values[id] = shortcut;
             }
-            buttons[id].Content = values[id].Label;
-            hint.Text = "Click a shortcut, then press a key or a combination. Esc cancels; Backspace clears.";
-            recording = null;
+            StopRecording();
         };
         if (dialog.ShowDialog() != true)
             return;
@@ -235,25 +232,16 @@ public partial class MainWindow
             UpdateShortcutLabels();
         }
         catch (Exception error) when (IsDocumentError(error)) { ReportError("Hotkeys", error); }
-    }
+        return;
 
-    private Window SettingsDialog(string title, UIElement content, double width, Func<bool>? canApply = null)
-    {
-        var panel = new DockPanel { Margin = new Thickness(16) };
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
-            Margin = new Thickness(0, 12, 0, 0) };
-        var apply = new Button { Content = "Apply", IsDefault = true, MinWidth = 80 };
-        buttons.Children.Add(apply);
-        buttons.Children.Add(new Button { Content = "Cancel", IsCancel = true, MinWidth = 80, Margin = new Thickness(8, 0, 0, 0) });
-        DockPanel.SetDock(buttons, Dock.Bottom);
-        panel.Children.Add(buttons);
-        panel.Children.Add(content);
-        var dialog = new Window { Owner = this, Title = title, Content = panel, Width = width,
-            SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = (Brush)FindResource("Surface"),
-            Foreground = Brushes.WhiteSmoke };
-        apply.Click += (_, _) => { if (canApply?.Invoke() != false) dialog.DialogResult = true; };
-        return dialog;
+        void StopRecording()
+        {
+            if (recording is not { } id)
+                return;
+            buttons[id].Content = values[id].Label;
+            hint.Text = instructions;
+            recording = null;
+        }
     }
 
     private static Shortcut ReadKey(KeyEventArgs args)

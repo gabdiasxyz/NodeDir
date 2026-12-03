@@ -1,5 +1,4 @@
 using System.Windows;
-using System.Windows.Input;
 
 namespace NodeDir.Desktop;
 
@@ -48,8 +47,6 @@ internal sealed partial class MessageDialog : Window
 
     private void ChoosePrimary(object sender, RoutedEventArgs e) => Choose(MessageChoice.Primary);
     private void ChooseSecondary(object sender, RoutedEventArgs e) => Choose(MessageChoice.Secondary);
-    private void CloseFromTitle(object sender, RoutedEventArgs e) => Close();
-    private void DragTitle(object sender, MouseButtonEventArgs e) => DragMove();
 
     private void Choose(MessageChoice choice)
     {

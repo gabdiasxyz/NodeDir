@@ -633,7 +633,8 @@ public sealed class ProjectTests
                     var primary = Button("PrimaryAction");
                     var secondary = Button("SecondaryAction");
                     var cancel = Button("CancelAction");
-                    var close = Button("TitleClose");
+                    var caption = Assert.IsType<DialogCaption>(dialog.FindName("Caption"));
+                    var close = Assert.IsType<Button>(caption.FindName("TitleClose"));
                     Assert.Equal(quitting ? "Save and Quit" : "Save and Close", primary.Content);
                     Assert.Equal(quitting ? "Discard and Quit" : "Discard and Close", secondary.Content);
                     Assert.Equal("Cancel", cancel.Content);
