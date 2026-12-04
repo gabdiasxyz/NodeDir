@@ -36,7 +36,11 @@ public static class SubnetTemplate
         Condition("all-true", "All True", "Return one Boolean: false if any real value is false; true for an empty list", "AllTrue"),
         Text("prepend-text", "Prepend Text", "Add a prefix before each text value", "PrependText"),
         Text("append-text", "Append Text", "Add a suffix after each text value", "AppendText"),
-        Text("trim-whitespace", "Trim Whitespace", "Remove whitespace at the start and end only", "TrimWhitespace")
+        Text("trim-whitespace", "Trim Whitespace", "Remove whitespace at the start and end only", "TrimWhitespace"),
+        new Template(new("template:edit-json-file", "Edit JSON File", "Replace an existing JSON field and overwrite the selected files only on Run",
+            PortType.Files, PortType.Files, [], _ => throw new InvalidOperationException("Insert the subnet template first.")), "EditJsonFile"),
+        new Template(new("template:check-json-syntax", "Check JSON Syntax", "Separate well-formed JSON files from malformed files without writing",
+            PortType.Files, PortType.Files, [], _ => throw new InvalidOperationException("Insert the subnet template first.")), "CheckJsonSyntax")
     }.ToDictionary(template => template.Entry.Id);
 
     internal static IEnumerable<NodeDefinition> PaletteEntries => Templates.Values.Select(template => template.Entry);

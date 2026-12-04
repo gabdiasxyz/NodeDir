@@ -207,6 +207,31 @@
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M3,1 H10 L13,4 V15 H3 Z M10,1 V4 H13 M5.5,7.5 V7 H10.5 V7.5 M8,7 V12 M6.5,12 H9.5" />
         </DrawingImage.Drawing>
     </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.edit-json">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M5,2 H3 V6 L1,8 L3,10 V14 H5 M9,13 L13,9 L15,11 L11,15 H9 Z M11,2 H13 V6 L15,8" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.extract-json-field">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M5,2 H3 V6 L1,8 L3,10 V14 H5 M9,2 H11 V5 M9,14 H11 V11 M6,8 H15 M12,5 L15,8 L12,11" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.validate-json">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M5,2 H3 V6 L1,8 L3,10 V14 H5 M11,2 H13 V6 L15,8 L13,10 V14 H11 M5.5,8 L7.5,10 L11,6" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.edit-json-file">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,1 H9 L13,5 V7 M9,1 V5 H13 M2,1 V15 H7 M6,6 L4,8 L6,10 M9,13 L13,9 L15,11 L11,15 H9 Z" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.check-json-syntax">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,1 H9 L13,5 V7 M9,1 V5 H13 M2,1 V15 H13 V12 M7,6 L5,8 L7,10 M9,10 L11,12 L15,8" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
     <DrawingImage x:Key="NodeIcon.replace-text">
         <DrawingImage.Drawing>
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,1 H9 L12,4 V7 M9,1 V4 H12 M2,1 V15 H8 M5,6 H8 M5,9 H7 M9,13 L13.5,8.5 L15,10 L10.5,14.5 H9 Z" />
@@ -501,6 +526,11 @@
             <Trigger Property="Tag" Value="rename-group"><Setter Property="Source" Value="{StaticResource NodeIcon.rename-group}" /></Trigger>
             <Trigger Property="Tag" Value="read-property"><Setter Property="Source" Value="{StaticResource NodeIcon.read-property}" /></Trigger>
             <Trigger Property="Tag" Value="read-text"><Setter Property="Source" Value="{StaticResource NodeIcon.read-text}" /></Trigger>
+            <Trigger Property="Tag" Value="edit-json"><Setter Property="Source" Value="{StaticResource NodeIcon.edit-json}" /></Trigger>
+            <Trigger Property="Tag" Value="extract-json-field"><Setter Property="Source" Value="{StaticResource NodeIcon.extract-json-field}" /></Trigger>
+            <Trigger Property="Tag" Value="validate-json"><Setter Property="Source" Value="{StaticResource NodeIcon.validate-json}" /></Trigger>
+            <Trigger Property="Tag" Value="template:edit-json-file"><Setter Property="Source" Value="{StaticResource NodeIcon.edit-json-file}" /></Trigger>
+            <Trigger Property="Tag" Value="template:check-json-syntax"><Setter Property="Source" Value="{StaticResource NodeIcon.check-json-syntax}" /></Trigger>
             <Trigger Property="Tag" Value="replace-text"><Setter Property="Source" Value="{StaticResource NodeIcon.replace-text}" /></Trigger>
             <Trigger Property="Tag" Value="replace-match"><Setter Property="Source" Value="{StaticResource NodeIcon.replace-match}" /></Trigger>
             <Trigger Property="Tag" Value="regex-replace"><Setter Property="Source" Value="{StaticResource NodeIcon.regex-replace}" /></Trigger>

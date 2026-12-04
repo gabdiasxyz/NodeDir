@@ -139,7 +139,7 @@ internal static class ReplaceTextNode
         {
             using (var source = OpenWritableText(path, out witness))
             {
-                var encoding = DetectEncoding(source);
+                var encoding = FileContentReader.DetectTextEncoding(source);
                 using var reader = new StreamReader(source, encoding, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
                 var buffer = new char[4096];
                 int count;
@@ -217,27 +217,5 @@ internal static class ReplaceTextNode
             throw new IOException("Expected an ordinary file, not a directory or link.");
         if (attributes.Value.HasFlag(FileAttributes.ReadOnly))
             throw new IOException("The selected file is read-only.");
-    }
-
-    private static Encoding DetectEncoding(FileStream source)
-    {
-        Span<byte> bytes = stackalloc byte[4];
-        var length = 0;
-        int read;
-        while (length < bytes.Length && (read = source.Read(bytes[length..])) > 0)
-            length += read;
-        var prefix = bytes[..length];
-        Encoding encoding = prefix switch
-        {
-            [0xff, 0xfe, 0x00, 0x00] => new UTF32Encoding(false, true, true),
-            [0x00, 0x00, 0xfe, 0xff] => new UTF32Encoding(true, true, true),
-            [0xff, 0xfe, ..] => new UnicodeEncoding(false, true, true),
-            [0xfe, 0xff, ..] => new UnicodeEncoding(true, true, true),
-            [0xef, 0xbb, 0xbf, ..] => new UTF8Encoding(true, true),
-            _ => new UTF8Encoding(false, true)
-        };
-        // The reader will skip this encoding's preamble; start at the original offset.
-        source.Position = 0;
-        return encoding;
     }
 }

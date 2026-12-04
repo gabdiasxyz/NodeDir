@@ -396,6 +396,246 @@ public sealed class AttributeTests : IDisposable
         Assert.Equal("Before", input.Series.Name);
     }
 
+    [Theory]
+    [InlineData("false")]
+    [InlineData("0")]
+    [InlineData("null")]
+    [InlineData("\"\"")]
+    [InlineData("[1,true]")]
+    [InlineData("{\"child\":1}")]
+    public void EditJsonReplacesAnExistingNestedFieldWithoutWriting(string replacement)
+    {
+        var existing = FileIn("input", "existing.json");
+        var absent = FileIn("input", "absent.json");
+        var malformed = FileIn("input", "malformed.json");
+        const string original = "{\"a/b\":[{\"~flag\":null}],\"keep\":123}";
+        File.WriteAllText(existing, original, System.Text.Encoding.Unicode);
+        File.WriteAllText(absent, "{\"a/b\":[{}]}");
+        File.WriteAllText(malformed, "{");
+        var input = new NodeResult([existing, absent, malformed]) { FileEpochs = [2, 3, 4],
+            RowAttributes = new() { ["Text"] = new() { [1] = "stale" }, ["Tag"] = new() { [0] = "keep" } } };
+        var node = NodeRegistry.Get("edit-json");
+        var parameters = new Dictionary<string, string> { ["field"] = "/a~1b/0/~0flag", ["value"] = replacement };
+        var result = node.Evaluate(new(Folder, Folder, parameters, input, new(), default));
+        Assert.Null(result.Error);
+        using var edited = System.Text.Json.JsonDocument.Parse(Assert.IsType<string>(result.AttributeAt("Text", 0)));
+        Assert.Equal(replacement, edited.RootElement.GetProperty("a/b")[0].GetProperty("~flag").GetRawText());
+        Assert.Equal(123, edited.RootElement.GetProperty("keep").GetInt32());
+        Assert.Equal(input.FileEpochs, result.FileEpochs);
+        Assert.Equal("keep", result.AttributeAt("Tag", 0));
+        Assert.Null(result.AttributeAt("Text", 1));
+        Assert.Equal(new[] { absent, malformed }, result.Effect!.Diagnostics.Select(d => d.Path));
+        Assert.Equal(original, File.ReadAllText(existing));
+
+        parameters["source-attribute"] = "Text";
+        parameters["field"] = "keep";
+        parameters["value"] = "true";
+        var chained = node.Evaluate(new(Folder, Folder, parameters, result, null, default));
+        using var document = System.Text.Json.JsonDocument.Parse(Assert.IsType<string>(chained.AttributeAt("Text", 0)));
+        Assert.Equal(replacement, document.RootElement.GetProperty("a/b")[0].GetProperty("~flag").GetRawText());
+        Assert.True(document.RootElement.GetProperty("keep").GetBoolean());
+        Assert.All(chained.Effect!.Diagnostics, d => Assert.Contains("String attribute", d.Reason));
+    }
+
+    [Theory]
+    [InlineData("String", "\"\"", "")]
+    [InlineData("String", "{ \"item\" : [0,false] }", "{\"item\":[0,false]}")]
+    [InlineData("Boolean", "false", false)]
+    [InlineData("Number", "0", 0)]
+    public void ExtractJsonPreservesTypedRowsAndDistinguishesNullFromErrors(string type, string literal, object expected)
+    {
+        var path = Path.Combine(Folder, "never-opened.json");
+        var input = new NodeResult([path, path, path, path, path, path, path])
+        {
+            RowAttributes = new() { ["Source"] = new() { [0] = "{\"field\":" + literal + "}", [1] = "{\"field\":null}",
+                [2] = "{}", [3] = "{", [5] = "{\"field\":" + (type == "Number" ? "true" : "1") + "}",
+                [6] = "{\"field\":\"\\uD800\"}" } }
+        };
+        var result = NodeRegistry.Get("extract-json-field").Evaluate(new(Folder, Folder, new Dictionary<string, string>
+        {
+            ["field"] = "field", ["attribute"] = "Extracted", ["type"] = type, ["source-attribute"] = "Source"
+        }, input, new(), default));
+        Assert.Equal(input.Files, result.Files);
+        Assert.Equal(type == "Number" ? Convert.ToDecimal(expected) : expected, result.AttributeAt("Extracted", 0));
+        Assert.All(Enumerable.Range(1, 6), row => Assert.Null(result.AttributeAt("Extracted", row)));
+        Assert.Collection(result.Effect!.Diagnostics,
+            d => Assert.Contains("not found", d.Reason), d => Assert.Contains("Malformed JSON", d.Reason),
+            d => Assert.Contains("String attribute", d.Reason), d => Assert.Contains(type, d.Reason),
+            d => Assert.Contains("Malformed JSON", d.Reason));
+        Assert.Equal(input.Files.Select((_, row) => result.AttributeAt("Extracted", row)), result.Ports["attribute"].Series!.Rows.Select(row => row.Value));
+    }
+
+    [Theory]
+    [InlineData("1e-29", null)]
+    [InlineData("-1e-29", null)]
+    [InlineData("1.00000000000000000000000000001", null)]
+    [InlineData("79228162514264337593543950335.1", null)]
+    [InlineData("79228162514264337593543950336", null)]
+    [InlineData("79228162514264337593543950335.00", "79228162514264337593543950335")]
+    [InlineData("100e-30", "0.0000000000000000000000000001")]
+    [InlineData("-1.2500E+2", "-125")]
+    [InlineData("-0.00e-999999999999999999999", "0")]
+    public void ExtractJsonNumberRequiresExactDecimalRepresentation(string literal, string? expected)
+    {
+        var path = FileIn("input", "number.json");
+        File.WriteAllText(path, "{\"field\":" + literal + "}");
+        var result = NodeRegistry.Get("extract-json-field").Evaluate(new(Folder, Folder, new Dictionary<string, string>
+        {
+            ["field"] = "field", ["attribute"] = "Extracted", ["type"] = "Number"
+        }, new NodeResult([path]), new(), default));
+        Assert.Null(result.Error);
+        var attribute = result.AttributeAt("Extracted", 0);
+        Assert.Equal(attribute, Assert.Single(result.Ports["attribute"].Series!.Rows).Value);
+        if (expected is null)
+        {
+            Assert.Null(attribute);
+            Assert.Equal(0, result.Effect!.Succeeded);
+            Assert.Contains("supported Number", Assert.Single(result.Effect.Diagnostics).Reason);
+        }
+        else
+        {
+            Assert.Equal(decimal.Parse(expected, System.Globalization.CultureInfo.InvariantCulture), Assert.IsType<decimal>(attribute));
+            Assert.Equal(1, result.Effect!.Succeeded);
+            Assert.Empty(result.Effect.Diagnostics);
+        }
+    }
+
+    [Theory]
+    [InlineData("\"$ref\":\"#/$defs/positive\"")]
+    [InlineData("\"$ref\":\"#positive\"")]
+    [InlineData("\"$dynamicRef\":\"#positive\"")]
+    public void ValidateJsonPartitionsOccurrencesAndReportsSchemaPathsAndSyntaxErrors(string reference)
+    {
+        var path = Path.Combine(Folder, "never-opened.json");
+        var input = new NodeResult([path, path, path, path, path])
+        {
+            FileEpochs = [3, 4, 5, 6, 7], FileRoots = ["a", "b", "c", "d", "e"],
+            RowAttributes = new() { ["Source"] = new() { [0] = "{\"limit\":1}", [1] = "{\"limit\":0}",
+                [2] = "{", [3] = "{\"limit\":2}", [4] = "{}" }, ["Validation Error"] = new() { [0] = "stale" } }
+        };
+        var parameters = new Dictionary<string, string> { ["source-attribute"] = "Source", ["schema"] = $$$$"""
+            {"$schema":"https://json-schema.org/draft/2020-12/schema", "type":"object", "required":["limit"],
+             "$defs":{"positive":{"$dynamicAnchor":"positive","exclusiveMinimum":0}}, "properties":{"limit":{ {{{{reference}}}} }}}
+            """ };
+        var node = NodeRegistry.Get("validate-json");
+        var valid = node.Evaluate(new(Folder, Folder, parameters, input, new(), default));
+        Assert.Null(valid.Error);
+        Assert.Equal(new[] { 3, 6 }, valid.FileEpochs);
+        Assert.Null(valid.AttributeAt("Validation Error", 0));
+        var invalid = valid.Ports["invalid"];
+        Assert.Equal(new[] { 4, 5, 7 }, invalid.FileEpochs);
+        Assert.Equal(new[] { "b", "c", "e" }, invalid.FileRoots);
+        Assert.Contains("/limit", Assert.IsType<string>(invalid.AttributeAt("Validation Error", 0)));
+        Assert.Contains("Malformed JSON", Assert.IsType<string>(invalid.AttributeAt("Validation Error", 1)));
+        Assert.Contains("limit", Assert.IsType<string>(invalid.AttributeAt("Validation Error", 2)));
+        parameters["schema"] = "true";
+        var syntaxOnly = node.Evaluate(new(Folder, Folder, parameters, input, null, default));
+        Assert.Equal(new[] { 3, 4, 6, 7 }, syntaxOnly.FileEpochs);
+        Assert.Equal(new[] { 5 }, syntaxOnly.Ports["invalid"].FileEpochs);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("[")]
+    [InlineData("null")]
+    [InlineData("{\"required\":[1]}")]
+    [InlineData("{\"$schema\":\"http://json-schema.org/draft-07/schema#\"}")]
+    [InlineData("{\"properties\":{\"unused\":{\"$ref\":\"https://example.invalid/schema\"}}}")]
+    [InlineData("{\"properties\":{\"unused\":{\"$ref\":\"#/$defs/missing\"}}}")]
+    public void ValidateJsonRejectsInvalidSchemaBeforeRoutingRows(string schema)
+    {
+        var input = new NodeResult([Path.Combine(Folder, "never-opened.json")]);
+        var result = NodeRegistry.Get("validate-json").Evaluate(new(Folder, Folder,
+            new Dictionary<string, string> { ["schema"] = schema }, input, null, default));
+        Assert.Contains("Invalid JSON Schema", result.Error);
+        Assert.Empty(result.Files);
+        Assert.Empty(result.Ports);
+    }
+
+    [Fact]
+    public void JsonPreviewDoesNotReadWatchPlaceholdersAndDefersPlannedRealFiles()
+    {
+        var file = FileIn("input", "same.json");
+        File.WriteAllText(file, "{\"flag\":true}");
+        var watch = Node("watch-folder", ("value", "input"));
+        var nodes = new[] { Node("edit-json", ("field", "flag"), ("value", "false")), Node("extract-json-field", ("field", "flag"), ("type", "Boolean")),
+            Node("validate-json", ("schema", "true")) };
+        foreach (var node in nodes)
+        {
+            var preview = WorkflowRunner.Preview(new([watch, node], [FileLink(0, 1)]), Folder, Folder, watchPlaceholders: "same.json")[1];
+            Assert.False(preview.PreviewDeferred);
+            Assert.Equal(1, preview.Effect!.Succeeded);
+            Assert.True(Assert.Single(preview.Effect.Diagnostics).Skipped);
+            var plan = WorkflowRunner.Preview(new([Source("input"), Node("copy", ("value", "out")), node], [FileLink(0, 1), FileLink(1, 2)]), Folder, Folder)[2];
+            Assert.True(plan.PreviewDeferred);
+        }
+    }
+
+    [Fact]
+    public void EditJsonFileTemplatePlansOnlySuccessfulEditsWithoutChangingBytes()
+    {
+        var good = FileIn("input", "good.json");
+        var bad = FileIn("input", "bad.json");
+        var missing = FileIn("input", "missing.json");
+        File.WriteAllText(good, "{\"flag\":false}");
+        File.WriteAllText(bad, "{");
+        File.WriteAllText(missing, "{}");
+        var before = new[] { good, bad, missing }.ToDictionary(path => path, File.ReadAllBytes);
+        var edit = SubnetTemplate.Instantiate("template:edit-json-file");
+        edit.Parameters["field"] = "flag";
+        edit.Parameters["value"] = "true";
+        var graph = new GraphData([Source("input"), Set("Text", literal: "stale"), edit], [FileLink(0, 1), FileLink(1, 2)]);
+        var preview = WorkflowRunner.Preview(graph, Folder, Folder)[2];
+        var writer = preview.Children![4];
+        Assert.Equal(1, writer.Effect!.Succeeded);
+        Assert.Equal(PreviewFileEffect.Changed, writer.PreviewEffectAt(writer.Files.ToList().IndexOf(good)));
+        Assert.Equal(new[] { bad, missing }, writer.Effect.Diagnostics.Select(d => d.Path));
+        Assert.All(before, pair => Assert.Equal(pair.Value, File.ReadAllBytes(pair.Key)));
+        WorkflowRunner.Run(graph, Folder, Folder);
+        Assert.Equal("{\"flag\":true}", File.ReadAllText(good));
+        Assert.Equal(before[bad], File.ReadAllBytes(bad));
+        Assert.Equal(before[missing], File.ReadAllBytes(missing));
+    }
+
+    [Theory]
+    [InlineData(62, true)]
+    [InlineData(63, false)]
+    public void EditJsonFileTemplateOnlyWritesWithinTheSyntaxDepthLimit(int replacementDepth, bool succeeds)
+    {
+        var path = FileIn("input", "nested.json");
+        File.WriteAllText(path, "{ \"items\": [ null ] }");
+        var original = File.ReadAllBytes(path);
+        var replacement = new string('[', replacementDepth) + "0" + new string(']', replacementDepth);
+        var edit = SubnetTemplate.Instantiate("template:edit-json-file");
+        edit.Parameters["field"] = "/items/0";
+        edit.Parameters["value"] = replacement;
+        var graph = new GraphData([Source("input"), Set("Text", literal: "stale"), edit], [FileLink(0, 1), FileLink(1, 2)]);
+        var preview = WorkflowRunner.Preview(graph, Folder, Folder)[2];
+        var editor = preview.Children![3];
+        var writer = preview.Children[4];
+        Assert.Equal(succeeds ? 1 : 0, editor.Effect!.Succeeded);
+        Assert.Equal(succeeds ? 1 : 0, writer.Effect!.Succeeded);
+        if (succeeds)
+            Assert.Empty(editor.Effect.Diagnostics);
+        else
+        {
+            Assert.Null(editor.AttributeAt("Text", 0));
+            Assert.Contains("depth", Assert.Single(editor.Effect.Diagnostics).Reason, StringComparison.OrdinalIgnoreCase);
+        }
+        Assert.Equal(original, File.ReadAllBytes(path));
+
+        WorkflowRunner.Run(graph, Folder, Folder);
+        if (succeeds)
+            Assert.Equal("{\"items\":[" + replacement + "]}", File.ReadAllText(path));
+        else
+            Assert.Equal(original, File.ReadAllBytes(path));
+
+        var check = SubnetTemplate.Instantiate("template:check-json-syntax");
+        var checkedFiles = WorkflowRunner.Preview(new([Source("input"), check], [FileLink(0, 1)]), Folder, Folder)[1];
+        Assert.Equal(path, Assert.Single(checkedFiles.Ports["valid"].Files));
+        Assert.Empty(checkedFiles.Ports["invalid"].Files);
+    }
+
     [Fact]
     public void ReadTextDecodesEveryExtensionAndKeepsFailedAndEmptyRowsDistinct()
     {

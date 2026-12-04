@@ -1,0 +1,25 @@
+{
+  "version": 4,
+  "options": {},
+  "graph": {
+    "nodes": [
+      {
+        "kind": "subnet", "name": "Check JSON Syntax", "templateId": "check-json-syntax", "parameters": {},
+        "network": {
+          "nodes": [
+            { "kind": "input", "x": 0, "y": 0, "parameters": {}, "port": { "id": "files", "label": "Files in", "type": "Files" } },
+            { "kind": "validate-json", "x": 260, "y": 0, "parameters": { "schema": "true" } },
+            { "kind": "output", "x": 530, "y": 0, "parameters": {}, "port": { "id": "valid", "label": "Valid", "type": "Files" } },
+            { "kind": "output", "x": 530, "y": 120, "parameters": {}, "port": { "id": "invalid", "label": "Invalid", "type": "Files" } }
+          ],
+          "links": [
+            { "from": 0, "to": 1, "source": "port", "target": "files" },
+            { "from": 1, "to": 2, "source": "valid", "target": "port" },
+            { "from": 1, "to": 3, "source": "invalid", "target": "port" }
+          ]
+        }
+      }
+    ],
+    "links": []
+  }
+}

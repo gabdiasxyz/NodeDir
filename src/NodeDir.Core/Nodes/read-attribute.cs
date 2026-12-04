@@ -10,7 +10,10 @@ internal static class ReadAttributeNode
     {
         if (context.Input is null)
             return new([], "Connect a file list to Read Attribute.");
-        var name = FileAttributeValues.ReadName(context);
+        // Read system-provided attributes such as Validation Error by their literal names.
+        var name = context.Value(FileAttributeValues.NameParameter).Trim();
+        if (name.Length == 0)
+            return new([], "Enter an attribute name.");
         var type = context.SelectedType(FileAttributeValues.TypeId);
         var rows = context.ReadFileRows();
         var result = context.SelectionRows(rows, rows);

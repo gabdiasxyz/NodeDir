@@ -3125,6 +3125,11 @@ public sealed class EditorTests
     [InlineData("Prepend Text", "template:prepend-text", true)]
     [InlineData("Append Text", "template:append-text", true)]
     [InlineData("Trim Whitespace", "template:trim-whitespace", true)]
+    [InlineData("Edit JSON", "edit-json", false)]
+    [InlineData("Extract JSON Field", "extract-json-field", false)]
+    [InlineData("Validate JSON", "validate-json", false)]
+    [InlineData("Edit JSON File", "template:edit-json-file", true)]
+    [InlineData("Check JSON Syntax", "template:check-json-syntax", true)]
     public Task PaletteInsertsCardsWithTheirOwnIcons(string label, string iconId, bool subnet) => RunOnSta(() =>
     {
         var window = new MainWindow { ShowActivated = false, Left = -10000, Top = -10000 };
@@ -3154,7 +3159,7 @@ public sealed class EditorTests
                 Assert.Equal(iconId switch
                 {
                     "template:all-true" or "template:is-blank" => PortType.Boolean,
-                    "template:split-by-attribute-presence" => PortType.Files,
+                    "template:split-by-attribute-presence" or "template:edit-json-file" or "template:check-json-syntax" => PortType.Files,
                     _ => PortType.String
                 }, card.Output.Type);
             }
@@ -3170,6 +3175,34 @@ public sealed class EditorTests
                 name.Text = "Tag";
                 Assert.Equal("Tag", Assert.Single(graph.CaptureData().Nodes).Parameters["attribute"]);
                 name.Text = "Attribute";
+            }
+            else if (iconId == "template:edit-json-file")
+            {
+                Assert.Equal(new[] { "edit-json", "replace-text" }, card.Network!.Nodes.Where(node =>
+                    node.Definition.Id is "edit-json" or "replace-text").Select(node => node.Definition.Id));
+                var title = new ContentPresenter { Content = card, ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
+                var field = FindParameterField(title, "FIELD (ROOT KEY OR /JSON/POINTER)");
+                var value = FindParameterField(title, "JSON VALUE (QUOTE STRINGS)");
+                Assert.True(value.AcceptsReturn);
+                Assert.Equal("null", value.Text);
+                field.Text = "/nested/0/enabled";
+                value.Text = "false";
+                var saved = Assert.Single(graph.CaptureData().Nodes);
+                Assert.Equal("/nested/0/enabled", saved.Parameters["field"]);
+                Assert.Equal("false", saved.Parameters["value"]);
+            }
+            else if (iconId is "template:check-json-syntax" or "validate-json")
+            {
+                Assert.Equal(new[] { "valid", "invalid" }, card.Outputs.Select(port => port.Id));
+                Assert.All(card.Outputs, port => Assert.Equal(PortType.Files, port.Type));
+                if (subnet)
+                    Assert.Equal("true", card.Network!.Nodes.Single(node => node.Definition.Id == "validate-json").Fields.Single(field => field.Definition.Id == "schema").Value);
+                else
+                {
+                    var title = new ContentPresenter { Content = card, ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
+                    Assert.True(FindParameterField(title, "JSON SCHEMA (DRAFT 2020-12)").AcceptsReturn);
+                    Assert.Equal(PortType.String, card.InputPort("schema")!.Type);
+                }
             }
             else if (iconId == "has-attribute")
             {
@@ -3404,7 +3437,7 @@ public sealed class EditorTests
             .Concat(NodePaletteCatalog.LoopEntries).Select(node => node.Id)
             .Concat([SubnetTemplate.MovePaletteId, SubnetTemplate.HasFilesPaletteId, SubnetTemplate.FindDuplicatesPaletteId,
                 SubnetTemplate.GoRecursivePaletteId, "template:split-by-attribute-presence", "template:is-blank", "template:all-true", "template:append-text",
-                "template:prepend-text", "template:trim-whitespace"]);
+                "template:prepend-text", "template:trim-whitespace", "template:edit-json-file", "template:check-json-syntax"]);
         var folders = NodePaletteCatalog.Folders;
         Assert.Equal(expected.Order(StringComparer.Ordinal),
             folders.SelectMany(folder => folder.Nodes).Select(node => node.Id).Order(StringComparer.Ordinal));
@@ -3536,8 +3569,10 @@ public sealed class EditorTests
             Assert.True(graph.Connect(start.Output, copy.Input));
             Assert.True(graph.Connect(copy.Output, end.Input));
 
-            window.OpenNodePalette(new Point(80, 100));
             var matches = Assert.IsType<ListBox>(window.FindName("NodeMatches"));
+            // This unshown fixture clicks a category that can start below the virtualized viewport.
+            VirtualizingPanel.SetIsVirtualizing(matches, false);
+            window.OpenNodePalette(new Point(80, 100));
             ClickPaletteRow(matches, "Loops");
             ClickPaletteRow(matches, "On Failure");
             var recovery = Assert.Single(graph.Nodes, node => node.Definition.Id == "on-failure");
@@ -4425,7 +4460,7 @@ public sealed class EditorTests
                     Assert.NotNull(Assert.IsType<Image>(caption.FindName("ApplicationIcon")).Source);
                     Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(caption.FindName("TitleText")).FontWeight);
                     var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
-                    Assert.Equal("NodeDir version 0.0.029", message.Text);
+                    Assert.Equal("NodeDir version 0.0.030", message.Text);
                     Assert.Equal(FontWeights.Normal, message.FontWeight);
                     var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
                     Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);

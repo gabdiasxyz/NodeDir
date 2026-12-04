@@ -787,6 +787,50 @@ class ProjectRunTests(unittest.TestCase):
         self.assertEqual(json_bytes, (self.source / 'sample.json').read_bytes())
         self.assertEqual(before, self.project.read_bytes())
 
+    def test_saved_json_templates_only_write_on_run_and_route_syntax_errors(self):
+        templates = ROOT / 'src/NodeDir.Core/Templates'
+        edit = json.loads((templates / 'EditJsonFile.ndir').read_text(encoding='utf-8'))['graph']['nodes'][0]
+        syntax = json.loads((templates / 'CheckJsonSyntax.ndir').read_text(encoding='utf-8'))['graph']['nodes'][0]
+        self.original.unlink()
+        good = self.source / 'good.json'
+        good.write_bytes('{"nested":[{"flag":true}]}'.encode('utf-16'))
+        bad = self.source / 'bad.json'
+        bad.write_bytes(b'{')
+        edit['parameters'].update(field='/nested/0/flag', value='false')
+        before = self.save([node('goto', './input'), syntax,
+                            {'kind': 'extract-json-field', 'parameters': {'field': '/nested/0/flag', 'attribute': 'Flag', 'type': 'Boolean'}},
+                            node('split', 'Flag == true'), edit, node('copy', './invalid')],
+                           [link(0, 1), link(1, 2, 'valid'), link(2, 3), link(3, 4, 'matched'), link(1, 5, 'invalid')], version=4)
+        result = self.run_cli('run', self.project)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn('Valid: 1 file output.', result.stdout)
+        self.assertIn('Invalid: 1 file output.', result.stdout)
+        self.assertEqual({'nested': [{'flag': False}]}, json.loads(good.read_bytes()))
+        self.assertIn(good.read_bytes()[:2], (b'\xff\xfe', b'\xfe\xff'))
+        self.assertEqual(b'{', bad.read_bytes())
+        self.assertEqual(b'{', (self.folder / 'invalid' / bad.name).read_bytes())
+        self.assertEqual(before, self.project.read_bytes())
+
+    def test_saved_validate_json_routes_schema_violation_reasons_as_attributes(self):
+        self.original.unlink()
+        for name, text in {'good.json': '{"score":2}', 'bad.json': '{"score":0}', 'malformed.json': '{'}.items():
+            (self.source / name).write_text(text, encoding='utf-8')
+        schema = '{"properties":{"score":{"minimum":1}}}'
+        before = self.save([node('goto', './input'), node('variable', schema),
+                            {'kind': 'validate-json', 'parameters': {'schema': 'ignored'}}, node('copy', './output'),
+                            node('contains', '', search='$/score'),
+                            {'kind': 'read-attribute', 'parameters': {'attribute': 'Validation Error', 'type': 'String'}},
+                            node('split', ''), node('copy', './constraint'), node('copy', './syntax')],
+                           [link(0, 2), link(1, 2, 'value', 'schema'), link(2, 3, 'valid'), link(2, 5, 'invalid'),
+                            link(5, 4, 'attribute', 'value'), link(5, 6), link(4, 6, 'value', 'condition'),
+                            link(6, 7, 'matched'), link(6, 8, 'unmatched')], version=4)
+        result = self.run_cli('run', self.project)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(['good.json'], [item.name for item in self.output.iterdir()])
+        self.assertEqual(['bad.json'], [item.name for item in (self.folder / 'constraint').iterdir()])
+        self.assertEqual(['malformed.json'], [item.name for item in (self.folder / 'syntax').iterdir()])
+        self.assertEqual(before, self.project.read_bytes())
+
     def test_saved_replace_text_uses_named_attribute_across_extensions(self):
         contents = {'original.txt': b'Hi original', 'other.json': b'{"message":"other"}',
                     'script.cs': b'// script', 'extensionless': b'binary-free'}

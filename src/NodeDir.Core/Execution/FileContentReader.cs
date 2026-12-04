@@ -1,7 +1,26 @@
+using System.Text;
+
 namespace NodeDir.Core;
 
 internal static class FileContentReader
 {
+    // Detect the encoding without letting StreamReader switch to a decoder that replaces invalid bytes.
+    public static Encoding DetectTextEncoding(FileStream source)
+    {
+        Span<byte> bytes = stackalloc byte[4];
+        var length = source.ReadAtLeast(bytes, bytes.Length, false);
+        source.Position = 0;
+        return bytes[..length] switch
+        {
+            [0xff, 0xfe, 0x00, 0x00] => new UTF32Encoding(false, true, true),
+            [0x00, 0x00, 0xfe, 0xff] => new UTF32Encoding(true, true, true),
+            [0xff, 0xfe, ..] => new UnicodeEncoding(false, true, true),
+            [0xfe, 0xff, ..] => new UnicodeEncoding(true, true, true),
+            [0xef, 0xbb, 0xbf, ..] => new UTF8Encoding(true, true),
+            _ => new UTF8Encoding(false, true)
+        };
+    }
+
     // Callers must skip synthetic occurrences before resolving or opening the path.
     public static FileStream Open(NodeContext context, NodeResult input, int row, string action, string operation,
         bool verifyLocalTextPath = false)
