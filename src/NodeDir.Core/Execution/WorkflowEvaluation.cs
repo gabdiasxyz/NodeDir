@@ -21,7 +21,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
     public IReadOnlyDictionary<int, NodeResult> Evaluate(GraphData graph)
     {
         graph.Validate();
-        int[] previewTriggers = !execute && !graph.HasLoops &&
+        int[] previewTriggers = !execute &&
             !graph.Nodes.Any(node => node.Network is { } child && WatchWorkflow.ContainsWatcher(child))
             ? WatchIndices(graph).ToArray() : [];
         var hasRouting = graph.HasConditionalRouting;

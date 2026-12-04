@@ -30,13 +30,19 @@ internal sealed partial class WorkflowEvaluation
         // to an arrival. A supplier demanded by an arrival is inspected in that context.
         var standalone = StandaloneNodes(plan, eventNodes);
         ResetSimulation();
-        var results = standalone.Count == 0 ? [] : hasRouting
-            ? RunConditional(new(plan), standalone.Contains)
-            : Run(Compile(graph, token, watchPaths: watchPaths), new Dictionary<string, Signal>(), standalone.Contains).Results;
+        var results = standalone.Count == 0 ? [] : PreviewStandalone();
         foreach (var (index, result) in eventResults)
             if (HasActiveOutput(plan.Nodes[index], result) || !results.ContainsKey(index))
                 results[index] = result;
         return results;
+
+        Dictionary<int, NodeResult> PreviewStandalone()
+        {
+            // Loops need the scoped evaluator, but not the Watch event's demand-only plan.
+            var standalonePlan = hasRouting ? plan : Compile(graph, token, watchPaths: watchPaths);
+            return hasRouting || graph.HasLoops ? RunConditional(new(standalonePlan), standalone.Contains)
+                : Run(standalonePlan, new Dictionary<string, Signal>(), standalone.Contains).Results;
+        }
 
         void ResetSimulation()
         {
@@ -790,10 +796,10 @@ internal sealed partial class WorkflowEvaluation
         LoopScope? iteration = null, int? watchNode = null, Scope? basis = null, bool watchStartup = false)
     {
         public HashSet<int>? EventNodes { get; } = watchNode is { } root ? EventReach(plan, [root])
-            : parent?.EventNodes is { } parentNodes ? EventReach(plan, BoundarySeeds(plan, parent, parentIndex, parentNodes)) : null;
+            : parent?.EventNodes is { } parentNodes ? EventReach(plan, BoundarySeeds(plan, parent, parentIndex, parentNodes)) : outer?.EventNodes;
         public HashSet<int>? WatchNodes { get; } = watchNode.HasValue ? EventReach(plan,
             Enumerable.Range(0, plan.Nodes.Length).Where(index => plan.Nodes[index].Node.Kind == WatchFolderNode.Id))
-            : parent?.WatchNodes is { } watchNodes ? EventReach(plan, BoundarySeeds(plan, parent, parentIndex, watchNodes)) : null;
+            : parent?.WatchNodes is { } watchNodes ? EventReach(plan, BoundarySeeds(plan, parent, parentIndex, watchNodes)) : outer?.WatchNodes;
 
         private static IEnumerable<int> BoundarySeeds(Plan plan, Scope parent, int parentIndex, HashSet<int> nodes) =>
             Enumerable.Range(0, plan.Nodes.Length).Where(index =>
@@ -807,8 +813,22 @@ internal sealed partial class WorkflowEvaluation
             var reached = new HashSet<int>();
             while (todo.TryDequeue(out var index))
                 if (reached.Add(index))
+                {
+                    if (plan.Owners.TryGetValue(index, out var loop))
+                    {
+                        // Out invokes the body with both iteration seeds, including branches
+                        // that consume only metadata and never feed the Result input.
+                        if (index == loop.Out)
+                        {
+                            todo.Enqueue(loop.In);
+                            todo.Enqueue(loop.Metadata);
+                        }
+                        else
+                            todo.Enqueue(loop.Out);
+                    }
                     foreach (var dependent in outgoing[index])
                         todo.Enqueue(dependent);
+                }
             return reached;
         }
 

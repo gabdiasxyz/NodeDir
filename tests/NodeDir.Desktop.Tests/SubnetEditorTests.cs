@@ -464,9 +464,9 @@ public sealed class SubnetEditorTests
             var replacement = Assert.Single(restored.Nodes[0].Fields, f => f.Value == "chosen");
             Assert.Equal("Custom Prefix", replacement.Definition.Label);
             Assert.Equal("CUSTOM PREFIX", replacement.DisplayLabel);
-            Assert.Single(restored.Nodes[1].Fields);
-            Assert.Single(other.Fields);
-            Assert.Equal(5, SubnetTemplate.Move().Network!.Nodes.Length);
+            Assert.Equal(2, restored.Nodes[1].Fields.Count);
+            Assert.Equal(2, other.Fields.Count);
+            Assert.Equal(6, SubnetTemplate.Move().Network!.Nodes.Length);
         }
         finally { folder.Delete(recursive: true); }
     }

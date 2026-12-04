@@ -4,7 +4,7 @@
   "graph": {
     "nodes": [
       {
-        "kind": "subnet", "name": "Move", "templateId": "move", "parameters": { "destination": "" },
+        "kind": "subnet", "name": "Move", "templateId": "move", "parameters": { "destination": "", "rename-on-collision": "false" },
         "network": {
           "nodes": [
             { "kind": "input", "x": 0, "y": 0, "parameters": {}, "port": { "id": "source", "label": "Files in", "type": "Files" } },
@@ -12,13 +12,16 @@
               "parameter": { "id": "destination", "label": "Destination folder", "type": "String", "defaultValue": "", "isFolder": true } } },
             { "kind": "copy", "x": 240, "y": 0, "parameters": { "value": "" } },
             { "kind": "remove", "x": 480, "y": 0, "parameters": {} },
-            { "kind": "output", "x": 720, "y": 0, "parameters": {}, "port": { "id": "moved", "label": "Moved files", "type": "Files" } }
+            { "kind": "output", "x": 720, "y": 0, "parameters": {}, "port": { "id": "moved", "label": "Moved files", "type": "Files" } },
+            { "kind": "input", "x": 0, "y": 240, "parameters": {}, "port": { "id": "rename-on-collision", "label": "Rename on Collision", "type": "Boolean",
+              "parameter": { "id": "rename-on-collision", "label": "Rename on Collision", "type": "Boolean", "defaultValue": "false" } } }
           ],
           "links": [
             { "from": 0, "to": 2, "source": "port", "target": "files" },
             { "from": 1, "to": 2, "source": "port", "target": "value" },
             { "from": 2, "to": 3, "source": "copied-sources", "target": "files" },
-            { "from": 3, "to": 4, "source": "related", "target": "port" }
+            { "from": 3, "to": 4, "source": "related", "target": "port" },
+            { "from": 5, "to": 2, "source": "port", "target": "rename-on-collision" }
           ]
         }
       }

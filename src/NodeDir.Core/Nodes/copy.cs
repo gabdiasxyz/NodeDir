@@ -26,12 +26,14 @@ public static class FileCopy
     internal static Batch Process(IReadOnlyList<string> files, string folder, PathReservations? reservations, CancellationToken token,
         Predicate<string>? isCurrent, string pathBase, bool captureProvenance = false, IReadOnlySet<string>? plannedSources = null,
         bool preserveRelativePaths = false, IReadOnlyList<string?>? sourceRoots = null,
-        Action<string>? checkWatchDestination = null, IReadOnlyList<PlaceholderFile?>? placeholders = null, Func<int, string, bool>? isCurrentRow = null)
+        Action<string>? checkWatchDestination = null, IReadOnlyList<PlaceholderFile?>? placeholders = null, Func<int, string, bool>? isCurrentRow = null,
+        bool renameOnCollision = false)
     {
         token.ThrowIfCancellationRequested();
         var (destinationFolder, folderKey) = FileEntryKeys.GetCopyFolder(folder, pathBase, reservations is not null);
         var syntheticOnly = reservations is not null && files.Count > 0 && placeholders?.All(sample => sample is not null) == true;
-        if (!syntheticOnly)
+        // With relative paths, the base itself may receive no files. Check each verified target instead.
+        if (!syntheticOnly && !preserveRelativePaths)
             checkWatchDestination?.Invoke(folderKey);
         var outputs = new List<string>();
         var sourceRows = new List<int>();
@@ -99,10 +101,22 @@ public static class FileCopy
                 }
                 // With preserved paths, use the verified spelling for physical I/O but retain the user's root in outputs.
                 var physicalFolder = preserveRelativePaths || checkWatchDestination is not null ? targetKey : targetFolder;
-                var target = Path.Combine(physicalFolder, name);
-                if (reservations is not null ? !reservations.TryReserveUnoccupied(destination, targetFolder, targetKey, attributes)
-                    : FileSafety.ReadAttributes(target) is not null ||
-                      !TryCopyWithoutOverwrite(verifiedSource ?? source, target, physicalFolder, token, witnesses is not null, out witness))
+                bool copied;
+                for (var suffix = 0L; ; suffix++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var candidate = suffix == 0 ? name : CollisionName(name, suffix - 1);
+                    destination = Path.Combine(targetFolder, candidate);
+                    var target = Path.Combine(physicalFolder, candidate);
+                    copied = reservations is not null
+                        ? reservations.TryReserveUnoccupied(destination, targetFolder, targetKey, attributes)
+                        : FileSafety.ReadAttributes(target) is null &&
+                          TryCopyWithoutOverwrite(verifiedSource ?? source, target, physicalFolder, token, witnesses is not null, out witness);
+                    if (copied || !renameOnCollision)
+                        break;
+                    witness = null;
+                }
+                if (!copied)
                 {
                     notices.Add(new(destination, "Destination already exists or is already planned.", Skipped: true));
                     continue;
@@ -125,6 +139,15 @@ public static class FileCopy
         }
         return new(outputs, notices) { CopiedSources = copiedSources, Witnesses = witnesses, SourceRows = sourceRows,
             CopiedSourceRows = copiedSourceRows, PlaceholderCopies = placeholderCopies, DestinationRoot = destinationFolder };
+    }
+
+    private static string CollisionName(string name, long index)
+    {
+        var extension = Path.GetExtension(name);
+        if (extension.Length == name.Length)
+            extension = "";
+        var suffix = index == 0 ? " - Copy" : FormattableString.Invariant($" - Copy ({index})");
+        return name[..(name.Length - extension.Length)] + suffix + extension;
     }
 
     private static string[] RelativeComponents(string source, string? root)
@@ -223,9 +246,10 @@ internal static class CopyNode
 {
     private const string CopiedSources = "copied-sources";
     private static readonly NodeParameter PreserveRelativePaths = new("preserve-relative-paths", "Preserve Relative Paths", PortType.Boolean, "false", Optional: true);
+    private static readonly NodeParameter RenameOnCollision = new("rename-on-collision", "Rename on Collision", PortType.Boolean, "false", Optional: true);
     public static NodeDefinition Definition { get; } = new("copy", "Copy", "Copy selected files on Run, optionally keeping paths relative to their source folders",
         PortType.Files, PortType.Files, [new("value", "DESTINATION FOLDER", PortType.String, "", IsFolder: true),
-            PreserveRelativePaths], Evaluate, HasEffects: true,
+            PreserveRelativePaths, RenameOnCollision], Evaluate, HasEffects: true,
         ExtraOutputs: [new(CopiedSources, "Copied sources", PortType.Files)]);
 
     private static NodeResult Evaluate(NodeContext context)
@@ -238,7 +262,8 @@ internal static class CopyNode
         var batch = FileCopy.Process(input.Files, value, context.Preview, context.CancellationToken, context.IsCurrent, context.PathBase,
             captureProvenance: true, plannedSources: input.PlannedFiles,
             preserveRelativePaths: context.Value(PreserveRelativePaths) == "true", sourceRoots: input.FileRoots,
-            checkWatchDestination: context.CheckWatchDestination, placeholders: input.Placeholders, isCurrentRow: (row, path) => context.IsCurrentFile(row, path));
+            checkWatchDestination: context.CheckWatchDestination, placeholders: input.Placeholders, isCurrentRow: (row, path) => context.IsCurrentFile(row, path),
+            renameOnCollision: context.Value(RenameOnCollision) == "true");
         var planned = context.Preview is null ? null : batch.Files.Where((_, index) => !input.IsPlaceholderAt(batch.SourceRows[index]))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var sourceRows = batch.CopiedSourceRows.Concat(batch.PlaceholderCopies.Keys).Order().ToArray();

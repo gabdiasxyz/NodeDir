@@ -271,8 +271,10 @@ public sealed class SubnetTests
             // The first Rename mutates the destination; the second restores its old name.
             var rename = new SavedNode("rename", 0, 0, new() { ["value"] = "^.+$", ["replacement"] = "other" });
             var restore = rename with { Parameters = new() { ["value"] = "^.+$", ["replacement"] = "source" } };
+            var firstAdded = inner.Nodes.Length;
             move = move with { Network = new([.. inner.Nodes, rename, restore, new("run-queue", 0, 0, new() { ["value"] = "0" })],
-                [.. inner.Links, new(2, 5, "files", "files"), new(5, 6, "files", "files"), new(6, 7, "files", "files")]) };
+                [.. inner.Links, new(2, firstAdded, "files", "files"), new(firstAdded, firstAdded + 1, "files", "files"),
+                    new(firstAdded + 1, firstAdded + 2, "files", "files")]) };
             var graph = new GraphData([new("goto", 0, 0, new() { ["value"] = "in" }), move], [new(0, 1, "files", "source")]);
             var preview = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName)[1];
             Assert.Empty(preview.Files);

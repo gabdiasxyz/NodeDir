@@ -22,8 +22,6 @@ public static class WatchWorkflow
         graph.Validate();
         if (graph.Nodes.Any(node => node.Network is { } child && ContainsWatcher(child)))
             throw new InvalidDataException("Place Watch Folder on the root graph, not inside a subnet.");
-        if (graph.HasLoops)
-            throw new InvalidDataException("Watch Folder cannot run projects containing loop blocks yet.");
         var indices = Enumerable.Range(0, graph.Nodes.Length).Where(index => graph.Nodes[index].Kind == WatchFolderNode.Id).ToArray();
         if (indices.Length == 0)
             throw new InvalidDataException("This project does not contain Watch Folder.");
@@ -55,8 +53,8 @@ internal sealed record WatchRun(int Node, NodeResult Selection, string[] Watched
 {
     public void CheckDestination(string directoryKey)
     {
-        for (var current = Path.TrimEndingDirectorySeparator(directoryKey); current is not null; current = Path.GetDirectoryName(current))
-            if (WatchedFolders.Contains(current, StringComparer.OrdinalIgnoreCase))
-                throw new IOException("Watch Folder cannot write into a watched folder or its subfolders. Use a destination outside the watched tree.");
+        // Arrivals are nonrecursive. A child is protected only if it is also monitored directly.
+        if (WatchedFolders.Contains(Path.TrimEndingDirectorySeparator(directoryKey), StringComparer.OrdinalIgnoreCase))
+            throw new IOException("Watch Folder cannot write into a watched folder. Use a destination that is not monitored.");
     }
 }

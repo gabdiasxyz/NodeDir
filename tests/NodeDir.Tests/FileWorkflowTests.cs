@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using NodeDir.Core;
 
 namespace NodeDir.Tests;
@@ -168,15 +169,16 @@ public class FileWorkflowTests
             [new(0, 1, "files", "files")]);
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var ran = new TaskCompletionSource<IReadOnlyDictionary<int, NodeResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var session = WatchWorkflow.RunAsync(graph, fixture.Root, fixture.Root, () => started.SetResult(), (results, _) => ran.TrySetResult(results), stop.Token);
+        var runs = Channel.CreateUnbounded<IReadOnlyDictionary<int, NodeResult>>();
+        var session = WatchWorkflow.RunAsync(graph, fixture.Root, fixture.Root, () => started.SetResult(), (results, _) => runs.Writer.TryWrite(results), stop.Token);
         try
         {
             await started.Task.WaitAsync(stop.Token);
-            Assert.False(Directory.Exists(output));
+            Assert.Equal(existing, Assert.Single((await runs.Reader.ReadAsync(stop.Token))[0].Files));
+            Assert.True(File.Exists(Path.Combine(output, "old.txt")));
             fixture.File("input/nested", "ignored.txt");
             await Task.Delay(700, stop.Token);
-            Assert.False(ran.Task.IsCompleted);
+            Assert.False(runs.Reader.TryRead(out _));
             var unfinished = Path.Combine(fixture.Root, "input", "unfinished.txt");
             using (var stream = File.Open(unfinished, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
             {
@@ -184,11 +186,11 @@ public class FileWorkflowTests
                 stream.Flush();
                 fixture.File("input", "quick.txt");
                 await Task.Delay(850, stop.Token);
-                Assert.False(ran.Task.IsCompleted);
-                Assert.False(Directory.Exists(output));
+                Assert.False(runs.Reader.TryRead(out _));
+                Assert.Equal("old.txt", Path.GetFileName(Assert.Single(Directory.GetFiles(output))));
                 stream.Write("last"u8);
             }
-            var result = await ran.Task.WaitAsync(stop.Token);
+            var result = await runs.Reader.ReadAsync(stop.Token);
             Assert.Equal(new[] { existing, Path.Combine(fixture.Root, "input", "quick.txt"), unfinished }, result[0].Files);
             Assert.Equal("first last", File.ReadAllText(Path.Combine(output, "unfinished.txt")));
             Assert.False(File.Exists(Path.Combine(output, "ignored.txt")));
@@ -201,29 +203,34 @@ public class FileWorkflowTests
     }
 
     [Fact]
-    public async Task WatchFolderAnInactiveArmDoesNotFallBackToAStaticSelectionOrWriteIntoTheWatchTree()
+    public async Task WatchFolderDoesNotFallBackToAStaticSelectionOrWriteIntoTheWatchedFolder()
     {
         using var fixture = new FolderFixture();
         fixture.File("input", "old.txt");
         fixture.File("static", "static.txt");
         var graph = new GraphData([Node("watch-folder", "input"), Node("goto", "static"),
             new("branch", 0, 0, new() { ["condition"] = "false" }), new("file-set-operations", 0, 0, new()),
-            Node("copy", "unrelated"), Node("copy", "input/feedback")],
+            Node("copy", "unrelated"), Node("copy", "input")],
             [new(0, 2, "files", "files"), new(1, 3, "files", "files-b"), new(2, 3, "true", "files"),
                 new(3, 4, "files", "files"), new(2, 5, "false", "files")]);
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var ran = new TaskCompletionSource<IReadOnlyDictionary<int, NodeResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var session = WatchWorkflow.RunAsync(graph, fixture.Root, fixture.Root, () => started.SetResult(), (results, _) => ran.TrySetResult(results), stop.Token);
+        var runs = Channel.CreateUnbounded<IReadOnlyDictionary<int, NodeResult>>();
+        var session = WatchWorkflow.RunAsync(graph, fixture.Root, fixture.Root, () => started.SetResult(), (results, _) => runs.Writer.TryWrite(results), stop.Token);
         try
         {
             await started.Task.WaitAsync(stop.Token);
+            AssertSafe(await runs.Reader.ReadAsync(stop.Token));
             fixture.File("input", "arrived.txt");
-            var results = await ran.Task.WaitAsync(stop.Token);
-            Assert.True(results[4].IsInactive);
-            Assert.Contains("watched folder", results[5].Error);
-            Assert.False(Directory.Exists(Path.Combine(fixture.Root, "unrelated")));
-            Assert.False(Directory.Exists(Path.Combine(fixture.Root, "input", "feedback")));
+            AssertSafe(await runs.Reader.ReadAsync(stop.Token));
+
+            void AssertSafe(IReadOnlyDictionary<int, NodeResult> results)
+            {
+                Assert.True(results[4].IsInactive);
+                Assert.Contains("watched folder", results[5].Error);
+                Assert.False(Directory.Exists(Path.Combine(fixture.Root, "unrelated")));
+                Assert.Empty(results[5].Files);
+            }
         }
         finally
         {
@@ -246,13 +253,15 @@ public class FileWorkflowTests
             [new(0, 2, "files", "files"), new(1, 2, "destination", "value")]);
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var ran = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var session = WatchWorkflow.RunAsync(graph, fixture.Root, fixture.Root, () => started.SetResult(), (_, _) => ran.TrySetResult(), stop.Token);
+        var runs = Channel.CreateUnbounded<IReadOnlyDictionary<int, NodeResult>>();
+        var session = WatchWorkflow.RunAsync(graph, fixture.Root, fixture.Root, () => started.SetResult(), (results, _) => runs.Writer.TryWrite(results), stop.Token);
         try
         {
             await started.Task.WaitAsync(stop.Token);
+            await runs.Reader.ReadAsync(stop.Token);
+            Assert.True(File.Exists(Path.Combine(output, "old.txt")));
             fixture.File("input", "arrived.txt");
-            await ran.Task.WaitAsync(stop.Token);
+            await runs.Reader.ReadAsync(stop.Token);
             Assert.True(File.Exists(Path.Combine(output, "arrived.txt")));
             Assert.False(Directory.Exists(Path.Combine(fixture.Root, "unrelated")));
         }
@@ -276,13 +285,14 @@ public class FileWorkflowTests
                 new(2, 4, "false", "files-b"), new(3, 4, "value", "operation"), new(4, 5, "files", "files")]);
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var ran = new TaskCompletionSource<IReadOnlyDictionary<int, NodeResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var session = WatchWorkflow.RunAsync(graph, fixture.Root, fixture.Root, () => started.SetResult(), (results, _) => ran.TrySetResult(results), stop.Token);
+        var runs = Channel.CreateUnbounded<IReadOnlyDictionary<int, NodeResult>>();
+        var session = WatchWorkflow.RunAsync(graph, fixture.Root, fixture.Root, () => started.SetResult(), (results, _) => runs.Writer.TryWrite(results), stop.Token);
         try
         {
             await started.Task.WaitAsync(stop.Token);
+            Assert.True((await runs.Reader.ReadAsync(stop.Token))[5].IsInactive);
             fixture.File("input", "arrived.txt");
-            var results = await ran.Task.WaitAsync(stop.Token);
+            var results = await runs.Reader.ReadAsync(stop.Token);
             Assert.True(results[5].IsInactive);
             Assert.False(Directory.Exists(Path.Combine(fixture.Root, "unrelated")));
         }
@@ -303,19 +313,21 @@ public class FileWorkflowTests
         var graph = new GraphData([Node("watch-folder", "input"), move], [new(0, 1, "files", "source")]);
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var ran = new TaskCompletionSource<IReadOnlyDictionary<int, NodeResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var session = WatchWorkflow.RunAsync(graph, fixture.Root, fixture.Root, () => started.SetResult(), (results, _) => ran.TrySetResult(results), stop.Token);
+        var runs = Channel.CreateUnbounded<IReadOnlyDictionary<int, NodeResult>>();
+        var session = WatchWorkflow.RunAsync(graph, fixture.Root, fixture.Root, () => started.SetResult(), (results, _) => runs.Writer.TryWrite(results), stop.Token);
         try
         {
             await started.Task.WaitAsync(stop.Token);
-            Assert.True(File.Exists(existing));
-            var arrived = fixture.File("input", "arrived.txt", "new");
-            var result = await ran.Task.WaitAsync(stop.Token);
-            Assert.Equal(new[] { "arrived.txt", "old.txt" }, result[1].Files.Select(Path.GetFileName));
+            var moved = Assert.Single((await runs.Reader.ReadAsync(stop.Token))[1].Files);
+            Assert.Equal("old.txt", Path.GetFileName(moved));
             Assert.False(File.Exists(existing));
+            Assert.Equal("existing", File.ReadAllText(moved));
+            var arrived = fixture.File("input", "arrived.txt", "new");
+            var result = Assert.Single((await runs.Reader.ReadAsync(stop.Token))[1].Files);
+            Assert.Equal("arrived.txt", Path.GetFileName(result));
             Assert.False(File.Exists(arrived));
-            Assert.Equal("new", File.ReadAllText(result[1].Files[0]));
-            Assert.Equal("existing", File.ReadAllText(result[1].Files[1]));
+            Assert.Equal("new", File.ReadAllText(result));
+            Assert.Equal("existing", File.ReadAllText(moved));
         }
         finally
         {
@@ -759,6 +771,32 @@ public class FileWorkflowTests
         Assert.Equal([backup], WorkflowRunner.Run(graph, fixture.Root, fixture.Root)[3].Files);
         Assert.False(File.Exists(original));
         Assert.Equal("notes.txt", File.ReadAllText(backup));
+    }
+
+    [Fact]
+    public void CopyReservesDistinctCollisionNamesInPreviewAndRun()
+    {
+        using var fixture = new FolderFixture();
+        var source = fixture.File("source", "notes.txt");
+        var existing = fixture.File("out", "notes.txt");
+        File.WriteAllText(existing, "keep");
+        var graph = new GraphData([Node("goto", "source"), Copy(), Copy()],
+            [new(0, 1, "files", "files"), new(0, 2, "files", "files")]);
+        var first = Path.Combine(fixture.Root, "out", "notes - Copy.txt");
+        var next = Path.Combine(fixture.Root, "out", "notes - Copy (1).txt");
+        var preview = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root);
+        Assert.Equal(first, Assert.Single(preview[1].Files));
+        Assert.Equal(next, Assert.Single(preview[2].Files));
+        Assert.False(File.Exists(first));
+        Assert.False(File.Exists(next));
+        var run = WorkflowRunner.Run(graph, fixture.Root, fixture.Root);
+        Assert.Equal(first, Assert.Single(run[1].Files));
+        Assert.Equal(next, Assert.Single(run[2].Files));
+        Assert.Equal("keep", File.ReadAllText(existing));
+        Assert.Equal(File.ReadAllText(source), File.ReadAllText(first));
+        Assert.Equal(File.ReadAllText(source), File.ReadAllText(next));
+
+        static SavedNode Copy() => new("copy", 0, 0, new() { ["value"] = "out", ["rename-on-collision"] = "true" });
     }
 
     [Fact]

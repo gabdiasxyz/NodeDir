@@ -208,13 +208,13 @@ public class PlaceholderParityTests
     private static SavedNode Rename(string name) => new("rename", 0, 0, new() { ["value"] = "^.+$", ["replacement"] = name });
 
     [Fact]
-    public void WatchPreviewDoesNotPlanRealWritesInsideAnyWatchedTree()
+    public void WatchPreviewDoesNotPlanRealWritesInAnyMonitoredDirectory()
     {
         using var fixture = new Fixture();
         var real = fixture.File("input", "real.txt");
         fixture.File("other", "existing.log");
         var graph = new GraphData([Node("watch-folder", "input"), Node("watch-folder", "other"),
-            Node("copy", "other/feedback"), Rename("renamed"), new("remove", 0, 0, new()), Node("create-folder", "other/folder"),
+            Node("copy", "other"), Rename("renamed"), new("remove", 0, 0, new()), Node("create-folder", "other"),
             Node("copy", "safe")],
             [new(0, 2, "files", "files"), new(0, 3, "files", "files"), new(0, 4, "files", "files"), new(0, 6, "files", "files")]);
         var result = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root, watchPlaceholders: "sample.txt");

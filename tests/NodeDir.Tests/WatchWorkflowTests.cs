@@ -8,6 +8,138 @@ public sealed class WatchWorkflowTests : IDisposable
     private readonly string _root = Directory.CreateTempSubdirectory("nodedir-watch-").FullName;
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WatchProtectsExactMonitoredDirectoriesButAllowsOrdinaryChildOutputs(bool execute)
+    {
+        var input = Directory.CreateDirectory(PathFor("input")).FullName;
+        var nested = Directory.CreateDirectory(PathFor("input/monitored")).FullName;
+        var sorted = PathFor("input/sorted");
+        var original = PathFor("input/original.txt");
+        File.WriteAllText(original, "original");
+        var graph = new GraphData([Node("watch-folder", "input"), Node("watch-folder", "input/monitored"),
+            Node("create-folder", "input/sorted"), Node("copy", ""), Node("copy", "input/monitored"),
+            Node("create-folder", "input/monitored"), Node("copy", ""), Node("copy", "input")],
+            [new(0, 3, "files", "files"), new(2, 3, "value", "value"), new(0, 4, "files", "files"),
+                new(0, 6, "files", "files"), new(5, 6, "value", "value"), new(0, 7, "files", "files")]);
+
+        var results = execute
+            ? new WorkflowEvaluation(_root, _root, true, default,
+                watch: new WatchRun(0, new NodeResult([original]).WithFileRoot(input), [input, nested])).Evaluate(graph)
+            : WorkflowRunner.Preview(graph, _root, _root, watchPlaceholders: "");
+
+        Assert.Null(results[2].Error);
+        Assert.Equal(Path.Combine(sorted, "original.txt"), Assert.Single(results[3].Files));
+        Assert.Contains("watched folder", results[4].Error);
+        Assert.Contains("watched folder", results[5].Error);
+        Assert.Contains("watched folder", results[7].Error);
+        Assert.Empty(Directory.EnumerateFiles(nested));
+        Assert.Equal(execute, Directory.Exists(sorted));
+        if (execute)
+            Assert.Equal("original", File.ReadAllText(Path.Combine(sorted, "original.txt")));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PreserveRelativePathsChecksTheActualFileParent(bool execute)
+    {
+        var source = Directory.CreateDirectory(PathFor("source")).FullName;
+        var sourceMonitored = Directory.CreateDirectory(PathFor("source/monitored")).FullName;
+        var sourceOrdinary = Directory.CreateDirectory(PathFor("source/ordinary")).FullName;
+        var monitored = Directory.CreateDirectory(PathFor("out/monitored")).FullName;
+        var ordinary = Directory.CreateDirectory(PathFor("out/ordinary")).FullName;
+        var direct = Path.Combine(source, "direct.txt");
+        var forbidden = Path.Combine(sourceMonitored, "blocked.txt");
+        var allowed = Path.Combine(sourceOrdinary, "new.txt");
+        var occupied = Path.Combine(sourceOrdinary, "occupied.txt");
+        foreach (var file in new[] { direct, forbidden, allowed, occupied })
+            File.WriteAllText(file, "source");
+        File.WriteAllText(Path.Combine(ordinary, "occupied.txt"), "existing");
+        var watch = new WatchRun(0, NodeResult.Inactive, [PathFor("out"), monitored]);
+
+        var result = FileCopy.Process([direct, forbidden, allowed, occupied], "out", execute ? null : new(), default,
+            isCurrent: null, pathBase: _root, preserveRelativePaths: true, sourceRoots: [source, source, source, source],
+            checkWatchDestination: watch.CheckDestination);
+
+        Assert.Equal(Path.Combine(ordinary, "new.txt"), Assert.Single(result.Files));
+        Assert.Collection(result.Notices,
+            denied => { Assert.False(denied.Skipped); Assert.Contains("watched folder", denied.Reason); },
+            denied => { Assert.False(denied.Skipped); Assert.Contains("watched folder", denied.Reason); },
+            collision => Assert.True(collision.Skipped));
+        Assert.Empty(Directory.EnumerateFiles(PathFor("out")));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(monitored));
+        Assert.Equal("existing", File.ReadAllText(Path.Combine(ordinary, "occupied.txt")));
+        Assert.Equal(execute, File.Exists(Path.Combine(ordinary, "new.txt")));
+    }
+
+    [Fact]
+    public void WatchSchedulesItsEffectOnlyLoopButNotAnIndependentLoop()
+    {
+        var input = Directory.CreateDirectory(PathFor("input")).FullName;
+        var file = PathFor("input/file.txt");
+        File.WriteAllText(file, "input");
+        var watchedLoop = Guid.NewGuid();
+        var staticLoop = Guid.NewGuid();
+        var graph = new GraphData([Node("watch-folder", "input"),
+            new("set-attribute", 0, 0, new() { ["attribute"] = "Target", ["type"] = "String", ["value"] = "input/sorted" }),
+            new("read-attribute", 0, 0, new() { ["attribute"] = "Target", ["type"] = "String" }),
+            new("attribute-to-value", 0, 0, new()),
+            new("for-loop-in", 0, 0, new(), LoopId: watchedLoop), new("for-loop-metadata", 0, 0, new(), LoopId: watchedLoop),
+            new("for-loop-out", 0, 0, new(), LoopId: watchedLoop), Node("create-folder", ""),
+            new("for-loop-in", 0, 0, new() { ["value"] = "independent" }, LoopId: staticLoop),
+            new("for-loop-metadata", 0, 0, new(), LoopId: staticLoop), new("for-loop-out", 0, 0, new(), LoopId: staticLoop),
+            Node("create-folder", "")],
+            [new(0, 1, "files", "files"), new(1, 2, "files", "files"), new(2, 3, "attribute", "input"),
+                new(3, 4, "value", "value"), new(4, 7, "item", "value"), new(8, 11, "item", "value")]);
+
+        var preview = WorkflowRunner.Preview(graph, _root, _root, watchPlaceholders: "");
+        Assert.Equal(PathFor("input/sorted"), preview[7].Scalar);
+        Assert.Equal(PathFor("independent"), preview[11].Scalar);
+        Assert.False(Directory.Exists(PathFor("input/sorted")));
+
+        var run = new WorkflowEvaluation(_root, _root, true, default,
+            watch: new WatchRun(0, new NodeResult([file]).WithFileRoot(input), [input])).Evaluate(graph);
+        Assert.Equal(preview[7].Scalar, run[7].Scalar);
+        Assert.True(Directory.Exists(PathFor("input/sorted")));
+        Assert.False(Directory.Exists(PathFor("independent")));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WatchDoesNotRunDisconnectedSubnetEffects(bool throughLoop)
+    {
+        var input = Directory.CreateDirectory(PathFor("input")).FullName;
+        var file = PathFor("input/file.txt");
+        File.WriteAllText(file, "input");
+        var subnet = new SavedNode(GraphPorts.Subnet, 0, 0, new(), Name: "Pass through", Network: new(
+            [new(GraphPorts.Input, 0, 0, new(), Port: new("source", "Source", PortType.Files)),
+                new(GraphPorts.Output, 0, 0, new(), Port: new("result", "Result", PortType.Files)),
+                Node("create-folder", "unrelated")],
+            [new(0, 1, GraphPorts.Boundary, GraphPorts.Boundary)]));
+        var loop = Guid.NewGuid();
+        SavedNode[] nodes = [Node("watch-folder", "input"), subnet, Node("copy", "output")];
+        var graph = throughLoop ? new GraphData([.. nodes,
+            new("for-each-in", 0, 0, new(), LoopId: loop), new("for-each-metadata", 0, 0, new(), LoopId: loop),
+            new("for-each-out", 0, 0, new(), LoopId: loop)],
+            [new(0, 3, "files", "items"), new(3, 1, "item", "source"), new(1, 5, "result", "result"),
+                new(3, 2, "item", "files")])
+            : new GraphData(nodes, [new(0, 1, "files", "source"), new(0, 2, "files", "files")]);
+
+        var preview = WorkflowRunner.Preview(graph, _root, _root, watchPlaceholders: "");
+        var destination = PathFor("output/file.txt");
+        Assert.Equal(destination, Assert.Single(preview[2].Files));
+        Assert.False(Directory.Exists(PathFor("output")));
+        var run = EvaluateArrival(graph, 0, file, input);
+        Assert.Equal(destination, Assert.Single(run[2].Files));
+        Assert.Equal("input", File.ReadAllText(destination));
+        Assert.Equal(file, Assert.Single(run[throughLoop ? 5 : 1].Files));
+        Assert.False(Directory.Exists(PathFor("unrelated")));
+        Assert.False(preview[1].Children!.ContainsKey(2));
+    }
+
+    [Theory]
     [InlineData(false, "")]
     [InlineData(false, "  ")]
     [InlineData(true, "")]
@@ -27,6 +159,20 @@ public sealed class WatchWorkflowTests : IDisposable
     }
 
     [Fact]
+    public async Task AnInvalidSecondWatchPreventsTheFirstWatchFromRunningAtStartup()
+    {
+        Directory.CreateDirectory(PathFor("input"));
+        File.WriteAllText(PathFor("input/existing.txt"), "must not copy");
+        var graph = new GraphData([Node("watch-folder", "input"), Node("copy", "output"), Node("watch-folder", " ")],
+            [new(0, 1, "files", "files")]);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var error = await Assert.ThrowsAsync<IOException>(() => WatchWorkflow.RunAsync(graph, _root, _root,
+            () => Assert.Fail("All paths must validate before monitoring."), (_, _) => Assert.Fail("An invalid session must not run."), stop.Token));
+        Assert.Contains("Enter a folder path for Watch Folder.", error.Message);
+        Assert.False(Directory.Exists(PathFor("output")));
+    }
+
+    [Fact]
     public async Task WiredWatchArmsOnlyItsRequestedPureSubnetExport()
     {
         Directory.CreateDirectory(PathFor("literal"));
@@ -36,7 +182,7 @@ public sealed class WatchWorkflowTests : IDisposable
                 Node("create-folder", "unrelated"),
                 new(GraphPorts.Output, 0, 0, new(), Port: new("path", "Path", PortType.String))],
             [new(0, 2, "value", GraphPorts.Boundary)]));
-        var graph = new GraphData([Node("watch-folder", "literal"), Node("copy", "literal/output"), path, Node("copy", "wired/output")],
+        var graph = new GraphData([Node("watch-folder", "literal"), Node("copy", "literal/output"), path, Node("copy", "wired")],
             [new(2, 0, "path", "value"), new(0, 1, "files", "files"), new(0, 3, "files", "files")]);
         File.WriteAllText(PathFor("wired/before.txt"), "before");
         var preview = WorkflowRunner.Preview(graph, _root, _root, watchPlaceholders: "");
@@ -57,6 +203,10 @@ public sealed class WatchWorkflowTests : IDisposable
             if (session.IsCompleted)
                 await session;
             Assert.True(started);
+            var initial = await runs.Reader.ReadAsync(stop.Token);
+            Assert.Equal(PathFor("wired/before.txt"), Assert.Single(initial[0].Files));
+            Assert.Contains("cannot write into a watched folder", initial[3].Error);
+            Assert.Equal("before", File.ReadAllText(PathFor("literal/output/before.txt")));
             Assert.False(Directory.Exists(PathFor("unrelated")));
             File.WriteAllText(PathFor("literal/ignored.txt"), "ignore");
             File.WriteAllText(PathFor("wired/arrived.txt"), "arrival");
@@ -118,12 +268,13 @@ public sealed class WatchWorkflowTests : IDisposable
         {
             Assert.Null(result.Error);
             Assert.Equal(PathFor("wired/existing.txt"), Assert.Single(result.Files));
-            var session = WatchWorkflow.RunAsync(graph, _root, _root, () => started = true,
-                (_, _) => Assert.Fail("No arrivals were created."), stop.Token);
-            if (session.IsCompleted)
-                await session;
-            Assert.True(started);
-            await Stop(stop, session);
+            var runs = Channel.CreateUnbounded<IReadOnlyDictionary<int, NodeResult>>();
+            var session = Run(graph, runs, stop.Token);
+            try
+            {
+                Assert.Equal(PathFor("wired/existing.txt"), Assert.Single((await runs.Reader.ReadAsync(stop.Token))[0].Files));
+            }
+            finally { await Stop(stop, session); }
         }
         Assert.False(Directory.Exists(PathFor("must-not-create")));
     }
@@ -159,13 +310,13 @@ public sealed class WatchWorkflowTests : IDisposable
         }
 
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        var started = false;
-        var session = WatchWorkflow.RunAsync(graph, _root, _root, () => started = true,
-            (_, _) => Assert.Fail("No arrivals were created."), stop.Token);
-        if (session.IsCompleted)
-            await session;
-        Assert.True(started);
-        await Stop(stop, session);
+        var runs = Channel.CreateUnbounded<IReadOnlyDictionary<int, NodeResult>>();
+        var session = Run(graph, runs, stop.Token);
+        try
+        {
+            Assert.Equal(PathFor("inbox/existing.txt"), Assert.Single((await runs.Reader.ReadAsync(stop.Token))[0].Files));
+        }
+        finally { await Stop(stop, session); }
         Assert.Equal("inbox", File.ReadAllText(PathFor("supplier/path.txt")));
     }
 
@@ -217,6 +368,9 @@ public sealed class WatchWorkflowTests : IDisposable
             {
                 if (session.IsCompleted)
                     await session;
+                var initial = (await runs.Reader.ReadAsync(stop.Token))[0];
+                Assert.False(initial.IsInactive);
+                Assert.Empty(initial.Files);
                 operand.Parameters["value"] = "next";
                 File.WriteAllText(PathFor("next/ignored.txt"), "ignore");
                 File.WriteAllText(PathFor("first/first.txt"), "first");
@@ -236,6 +390,7 @@ public sealed class WatchWorkflowTests : IDisposable
             {
                 if (session.IsCompleted)
                     await session;
+                Assert.Empty((await runs.Reader.ReadAsync(stop.Token))[0].Files);
                 File.WriteAllText(PathFor("next/next.txt"), "next");
                 Assert.Equal(PathFor("next/next.txt"), Assert.Single((await runs.Reader.ReadAsync(stop.Token))[0].Files));
             }
@@ -260,7 +415,7 @@ public sealed class WatchWorkflowTests : IDisposable
     }
 
     [Fact]
-    public async Task ArrivalWaitsForAnExistingWriterBeforeCopyingTheSelection()
+    public async Task ArrivalWhileStartupWaitsForAnExistingWriterJoinsTheInitialBatch()
     {
         if (!OperatingSystem.IsWindows())
             return; // Windows share modes let us hold a writer open to other readers, but not to the readiness probe.
@@ -279,9 +434,11 @@ public sealed class WatchWorkflowTests : IDisposable
             Assert.False(runs.Reader.TryRead(out _));
             writer.Write("last"u8);
             writer.Dispose();
-            await runs.Reader.ReadAsync(stop.Token);
+            Assert.Equal(new[] { "arrived.txt", "existing.txt" }, (await runs.Reader.ReadAsync(stop.Token))[0].Files.Select(Path.GetFileName));
             Assert.Equal("first last", File.ReadAllText(PathFor("output/existing.txt")));
             Assert.Equal("arrival", File.ReadAllText(PathFor("output/arrived.txt")));
+            await Task.Delay(750, stop.Token);
+            Assert.False(runs.Reader.TryRead(out _));
         }
         finally
         {
@@ -289,8 +446,10 @@ public sealed class WatchWorkflowTests : IDisposable
         }
     }
 
-    [Fact]
-    public async Task AReadyFolderRunsWhileAnotherFolderStillHasAnOpenArrival()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AReadyFolderRunsWhileAnotherFolderStillHasAnOpenWriter(bool atStartup)
     {
         if (!OperatingSystem.IsWindows())
             return;
@@ -300,12 +459,23 @@ public sealed class WatchWorkflowTests : IDisposable
             Node("watch-folder", "fast"), Node("copy", "fast-out")], [new(0, 1, "files", "files"), new(2, 3, "files", "files")]);
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var runs = Channel.CreateUnbounded<IReadOnlyDictionary<int, NodeResult>>();
+        using var startupWriter = atStartup ? OpenWriter("slow/unfinished.txt") : null;
+        if (atStartup)
+            File.WriteAllText(PathFor("fast/ready.txt"), "ready");
         var session = Run(graph, runs, stop.Token);
         try
         {
-            using var writer = OpenWriter("slow/unfinished.txt");
-            await Task.Delay(350, stop.Token);
-            File.WriteAllText(PathFor("fast/ready.txt"), "ready");
+            if (!atStartup)
+            {
+                Assert.Empty((await runs.Reader.ReadAsync(stop.Token))[0].Files);
+                Assert.Empty((await runs.Reader.ReadAsync(stop.Token))[2].Files);
+            }
+            using var writer = startupWriter ?? OpenWriter("slow/unfinished.txt");
+            if (!atStartup)
+            {
+                await Task.Delay(350, stop.Token);
+                File.WriteAllText(PathFor("fast/ready.txt"), "ready");
+            }
             var firstRun = await runs.Reader.ReadAsync(stop.Token).AsTask().WaitAsync(TimeSpan.FromSeconds(3));
             Assert.True(!firstRun.TryGetValue(1, out var slow) || slow.IsInactive);
             Assert.Equal("ready.txt", Path.GetFileName(Assert.Single(firstRun[2].Files)));
@@ -359,10 +529,11 @@ public sealed class WatchWorkflowTests : IDisposable
         var session = Run(CopyGraph("input", "output"), runs, stop.Token, () => changed.TrySetResult());
         try
         {
+            Assert.Equal(PathFor("input/existing.txt"), Assert.Single((await runs.Reader.ReadAsync(stop.Token))[0].Files));
             File.Move(PathFor("input/existing.txt"), PathFor("input/renamed.txt"));
             await changed.Task.WaitAsync(stop.Token);
             await Task.Delay(1000, stop.Token);
-            Assert.False(Directory.Exists(PathFor("output")));
+            Assert.Equal("existing.txt", Path.GetFileName(Assert.Single(Directory.GetFiles(PathFor("output")))));
             Assert.False(runs.Reader.TryRead(out _));
 
             File.Move(PathFor("incoming.txt"), PathFor("input/incoming.txt"));
@@ -386,6 +557,7 @@ public sealed class WatchWorkflowTests : IDisposable
         var session = Run(CopyGraph("input", "output"), runs, stop.Token, () => changed.TrySetResult());
         try
         {
+            Assert.Empty((await runs.Reader.ReadAsync(stop.Token))[0].Files);
             File.WriteAllText(PathFor("input/upload.tmp"), "arrival");
             await changed.Task.WaitAsync(stop.Token);
             File.Move(PathFor("input/upload.tmp"), PathFor("input/final.txt"));
@@ -423,6 +595,7 @@ public sealed class WatchWorkflowTests : IDisposable
         IReadOnlyDictionary<int, NodeResult> live;
         try
         {
+            Assert.Empty((await runs.Reader.ReadAsync(stop.Token))[0].Files);
             File.Move(outside, input);
             live = await runs.Reader.ReadAsync(stop.Token);
         }
@@ -796,17 +969,25 @@ public sealed class WatchWorkflowTests : IDisposable
             }
     }
 
-    [Fact]
-    public void WatchPreviewPreservesTheOrdinaryScheduleInsideAnIndependentSubnet()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WatchPreviewPreservesTheOrdinaryScheduleInsideAnIndependentSubnet(bool withLoop)
     {
         Directory.CreateDirectory(PathFor("input"));
         Directory.CreateDirectory(PathFor("static"));
-        File.WriteAllText(PathFor("static/shared.txt"), "static");
+        Directory.CreateDirectory(PathFor("other"));
+        File.WriteAllText(PathFor("static/shared.txt"), "first source");
+        File.WriteAllText(PathFor("other/shared.txt"), "competing source");
         var subnet = new SavedNode(GraphPorts.Subnet, 0, 0, new(), Name: "Independent copies", Network: new(
             [Node("goto", "static"), Node("copy", "shared"), Node("copy", "shared"), Node("copy", "downstream"),
-                new(GraphPorts.Output, 0, 0, new(), Port: new("result", "Result", PortType.Files))],
-            [new(0, 1, "files", "files"), new(0, 2, "files", "files"), new(1, 3, "files", "files"), new(3, 4, "files", GraphPorts.Boundary)]));
-        var graph = new GraphData([Node("watch-folder", "input"), subnet], []);
+                new(GraphPorts.Output, 0, 0, new(), Port: new("result", "Result", PortType.Files)), Node("goto", "other")],
+            [new(0, 1, "files", "files"), new(5, 2, "files", "files"), new(1, 3, "files", "files"), new(3, 4, "files", GraphPorts.Boundary)]));
+        var loop = Guid.NewGuid();
+        SavedNode[] independent = withLoop ? [subnet,
+            new("for-loop-in", 0, 0, new() { ["iterations"] = "0" }, LoopId: loop),
+            new("for-loop-metadata", 0, 0, new(), LoopId: loop), new("for-loop-out", 0, 0, new(), LoopId: loop)] : [subnet];
+        var graph = new GraphData([Node("watch-folder", "input"), .. independent], []);
 
         var preview = WorkflowRunner.Preview(graph, _root, _root, watchPlaceholders: "")[1];
         Assert.Equal(PathFor("downstream/shared.txt"), Assert.Single(preview.Files));
@@ -814,6 +995,13 @@ public sealed class WatchWorkflowTests : IDisposable
         Assert.Empty(preview.Children[2].Files);
         Assert.False(Directory.Exists(PathFor("shared")));
         Assert.False(Directory.Exists(PathFor("downstream")));
+
+        var run = WorkflowRunner.Run(new(independent, []), _root, _root)[0];
+        Assert.Equal(preview.Files, run.Files);
+        Assert.Equal(preview.Children[1].Files, run.Children![1].Files);
+        Assert.Empty(run.Children[2].Files);
+        Assert.Equal("first source", File.ReadAllText(PathFor("shared/shared.txt")));
+        Assert.Equal("first source", File.ReadAllText(PathFor("downstream/shared.txt")));
     }
 
     [Fact]

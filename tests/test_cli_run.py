@@ -85,7 +85,7 @@ class ProjectRunTests(unittest.TestCase):
         self.assertEqual({p.name: p.read_bytes() for p in (self.folder / 'other').iterdir()}, {'other.bin': b'other file'})
         self.assertEqual(before, self.project.read_bytes())
 
-    def test_watch_folder_runs_the_full_saved_selection_only_after_a_new_arrival(self):
+    def test_watch_folder_runs_the_full_saved_selection_at_start_and_on_arrival(self):
         static_output = self.folder / 'static output'
         self.save([node('watch-folder', './input'), node('scan', '.txt'),
                    node('set-placeholder-attribute', 'sample', attribute='Tag', type='String'),
@@ -106,15 +106,20 @@ class ProjectRunTests(unittest.TestCase):
                     lines.put('<process exited>')
                 Thread(target=read_status, daemon=True).start()
                 self.assertEqual('Watching.', lines.get(timeout=10))
-                time.sleep(0.6)
-                self.assertFalse(self.output.exists())
+                initial = self.read_watch_batch(lines)
+                self.assertIn('Copy (node 5): 1 copied.', initial)
+                self.assertEqual({'original.txt': b'original contents'},
+                                 {f.name: f.read_bytes() for f in self.output.iterdir()})
+                self.assertFalse(static_output.exists())
+                # Remove only the copy so a later batch must select and copy the original again.
+                (self.output / 'original.txt').unlink()
                 (self.source / 'new.txt').write_bytes(b'new contents')
+                self.assertIn('Copy (node 5): 2 copied.', self.read_watch_batch(lines))
                 moved = self.folder / 'moved.txt'
                 moved.write_bytes(b'moved contents')
                 moved.rename(self.source / moved.name)
-                deadline = time.monotonic() + 10
-                while time.monotonic() < deadline and not all((self.output / n).exists() for n in ('new.txt', 'moved.txt')):
-                    time.sleep(0.03)
+                later = self.read_watch_batch(lines)
+                self.assertIn('Copy (node 5): 1 copied.', later)
                 self.assertEqual({'original.txt': b'original contents', 'new.txt': b'new contents',
                                   'moved.txt': b'moved contents'},
                                  {f.name: f.read_bytes() for f in self.output.iterdir()})
@@ -146,13 +151,13 @@ class ProjectRunTests(unittest.TestCase):
                     lines.put('<process exited>')
                 Thread(target=read_status, daemon=True).start()
                 self.assertEqual('Watching.', lines.get(timeout=10))
+                self.read_watch_batch(lines)
+                self.assertEqual({'original.txt'}, {item.name for item in self.output.iterdir()})
                 (literal / 'ignored.txt').write_bytes(b'not watched')
                 moved = self.folder / 'arrived.txt'
                 moved.write_bytes(b'arrival')
                 moved.rename(self.source / moved.name)
-                while (status := lines.get(timeout=10)) not in ('Run finished.', 'Run finished with errors.', '<process exited>'):
-                    pass
-                self.assertEqual('Run finished.', status)
+                self.read_watch_batch(lines)
                 self.assertEqual(b'arrival', (self.output / moved.name).read_bytes())
                 self.assertEqual({'original.txt', 'arrived.txt'}, {item.name for item in self.output.iterdir()})
                 self.assertEqual(before, self.project.read_bytes())
@@ -182,8 +187,16 @@ class ProjectRunTests(unittest.TestCase):
                 from queue import Queue
                 from threading import Thread
                 started = Queue()
-                Thread(target=lambda: started.put(process.stdout.readline().rstrip()), daemon=True).start()
+                def read_startup():
+                    for line in process.stdout:
+                        status = line.rstrip()
+                        started.put(status)
+                        if status in ('Run finished.', 'Run finished with errors.'):
+                            break
+                Thread(target=read_startup, daemon=True).start()
                 self.assertEqual('Watching.', started.get(timeout=10))
+                self.read_watch_batch(started)
+                self.assertEqual(b'original contents', (self.output / 'original.txt').read_bytes())
                 self.source.rename(self.folder / 'old input')
                 self.source.mkdir()
                 _, error = process.communicate(timeout=4)
@@ -191,7 +204,7 @@ class ProjectRunTests(unittest.TestCase):
                 self.assertIn('Watch Folder location changed:', error)
                 self.assertIn(str(self.source), error)
                 self.assertIn('Restart the watcher.', error)
-                self.assertFalse(self.output.exists())
+                self.assertEqual({'original.txt'}, {item.name for item in self.output.iterdir()})
             finally:
                 if process.poll() is None:
                     process.kill()
@@ -338,29 +351,89 @@ class ProjectRunTests(unittest.TestCase):
         self.assertEqual(before, self.project.read_bytes())
 
     @unittest.skipUnless(os.name == 'nt', 'Read Property requires Windows')
+    def test_watch_folder_moves_extension_groups_into_unmonitored_children(self):
+        from queue import Empty, Queue
+        from threading import Thread
+
+        existing_child = self.source / 'folder_bin'
+        existing_child.mkdir()
+        preexisting = existing_child / 'do-not-sort.txt'
+        preexisting.write_bytes(b'preexisting child')
+        (self.source / 'initial.bin').write_bytes(b'initial binary')
+        watch = node('watch-folder', './unused')
+        nodes, links = self.extension_sorter_graph(watch, '', r'^\.(.+)$', 'folder_$1')
+        nodes.extend([node('variable', './input'), node('create-folder', ''),
+                      {'kind': 'flatten-groups', 'parameters': {}}])
+        links.remove(link(8, 9, 'value', 'destination'))
+        links.extend([link(12, 0, 'value', 'value'), link(12, 8, 'value', 'base'),
+                      link(8, 13, 'value', 'value'), link(13, 9, 'value', 'destination'),
+                      link(11, 14, 'result', 'groups')])
+        before = self.save(nodes, links, version=4)
+
+        with subprocess.Popen(['dotnet', str(CLI), 'run', str(self.project)], cwd=self.root,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              creationflags=subprocess.CREATE_NEW_PROCESS_GROUP) as process:
+            try:
+                lines = Queue()
+
+                def read_status():
+                    for line in process.stdout:
+                        lines.put(line.rstrip())
+                    lines.put('<process exited>')
+
+                Thread(target=read_status, daemon=True).start()
+                self.assertEqual('Watching.', lines.get(timeout=10))
+                initial = self.read_watch_batch(lines)
+                sorted_original = self.source / 'folder_txt' / self.original.name
+                self.assertIn(f'  {sorted_original}', initial)
+                self.assertIn(f'  {existing_child / "initial.bin"}', initial)
+                self.assertEqual(b'original contents', sorted_original.read_bytes())
+                self.assertEqual(b'initial binary', (existing_child / 'initial.bin').read_bytes())
+                self.assertEqual([], [p.name for p in self.source.iterdir() if p.is_file()])
+                self.assertEqual(b'preexisting child', preexisting.read_bytes())
+                (self.source / 'quiet').mkdir()
+                (existing_child / 'after-start.txt').write_bytes(b'child arrival')
+                with self.assertRaises(Empty):
+                    lines.get(timeout=0.8)
+
+                arrival = self.folder / 'new.bin'
+                arrival.write_bytes(b'new binary')
+                arrival.rename(self.source / arrival.name)
+                log = self.read_watch_batch(lines)
+                self.assertNotIn(f'  {sorted_original}', log)
+                self.assertIn(f'  {existing_child / arrival.name}', log)
+                self.assertEqual(b'original contents', sorted_original.read_bytes())
+                self.assertEqual(b'new binary', (existing_child / arrival.name).read_bytes())
+                self.assertEqual(b'preexisting child', preexisting.read_bytes())
+                self.assertEqual(b'child arrival', (existing_child / 'after-start.txt').read_bytes())
+                self.assertEqual([], [p.name for p in self.source.iterdir() if p.is_file()])
+                with self.assertRaises(Empty):
+                    lines.get(timeout=0.8)
+                self.assertEqual(before, self.project.read_bytes())
+                process.send_signal(signal.CTRL_BREAK_EVENT)
+                self.assertEqual(0, process.wait(timeout=10))
+            finally:
+                if process.poll() is None:
+                    process.kill()
+
+    def read_watch_batch(self, lines):
+        from queue import Empty
+        log = []
+        deadline = time.monotonic() + 5
+        try:
+            while not log or log[-1] not in ('Run finished.', 'Run finished with errors.', '<process exited>'):
+                log.append(lines.get(timeout=max(0, deadline - time.monotonic())))
+        except Empty:
+            self.fail(f'Watch batch did not finish; output: {log!r}')
+        self.assertEqual('Run finished.', log[-1], '\n'.join(log))
+        return log
+
+    @unittest.skipUnless(os.name == 'nt', 'Read Property requires Windows')
     def test_attribute_to_value_moves_each_extension_group_to_its_own_folder(self):
         (self.source / 'second.txt').write_bytes(b'second text')
         (self.source / 'other.bin').write_bytes(b'other binary')
-        template = ROOT / 'src/NodeDir.Core/Templates/Move.ndir'
-        move = json.loads(template.read_text(encoding='utf-8'))['graph']['nodes'][0]
-        loop_id = '2135f368-f392-4fb9-8dc8-171d86d42782'
-
-        def loop(kind, **parameters):
-            return {'kind': kind, 'loopId': loop_id, 'parameters': parameters}
-
-        nodes = [node('goto', './input'), node('read-property', 'System.FileExtension', attribute='Ext', type='String'),
-                 {'kind': 'group-by-attribute', 'parameters': {'attribute': 'Ext'}},
-                 loop('for-each-in', type='File Groups'), loop('for-each-metadata'),
-                 {'kind': 'read-attribute', 'parameters': {'attribute': 'Ext', 'type': 'String'}},
-                 {'kind': 'attribute-to-value', 'parameters': {'index': '0'}},
-                 node('regex-replace', '', pattern=r'^\.', replacement=''),
-                 {'kind': 'build-path', 'parameters': {'base': './output', 'relative': ''}}, move,
-                 node('group', 'Moved'), loop('for-each-out', type='File Groups')]
-        before = self.save(nodes, [link(0, 1), link(1, 2), link(2, 3, 'groups', 'items'), link(3, 5),
-                                   link(5, 6, 'attribute', 'input'), link(6, 7, 'value', 'value'),
-                                   link(7, 8, 'value', 'relative'), link(3, 9, 'files', 'source'),
-                                   link(8, 9, 'value', 'destination'), link(9, 10, 'moved'),
-                                   link(4, 10, 'name', 'value'), link(10, 11, 'groups', 'result')], version=4)
+        nodes, links = self.extension_sorter_graph(node('goto', './input'), './output', r'^\.', '')
+        before = self.save(nodes, links, version=4)
         result = self.run_cli('run', self.project)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertIn('2 succeeded, 0 failed, 0 skipped.', result.stdout)
@@ -369,6 +442,29 @@ class ProjectRunTests(unittest.TestCase):
                           'bin/other.bin': b'other binary'},
                          {p.relative_to(self.output).as_posix(): p.read_bytes() for p in self.output.rglob('*') if p.is_file()})
         self.assertEqual(before, self.project.read_bytes())
+
+    @staticmethod
+    def extension_sorter_graph(source, base, pattern, replacement):
+        template = ROOT / 'src/NodeDir.Core/Templates/Move.ndir'
+        move = json.loads(template.read_text(encoding='utf-8'))['graph']['nodes'][0]
+        loop_id = '2135f368-f392-4fb9-8dc8-171d86d42782'
+
+        def loop(kind, **parameters):
+            return {'kind': kind, 'loopId': loop_id, 'parameters': parameters}
+
+        nodes = [source, node('read-property', 'System.FileExtension', attribute='Ext', type='String'),
+                 {'kind': 'group-by-attribute', 'parameters': {'attribute': 'Ext'}},
+                 loop('for-each-in', type='File Groups'), loop('for-each-metadata'),
+                 {'kind': 'read-attribute', 'parameters': {'attribute': 'Ext', 'type': 'String'}},
+                 {'kind': 'attribute-to-value', 'parameters': {'index': '0'}},
+                 node('regex-replace', '', pattern=pattern, replacement=replacement),
+                 {'kind': 'build-path', 'parameters': {'base': base, 'relative': ''}}, move,
+                 node('group', 'Moved'), loop('for-each-out', type='File Groups')]
+        return nodes, [link(0, 1), link(1, 2), link(2, 3, 'groups', 'items'), link(3, 5),
+                                   link(5, 6, 'attribute', 'input'), link(6, 7, 'value', 'value'),
+                                   link(7, 8, 'value', 'relative'), link(3, 9, 'files', 'source'),
+                                   link(8, 9, 'value', 'destination'), link(9, 10, 'moved'),
+                                   link(4, 10, 'name', 'value'), link(10, 11, 'groups', 'result')]
 
     def test_on_failure_recovers_only_failed_originals_and_skips_inactive_effects(self):
         self.output.mkdir()
@@ -746,6 +842,22 @@ class ProjectRunTests(unittest.TestCase):
         result = self.run_cli('run', self.project)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([file.name for file in self.output.iterdir()], ['z-small.txt'])
+
+    def test_move_can_rename_collisions_without_overwriting(self):
+        template = ROOT / 'src/NodeDir.Core/Templates/Move.ndir'
+        move = json.loads(template.read_text(encoding='utf-8'))['graph']['nodes'][0]
+        self.assertEqual('false', move['parameters']['rename-on-collision'])
+        move['parameters'].update(destination='./output', **{'rename-on-collision': 'true'})
+        self.output.mkdir()
+        (self.output / 'original.txt').write_bytes(b'keep original')
+        (self.output / 'original - Copy.txt').write_bytes(b'keep copy')
+        self.save([node('goto', './input'), move], [link(0, 1, input_port='source')], version=4)
+        result = self.run_cli('run', self.project)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertFalse(self.original.exists())
+        self.assertEqual(b'original contents', (self.output / 'original - Copy (1).txt').read_bytes())
+        self.assertEqual(b'keep original', (self.output / 'original.txt').read_bytes())
+        self.assertEqual(b'keep copy', (self.output / 'original - Copy.txt').read_bytes())
 
     def test_move_uses_embedded_graph_and_reports_only_completed_destinations(self):
         template = ROOT / 'src/NodeDir.Core/Templates/Move.ndir'

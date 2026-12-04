@@ -689,7 +689,7 @@ public sealed class EditorTests
             attribute.Value = "12";
             var effect = move ? graph.AddSaved(SubnetTemplate.Move(), default) : graph.Add("remove");
             if (move)
-                effect.Fields.Single().Value = "out";
+                effect.Fields.Single(field => field.Definition.Id == "destination").Value = "out";
             Assert.True(graph.Connect(goTo.Output, attribute.Input));
             Assert.True(graph.Connect(attribute.Output, effect.Input));
             if (move)
@@ -917,7 +917,7 @@ public sealed class EditorTests
             var watch = graph.Add("watch-folder");
             watch.Value = "input";
             var move = graph.AddSaved(SubnetTemplate.Move(), default);
-            move.Fields.Single().Value = "out";
+            move.Fields.Single(field => field.Definition.Id == "destination").Value = "out";
             Assert.True(graph.Connect(watch.Output, move.Input));
             var result = graph.Capture(folder.FullName, pathBase: folder.FullName, watchPlaceholders: "same.txt")()[move];
             var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
@@ -1083,7 +1083,7 @@ public sealed class EditorTests
             if (builtInMove)
             {
                 effect = graph.AddSaved(NodeDir.Core.SubnetTemplate.Move(), default);
-                effect.Fields.Single().Value = "out";
+                effect.Fields.Single(field => field.Definition.Id == "destination").Value = "out";
                 Assert.True(graph.Connect(source.Output, effect.Input));
             }
             else
@@ -1405,10 +1405,15 @@ public sealed class EditorTests
             window.Show();
             window.UpdateLayout();
             var container = Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(move));
-            var destination = Assert.Single(VisualDescendants(container).OfType<TextBlock>(), label => label.Name == "ParameterLabel");
-            Assert.Equal("DESTINATION FOLDER", destination.Text);
+            var destination = Assert.Single(VisualDescendants(container).OfType<TextBlock>(),
+                label => label.Name == "ParameterLabel" && label.Text == "DESTINATION FOLDER");
+            var collisionToggle = Assert.Single(VisualDescendants(container).OfType<CheckBox>(), box => box.IsVisible &&
+                VisualDescendants(box).OfType<TextBlock>().Any(label => label.Text == "RENAME ON COLLISION"));
+            Assert.Equal(false, collisionToggle.IsChecked);
+            Assert.False(move.Fields.Single(field => field.Definition.Id == "rename-on-collision").Checked);
             Assert.False(OpenParameterMenu(destination).IsOpen);
-            Assert.Null(Assert.Single(VisualDescendants(container).OfType<Grid>(), row => row.Name == "ParameterRow").ContextMenu);
+            Assert.All(VisualDescendants(container).OfType<Grid>().Where(row => row.Name == "ParameterRow"),
+                row => Assert.Null(row.ContextMenu));
             Assert.Contains(VisualDescendants(container).OfType<Connector>(), c => c.DataContext == move.Output && c.IsVisible);
             Assert.Contains(VisualDescendants(container).OfType<Connector>(), c => c.DataContext == move.Fields[0].Port && c.IsVisible);
             container.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0,
@@ -1571,6 +1576,10 @@ public sealed class EditorTests
             Assert.True(toggle.IsChecked);
             run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             PumpUntil(window.Dispatcher, () => label.Text == "Run" && title.Text == "> Watch Folder");
+            File.WriteAllText(Path.Combine(inbox.FullName, "after-kill.txt"), "not copied");
+            var stoppedWindow = Task.Delay(TimeSpan.FromMilliseconds(750));
+            PumpUntil(window.Dispatcher, () => stoppedWindow.IsCompleted);
+            Assert.False(File.Exists(Path.Combine(output, "after-kill.txt")));
         }
         finally
         {
@@ -1622,6 +1631,7 @@ public sealed class EditorTests
         var inbox = folder.CreateSubdirectory("input");
         var output = Path.Combine(folder.FullName, "out");
         var project = Path.Combine(folder.FullName, "Paused.ndir");
+        File.WriteAllText(Path.Combine(inbox.FullName, "before-run.txt"), "already present");
         var graph = new WorkflowGraph();
         var source = graph.Add("watch-folder");
         source.Value = inbox.FullName;
@@ -1643,9 +1653,14 @@ public sealed class EditorTests
             PumpUntil(window.Dispatcher, () => editor.Items.Count == 2);
             editor.SelectedItem = Assert.IsType<WorkflowGraph>(window.DataContext).Nodes[0];
             Assert.False(toggle.IsChecked);
+            Assert.False(Directory.Exists(output));
 
             run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             PumpUntil(window.Dispatcher, () => title.Text.StartsWith("Watching", StringComparison.Ordinal));
+            var copiedBeforeRun = Path.Combine(output, "before-run.txt");
+            PumpUntil(window.Dispatcher, () => File.Exists(copiedBeforeRun));
+            Assert.Equal("already present", File.ReadAllText(copiedBeforeRun));
+            Assert.Empty(list.Items);
             File.WriteAllText(arrived, "arrival");
             PumpUntil(window.Dispatcher, () => File.Exists(Path.Combine(output, "arrived.txt")));
             var previewWindow = Task.Delay(TimeSpan.FromMilliseconds(750));
@@ -1745,9 +1760,10 @@ public sealed class EditorTests
             toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             var oldPreview = list.ItemsSource;
 
-            File.WriteAllText(Path.Combine(inbox.FullName, "arrived.txt"), "arrival");
             PumpUntil(window.Dispatcher, () => message.Text.Contains("Run finished.", StringComparison.Ordinal));
-            Assert.Contains("1 skipped", message.Text);
+            File.WriteAllText(Path.Combine(inbox.FullName, "arrived.txt"), "arrival");
+            PumpUntil(window.Dispatcher, () => message.Text.Contains("1 skipped", StringComparison.Ordinal));
+            Assert.Contains("Run finished.", message.Text);
             Assert.Contains("arrived.txt", message.Text);
             Assert.Contains("already exists", message.Text);
             Assert.Same(oldPreview, list.ItemsSource);
@@ -1795,13 +1811,16 @@ public sealed class EditorTests
             var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
             run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             PumpUntil(window.Dispatcher, () => title.Text.StartsWith("Watching", StringComparison.Ordinal) &&
-                list.Items.Cast<PreviewRow>().Any(row => row.IsPlaceholder));
+                message.Text.Contains("Run finished.", StringComparison.Ordinal));
+            // Replace the startup batch's queued refresh before holding the arrival's post.
+            Assert.IsType<MenuItem>(window.FindName("RunButton")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            PumpUntil(window.Dispatcher, () => list.Items.Cast<PreviewRow>().Any(row => row.IsPlaceholder));
             var oldPreview = list.ItemsSource;
 
             var completed = PostWatchArrival(window.Dispatcher, Path.Combine(inbox.FullName, "arrived.txt"), copied);
             Assert.Equal(DispatcherOperationStatus.Pending, completed.Status);
             completed.Priority = DispatcherPriority.Inactive;
-            Assert.DoesNotContain("Run finished.", message.Text);
+            Assert.DoesNotContain("1 copied", message.Text);
             run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
 
             PumpUntil(window.Dispatcher, () => label.Text == "Run");
@@ -1814,7 +1833,7 @@ public sealed class EditorTests
             PumpUntil(window.Dispatcher, () => title.Text.StartsWith("Watching", StringComparison.Ordinal));
             completed.Priority = DispatcherPriority.Background;
             PumpUntil(window.Dispatcher, () => completed.Status == DispatcherOperationStatus.Completed);
-            Assert.DoesNotContain("Run finished.", message.Text);
+            Assert.DoesNotContain("1 copied", message.Text);
             run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             PumpUntil(window.Dispatcher, () => label.Text == "Run");
         }
@@ -1858,12 +1877,12 @@ public sealed class EditorTests
             var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
             run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             PumpUntil(window.Dispatcher, () => title.Text.StartsWith("Watching", StringComparison.Ordinal) &&
-                list.Items.Cast<PreviewRow>().Any(row => row.IsPlaceholder));
+                list.Items.Cast<PreviewRow>().Any(row => row.IsPlaceholder) && message.Text.Contains("Run finished.", StringComparison.Ordinal));
 
             var completed = PostWatchArrival(window.Dispatcher, Path.Combine(inbox.FullName, "arrived.txt"), copied);
             Assert.Equal(DispatcherOperationStatus.Pending, completed.Status);
             completed.Priority = DispatcherPriority.Inactive;
-            Assert.DoesNotContain("Run finished.", message.Text);
+            Assert.DoesNotContain("1 copied", message.Text);
             if (killFirst)
                 run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             if (edit == "Undo")
@@ -1872,11 +1891,11 @@ public sealed class EditorTests
                 copy.Value = Path.Combine(folder.FullName, "new-output");
 
             PumpUntil(window.Dispatcher, () => label.Text == "Run");
-            Assert.DoesNotContain("Run finished.", message.Text);
+            Assert.DoesNotContain("1 copied", message.Text);
             Assert.Contains("stopped because the graph changed", message.Text);
             completed.Priority = DispatcherPriority.Background;
             PumpUntil(window.Dispatcher, () => completed.Status == DispatcherOperationStatus.Completed);
-            Assert.DoesNotContain("Run finished.", message.Text);
+            Assert.DoesNotContain("1 copied", message.Text);
             Assert.Equal("arrival", File.ReadAllText(copied));
             if (edit == "Undo")
             {
@@ -2001,15 +2020,18 @@ public sealed class EditorTests
             toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
             var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+            var message = Assert.IsType<TextBlock>(window.FindName("PreviewMessage"));
             bool Has(string name) => list.Items.Cast<PreviewRow>().Any(row => row.Name == name);
             run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-            PumpUntil(window.Dispatcher, () => Has("removed.txt"));
+            PumpUntil(window.Dispatcher, () => Has("removed.txt") && message.Text.Contains("2 copied", StringComparison.Ordinal));
+            var copiedSurvivor = Path.Combine(output, "survivor.txt");
+            File.Delete(copiedSurvivor);
             File.Delete(removed);
             PumpUntil(window.Dispatcher, () => !Has("removed.txt") && Has("survivor.txt") && Has("sample.txt"));
             Assert.Equal(" ( Bytes = 4 )", Assert.Single(list.Items.Cast<PreviewRow>(), row => row.Name == "survivor.txt").Suffix);
             File.AppendAllText(survivor, " more");
             PumpUntil(window.Dispatcher, () => list.Items.Cast<PreviewRow>().Any(row => row.Name == "survivor.txt" && row.Suffix == " ( Bytes = 9 )"));
-            Assert.False(Directory.Exists(output));
+            Assert.False(File.Exists(copiedSurvivor));
             toggle.IsChecked = false;
             toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             File.Delete(survivor);
@@ -2384,7 +2406,7 @@ public sealed class EditorTests
             Assert.IsType<MenuItem>(menu.Items[0]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             menu.IsOpen = false;
             Assert.False(sort.ValuePort.IsEditable);
-            Assert.Equal(2, move.Fields.Count);
+            Assert.Equal(3, move.Fields.Count);
             ClickAction(window, "Undo");
             var restoredChild = Assert.IsType<WorkflowGraph>(window.DataContext);
             Assert.NotSame(child, restoredChild);
@@ -2396,7 +2418,7 @@ public sealed class EditorTests
             var restoredRoot = Assert.IsType<WorkflowGraph>(window.DataContext);
             var restoredMove = Assert.Single(restoredRoot.Nodes);
             Assert.Same(redoneChild, restoredMove.Network);
-            Assert.Equal(2, restoredMove.Fields.Count);
+            Assert.Equal(3, restoredMove.Fields.Count);
         }
         finally
         {
@@ -3813,7 +3835,8 @@ public sealed class EditorTests
             var presenter = new ContentPresenter { Content = copy,
                 ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
             Arrange(presenter);
-            var toggle = Assert.Single(VisualDescendants(presenter).OfType<CheckBox>(), box => box.Visibility == Visibility.Visible);
+            var toggle = Assert.Single(VisualDescendants(presenter).OfType<CheckBox>(), box => box.Visibility == Visibility.Visible &&
+                VisualDescendants(box).OfType<TextBlock>().Any(label => label.Text == "PRESERVE RELATIVE PATHS"));
             Assert.Contains(VisualDescendants(toggle).OfType<TextBlock>(), label => label.Text == "PRESERVE RELATIVE PATHS");
             Assert.Equal(false, toggle.IsChecked);
             toggle.SetCurrentValue(ToggleButton.IsCheckedProperty, true);
@@ -4402,7 +4425,7 @@ public sealed class EditorTests
                     Assert.NotNull(Assert.IsType<Image>(caption.FindName("ApplicationIcon")).Source);
                     Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(caption.FindName("TitleText")).FontWeight);
                     var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
-                    Assert.Equal("NodeDir version 0.0.028", message.Text);
+                    Assert.Equal("NodeDir version 0.0.029", message.Text);
                     Assert.Equal(FontWeights.Normal, message.FontWeight);
                     var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
                     Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);

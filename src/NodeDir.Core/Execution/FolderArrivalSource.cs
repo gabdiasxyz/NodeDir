@@ -3,7 +3,7 @@ using System.Threading.Channels;
 
 namespace NodeDir.Core;
 
-// Notifications arm work; existing files are never enumerated at startup or on an idle timer.
+// One initial batch per folder; after that only notifications schedule work.
 internal sealed class FolderArrivalSource : IDisposable
 {
     internal sealed record Folder(int Node, string Display, string Key);
@@ -24,7 +24,9 @@ internal sealed class FolderArrivalSource : IDisposable
     {
         public Folder Folder { get; } = folder;
         public FileIdentity.DirectoryId? Identity { get; } = identity;
+        public bool InitialPending { get; set; } = true;
         public HashSet<string> Arrivals { get; } = new(PathComparer);
+        public bool HasPendingWork => InitialPending || Arrivals.Count > 0;
         public long Version { get; set; }
         public SelectionEntry[]? Previous { get; set; }
     }
@@ -143,7 +145,7 @@ internal sealed class FolderArrivalSource : IDisposable
         while (true)
         {
             Drain(token);
-            if (!_folders.Any(state => state.Arrivals.Count > 0))
+            if (!_folders.Any(state => state.HasPendingWork))
             {
                 if (await _changes.Reader.WaitToReadAsync(token).ConfigureAwait(false))
                     continue;
@@ -156,12 +158,13 @@ internal sealed class FolderArrivalSource : IDisposable
             // Return one selection at a time so it does not sit through another graph run.
             foreach (var state in _folders)
             {
-                if (state.Arrivals.Count == 0)
+                if (!state.HasPendingWork)
                     continue;
                 var version = state.Version;
                 var snapshot = Capture(state, token);
                 var stable = snapshot is not null && state.Previous is { } previous && snapshot.SequenceEqual(previous);
-                if (stable && snapshot is { Length: > 0 })
+                var run = stable && (state.InitialPending || snapshot is { Length: > 0 });
+                if (run)
                     CheckLocation(state);
                 Drain(token);
                 if (version != state.Version)
@@ -169,10 +172,13 @@ internal sealed class FolderArrivalSource : IDisposable
                 state.Previous = snapshot;
                 if (!stable)
                     continue;
+                // Arrivals observed while the initial selection settles are already in that
+                // selection. Consume them here; later notifications schedule a fresh batch.
+                state.InitialPending = false;
                 state.Arrivals.Clear();
                 state.Previous = null;
-                if (snapshot is { Length: > 0 })
-                    return (state.Folder, snapshot.Select(entry => entry.Path).ToArray());
+                if (run)
+                    return (state.Folder, snapshot!.Select(entry => entry.Path).ToArray());
             }
         }
     }
@@ -216,7 +222,7 @@ internal sealed class FolderArrivalSource : IDisposable
             if (ReadAttributes(path) is { } attributes && IsOrdinary(attributes))
                 arrivals.Add(path);
         }
-        if (arrivals.Count == 0)
+        if (!state.InitialPending && arrivals.Count == 0)
             return []; // A directory, link, or vanished file must not activate the workflow.
 
         // Sample the same top-level selection that will be given to the graph. Two matching
