@@ -126,6 +126,54 @@ class ProjectRunTests(unittest.TestCase):
                 if process.poll() is None:
                     process.kill()
 
+    def test_saved_watch_folder_monitors_the_wired_path_not_the_literal(self):
+        from queue import Queue
+        from threading import Thread
+
+        literal = self.folder / 'literal'
+        literal.mkdir()
+        before = self.save([node('watch-folder', './literal'), node('copy', './output'), node('variable', './input')],
+                           [link(2, 0, 'value', 'value'), link(0, 1)], version=4)
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0
+        with subprocess.Popen(['dotnet', str(CLI), 'run', str(self.project)], cwd=self.root,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              creationflags=flags) as process:
+            try:
+                lines = Queue()
+                def read_status():
+                    for line in process.stdout:
+                        lines.put(line.rstrip())
+                    lines.put('<process exited>')
+                Thread(target=read_status, daemon=True).start()
+                self.assertEqual('Watching.', lines.get(timeout=10))
+                (literal / 'ignored.txt').write_bytes(b'not watched')
+                moved = self.folder / 'arrived.txt'
+                moved.write_bytes(b'arrival')
+                moved.rename(self.source / moved.name)
+                while (status := lines.get(timeout=10)) not in ('Run finished.', 'Run finished with errors.', '<process exited>'):
+                    pass
+                self.assertEqual('Run finished.', status)
+                self.assertEqual(b'arrival', (self.output / moved.name).read_bytes())
+                self.assertEqual({'original.txt', 'arrived.txt'}, {item.name for item in self.output.iterdir()})
+                self.assertEqual(before, self.project.read_bytes())
+                process.send_signal(signal.CTRL_BREAK_EVENT if os.name == 'nt' else signal.SIGINT)
+                self.assertEqual(0, process.wait(timeout=10))
+            finally:
+                if process.poll() is None:
+                    process.kill()
+
+    def test_saved_watch_folder_rejects_blank_literals_and_wires(self):
+        for wired in (False, True):
+            with self.subTest(wired=wired):
+                before = self.save([node('watch-folder', './input'), node('variable', ' ')] if wired
+                                   else [node('watch-folder', '')],
+                                   [link(1, 0, 'value', 'value')] if wired else [], version=4)
+                result = self.run_cli('run', self.project)
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn('Enter a folder path for Watch Folder.', result.stderr)
+                self.assertNotIn('Watching.', result.stdout)
+                self.assertEqual(before, self.project.read_bytes())
+
     def test_watch_folder_reports_replacement_while_idle(self):
         self.save([node('watch-folder', './input'), node('copy', './output')], [link(0, 1)], version=4)
         with subprocess.Popen(['dotnet', str(CLI), 'run', str(self.project)], cwd=self.root,
@@ -177,6 +225,24 @@ class ProjectRunTests(unittest.TestCase):
                 self.assertEqual(before, self.project.read_bytes())
         self.assertEqual(b'add this file', incoming.read_bytes())
         self.assertEqual(b'original contents', self.original.read_bytes())
+
+    def test_saved_attribute_presence_recipe_routes_duplicate_rows_and_defaults_missing_values(self):
+        template_path = ROOT / 'src/NodeDir.Core/Templates/SplitByAttributePresence.ndir'
+        template = json.loads(template_path.read_text(encoding='utf-8'))['graph']['nodes'][0]
+        template['parameters']['attribute'] = 'Tag'
+        append = {'kind': 'file-set-operations', 'parameters': {}}
+        before = self.save([node('goto', './input'), node('set-attribute', '', attribute='Tag', type='String'),
+                            append, template, node('default-attribute', 'fallback', attribute='Tag', type='String'),
+                            node('split', 'Tag == fallback'), node('copy', './present'), node('copy', './output')],
+                           [link(0, 1), link(1, 2), link(0, 2, 'files', 'files-b'), link(2, 3),
+                            link(3, 4, 'missing'), link(4, 5), link(3, 6, 'present'), link(5, 7, 'matched')], version=4)
+        result = self.run_cli('run', self.project)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual('', result.stderr)
+        for folder in (self.folder / 'present', self.output):
+            self.assertEqual({'original.txt': b'original contents'}, {p.name: p.read_bytes() for p in folder.iterdir()})
+        self.assertEqual(b'original contents', self.original.read_bytes())
+        self.assertEqual(before, self.project.read_bytes())
 
     def test_go_recursive_saved_recipe_copies_only_files_within_depth(self):
         first = self.source / 'nested' / 'new.txt'
@@ -269,6 +335,39 @@ class ProjectRunTests(unittest.TestCase):
         self.assertIn('original.txt): Failed:', result.stderr)
         self.assertEqual((self.output / 'original.txt').read_bytes(), b'occupied')
         self.assertEqual((self.output / 'success.txt').read_bytes(), b'success')
+        self.assertEqual(before, self.project.read_bytes())
+
+    @unittest.skipUnless(os.name == 'nt', 'Read Property requires Windows')
+    def test_attribute_to_value_moves_each_extension_group_to_its_own_folder(self):
+        (self.source / 'second.txt').write_bytes(b'second text')
+        (self.source / 'other.bin').write_bytes(b'other binary')
+        template = ROOT / 'src/NodeDir.Core/Templates/Move.ndir'
+        move = json.loads(template.read_text(encoding='utf-8'))['graph']['nodes'][0]
+        loop_id = '2135f368-f392-4fb9-8dc8-171d86d42782'
+
+        def loop(kind, **parameters):
+            return {'kind': kind, 'loopId': loop_id, 'parameters': parameters}
+
+        nodes = [node('goto', './input'), node('read-property', 'System.FileExtension', attribute='Ext', type='String'),
+                 {'kind': 'group-by-attribute', 'parameters': {'attribute': 'Ext'}},
+                 loop('for-each-in', type='File Groups'), loop('for-each-metadata'),
+                 {'kind': 'read-attribute', 'parameters': {'attribute': 'Ext', 'type': 'String'}},
+                 {'kind': 'attribute-to-value', 'parameters': {'index': '0'}},
+                 node('regex-replace', '', pattern=r'^\.', replacement=''),
+                 {'kind': 'build-path', 'parameters': {'base': './output', 'relative': ''}}, move,
+                 node('group', 'Moved'), loop('for-each-out', type='File Groups')]
+        before = self.save(nodes, [link(0, 1), link(1, 2), link(2, 3, 'groups', 'items'), link(3, 5),
+                                   link(5, 6, 'attribute', 'input'), link(6, 7, 'value', 'value'),
+                                   link(7, 8, 'value', 'relative'), link(3, 9, 'files', 'source'),
+                                   link(8, 9, 'value', 'destination'), link(9, 10, 'moved'),
+                                   link(4, 10, 'name', 'value'), link(10, 11, 'groups', 'result')], version=4)
+        result = self.run_cli('run', self.project)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn('2 succeeded, 0 failed, 0 skipped.', result.stdout)
+        self.assertEqual([], list(self.source.iterdir()))
+        self.assertEqual({'txt/original.txt': b'original contents', 'txt/second.txt': b'second text',
+                          'bin/other.bin': b'other binary'},
+                         {p.relative_to(self.output).as_posix(): p.read_bytes() for p in self.output.rglob('*') if p.is_file()})
         self.assertEqual(before, self.project.read_bytes())
 
     def test_on_failure_recovers_only_failed_originals_and_skips_inactive_effects(self):

@@ -3088,6 +3088,10 @@ public sealed class EditorTests
     [InlineData("Starts With", "starts-with", false)]
     [InlineData("Ends With", "ends-with", false)]
     [InlineData("Regex Match", "regex-match", false)]
+    [InlineData("Attribute to Value", "attribute-to-value", false)]
+    [InlineData("Has Attribute", "has-attribute", false)]
+    [InlineData("Default Attribute", "default-attribute", false)]
+    [InlineData("Split by Attribute Presence", "template:split-by-attribute-presence", true)]
     [InlineData("Rename Attribute", "rename-attribute", false)]
     [InlineData("Any True", "any-true", false)]
     [InlineData("All True", "template:all-true", true)]
@@ -3125,12 +3129,41 @@ public sealed class EditorTests
             if (subnet)
             {
                 Assert.True(card.Network!.Nodes.Count >= 3);
-                Assert.Equal(iconId is "template:all-true" or "template:is-blank" ? PortType.Boolean : PortType.String, card.Output.Type);
+                Assert.Equal(iconId switch
+                {
+                    "template:all-true" or "template:is-blank" => PortType.Boolean,
+                    "template:split-by-attribute-presence" => PortType.Files,
+                    _ => PortType.String
+                }, card.Output.Type);
+            }
+            if (iconId == "template:split-by-attribute-presence")
+            {
+                Assert.Equal(new[] { "present", "missing" }, card.Outputs.Select(port => port.Id));
+                Assert.All(card.Outputs, port => Assert.Equal(PortType.Files, port.Type));
+                Assert.Contains(card.Network!.Nodes, node => node.Definition.Id == "has-attribute");
+                Assert.Contains(card.Network!.Nodes, node => node.Definition.Id == "split");
+                var title = new ContentPresenter { Content = card, ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
+                var name = FindParameterField(title, "ATTRIBUTE NAME");
+                Assert.Equal("Attribute", name.Text);
+                name.Text = "Tag";
+                Assert.Equal("Tag", Assert.Single(graph.CaptureData().Nodes).Parameters["attribute"]);
+                name.Text = "Attribute";
+            }
+            else if (iconId == "has-attribute")
+            {
+                Assert.Equal(PortType.Boolean, Assert.Single(card.Outputs, port => port.Id == "present").Type);
+                Assert.Equal(PortType.Files, card.Output.Type);
+            }
+            else if (iconId == "default-attribute")
+            {
+                Assert.Equal(PortType.Files, card.Output.Type);
+                Assert.Equal(PortType.String, card.InputPort("value")!.Type);
+                Assert.Equal("FALLBACK", card.Fields.Single(field => field.Definition.Id == "value").Definition.Label);
             }
         }
         finally
         {
-            if (window.DataContext is WorkflowGraph { Nodes.Count: > 0 })
+            while (window.DataContext is WorkflowGraph { Nodes.Count: > 0 } && ActionItem(window, "Undo").IsEnabled)
                 ClickAction(window, "Undo");
             window.Close();
         }
@@ -3174,6 +3207,76 @@ public sealed class EditorTests
         finally
         {
             ClickAction(window, "Undo");
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Fact]
+    public Task AttributeToValueRetypesItsConnectorOnRewireAndReload() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-attribute-index-");
+        var window = new MainWindow { ShowActivated = false, Left = -10000, Top = -10000 };
+        try
+        {
+            var initial = new WorkflowGraph();
+            initial.Add("read-attribute", new Point(10, 20));
+            var number = initial.Add("read-attribute", new Point(10, 180));
+            number.Fields.Single(field => field.Definition.Id == "type").Value = "Number";
+            var boolean = initial.Add("read-attribute", new Point(10, 340));
+            boolean.Fields.Single(field => field.Definition.Id == "type").Value = "Boolean";
+            initial.Add("attribute-to-value", new Point(240, 20));
+            initial.Add("regex-replace", new Point(470, 20));
+            initial.Add("add", new Point(470, 180));
+            initial.Add("not", new Point(470, 340));
+            var path = Path.Combine(folder.FullName, "attribute.ndir");
+            ProjectFile.Save(path, initial, new(AutomaticPreview: false), folder.FullName);
+            window.OpenProject(path);
+            window.Show();
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var extract = graph.Nodes[3];
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            PumpUntil(window.Dispatcher, () => editor.ConnectionCompletedCommand is not null &&
+                editor.ItemContainerGenerator.ContainerFromItem(extract) is not null);
+            var command = Assert.IsAssignableFrom<ICommand>(editor.ConnectionCompletedCommand);
+            var connector = BoundConnector(editor, extract.Output);
+            Assert.Equal("0", Assert.Single(extract.Fields).Value);
+            Assert.Equal(PortType.Number, extract.InputPort("index")!.Type);
+
+            Wire(graph.Nodes[0].OutputPort("attribute")!, extract.Input);
+            Assert.Equal(PortType.String, extract.Output.Type);
+            Wire(extract.Output, graph.Nodes[4].ValuePort);
+            Wire(graph.Nodes[1].OutputPort("attribute")!, extract.Input);
+            Assert.Equal(PortType.Number, extract.Output.Type);
+            Assert.Single(graph.Links);
+            Assert.Same(connector, BoundConnector(editor, extract.Output));
+            Wire(extract.Output, graph.Nodes[5].ValuePort);
+            Wire(graph.Nodes[2].OutputPort("attribute")!, extract.Input);
+            Assert.Equal(PortType.Boolean, extract.Output.Type);
+            Assert.Single(graph.Links);
+            Assert.Same(connector, BoundConnector(editor, extract.Output));
+            Wire(extract.Output, graph.Nodes[6].ValuePort);
+            foreach (var node in graph.Nodes.Take(3))
+                Assert.False(command.CanExecute(((object)node.Output, (object?)extract.Input)));
+
+            ClickAction(window, "Save");
+            var restored = ProjectFile.Load(path).Graph;
+            Assert.Equal(PortType.Boolean, restored.Nodes[3].Output.Type);
+            Assert.Equal(2, restored.Links.Count);
+            Assert.True(restored.Disconnect(restored.Nodes[3].Input));
+            Assert.Equal(PortType.String, restored.Nodes[3].Output.Type);
+            Assert.Empty(restored.Links);
+
+            void Wire(NodePort from, NodePort to)
+            {
+                (object, object?) connection = (from, to);
+                Assert.True(command.CanExecute(connection));
+                command.Execute(connection);
+            }
+        }
+        finally
+        {
+            ClickAction(window, "Save");
             window.Close();
             folder.Delete(recursive: true);
         }
@@ -3278,7 +3381,7 @@ public sealed class EditorTests
                 !node.Id.StartsWith("for-loop-", StringComparison.Ordinal))
             .Concat(NodePaletteCatalog.LoopEntries).Select(node => node.Id)
             .Concat([SubnetTemplate.MovePaletteId, SubnetTemplate.HasFilesPaletteId, SubnetTemplate.FindDuplicatesPaletteId,
-                SubnetTemplate.GoRecursivePaletteId, "template:is-blank", "template:all-true", "template:append-text",
+                SubnetTemplate.GoRecursivePaletteId, "template:split-by-attribute-presence", "template:is-blank", "template:all-true", "template:append-text",
                 "template:prepend-text", "template:trim-whitespace"]);
         var folders = NodePaletteCatalog.Folders;
         Assert.Equal(expected.Order(StringComparer.Ordinal),
@@ -3735,6 +3838,46 @@ public sealed class EditorTests
         }
         finally
         {
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Fact]
+    public Task WatchFolderPathConnectorDisablesTheLiteralAndBrowseUntilDisconnected() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-watch-field-");
+        var window = new MainWindow();
+        try
+        {
+            var project = Path.Combine(folder.FullName, "watch.ndir");
+            ProjectFile.Save(project, new WorkflowGraph(), new(AutomaticPreview: false), folder.FullName);
+            window.OpenProject(project);
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var watch = graph.Add(NodeKind.WatchFolder);
+            var source = graph.Add("variable");
+            var card = new ContentPresenter { Content = watch, ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
+            var field = FindParameterField(card, "FOLDER PATH");
+            var browse = Assert.Single(VisualDescendants(card).OfType<Button>(), button => Equals(button.Content, "Browse…"));
+            var port = Assert.Single(watch.Inputs);
+            Assert.Equal(PortType.String, port.Type);
+            Assert.Single(VisualDescendants(card).OfType<WireConnector>(), connector => connector.Visibility == Visibility.Visible && ReferenceEquals(port, connector.DataContext));
+            Assert.Equal("", field.Text);
+            Assert.True(field.IsEnabled && browse.IsEnabled);
+            field.Text = folder.FullName;
+            Assert.True(graph.Connect(source.Output, port));
+            Assert.False(field.IsEnabled || browse.IsEnabled);
+            ClickAction(window, "Save");
+            var loaded = ProjectFile.Load(project).Graph;
+            Assert.Equal("value", Assert.Single(loaded.Links).To.Id);
+            Assert.Equal(folder.FullName, loaded.Nodes[0].Value);
+            graph.Disconnect(port);
+            Assert.True(field.IsEnabled && browse.IsEnabled);
+            Assert.Equal(folder.FullName, field.Text);
+        }
+        finally
+        {
+            ClickAction(window, "Save");
             window.Close();
             folder.Delete(recursive: true);
         }
@@ -4259,7 +4402,7 @@ public sealed class EditorTests
                     Assert.NotNull(Assert.IsType<Image>(caption.FindName("ApplicationIcon")).Source);
                     Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(caption.FindName("TitleText")).FontWeight);
                     var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
-                    Assert.Equal("NodeDir version 0.0.027", message.Text);
+                    Assert.Equal("NodeDir version 0.0.028", message.Text);
                     Assert.Equal(FontWeights.Normal, message.FontWeight);
                     var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
                     Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);

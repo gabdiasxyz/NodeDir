@@ -86,13 +86,18 @@ internal static class FileAttributeValues
         return result.ToString().Trim();
     }
 
-    public static IComparable? ReadTyped(IComparable? value, PortType type, string name, string file) => value switch
+    public static bool IsCompatible(IComparable value, PortType type) => type switch
     {
-        null => null,
-        string text when type == PortType.String => text,
-        DateTime date when type == PortType.String => TypedValue.Format(date),
-        decimal number when type == PortType.Number => number,
-        bool flag when type == PortType.Boolean => flag,
-        _ => throw new FormatException($"Attribute '{name}' on '{Path.GetFileName(file)}' is not {type}. Use Convert to change its type.")
+        PortType.String => value is string or DateTime,
+        PortType.Number => value is decimal,
+        PortType.Boolean => value is bool,
+        _ => false
     };
+
+    public static IComparable? ReadTyped(IComparable? value, PortType type, string name, string file)
+    {
+        if (value is not null && !IsCompatible(value, type))
+            throw new FormatException($"Attribute '{name}' on '{Path.GetFileName(file)}' is not {type}. Use Convert to change its type.");
+        return value is DateTime date ? TypedValue.Format(date) : value;
+    }
 }

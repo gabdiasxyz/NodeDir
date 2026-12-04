@@ -6,6 +6,7 @@ public static class SubnetTemplate
     public const string MovePaletteId = "template:" + MoveTemplateId;
     public const string HasFilesTemplateId = "has-files";
     public const string HasFilesPaletteId = "template:" + HasFilesTemplateId;
+    public const string SplitByAttributePresencePaletteId = "template:split-by-attribute-presence";
     public const string FindDuplicatesTemplateId = "find-duplicates";
     public const string FindDuplicatesPaletteId = "template:" + FindDuplicatesTemplateId;
     public const string GoRecursiveTemplateId = "go-recursive";
@@ -27,6 +28,8 @@ public static class SubnetTemplate
     {
         new Template(MovePaletteEntry, "Move"),
         new Template(HasFilesPaletteEntry, "HasFiles"),
+        new Template(new(SplitByAttributePresencePaletteId, "Split by Attribute Presence", "Separate files with a named attribute from those without it",
+            PortType.Files, PortType.Files, [], _ => throw new InvalidOperationException("Insert the subnet template first.")), "SplitByAttributePresence"),
         new Template(FindDuplicatesPaletteEntry, "FindDuplicates"),
         new Template(GoRecursivePaletteEntry, "GoRecursive"),
         Condition("is-blank", "Is Blank", "Check whether text is empty or contains only whitespace", "IsBlank"),

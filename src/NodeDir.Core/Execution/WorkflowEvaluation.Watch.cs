@@ -1,0 +1,114 @@
+namespace NodeDir.Core;
+
+internal sealed partial class WorkflowEvaluation
+{
+    private sealed record WatchPath((string Folder, string Key)? Location, string? Error = null, bool Deferred = false);
+
+    internal static FolderArrivalSource.Folder[] ArmWatchFolders(GraphData graph, string defaultFolder, string pathBase,
+        int[] indices, CancellationToken token)
+    {
+        var resolver = new WorkflowEvaluation(defaultFolder, pathBase, execute: true, token);
+        var plan = resolver.ResolveWatchPaths(graph);
+        return indices.Select(index =>
+        {
+            var (folder, key) = plan.Nodes[index].WatchPath!.Location!.Value;
+            return new FolderArrivalSource.Folder(index, folder, key);
+        }).ToArray();
+    }
+
+    private Plan ResolveWatchPaths(GraphData graph)
+    {
+        // Use a private, pre-event snapshot. In Preview, suppliers themselves must
+        // follow Preview read policy; only real startup inputs (not display overrides) apply.
+        var preview = !execute;
+        _preview = preview ? new(_keys) : null;
+        var plan = Compile(graph, token, conditional: true, includePreviewParameters: false, resolvingWatchPaths: true);
+        ResolveNetwork(new(plan, watchStartup: true));
+        return plan;
+
+        void ResolveNetwork(Scope scope)
+        {
+            for (var index = 0; index < scope.Plan.Nodes.Length; index++)
+            {
+                token.ThrowIfCancellationRequested();
+                var data = scope.Plan.Nodes[index];
+                if (data.Child is not null)
+                    ResolveNetwork(scope.Child(index));
+                if (data.Node.Kind != WatchFolderNode.Id)
+                    continue;
+                try
+                {
+                    var operand = scope.Source(index, WatchFolderNode.Folder) is { } source
+                        ? ResolveWatchOperand(source) : data.Node.Parameters[WatchFolderNode.Folder];
+                    data.WatchPath = new(WatchFolderNode.ResolveFolder(operand, pathBase, preview));
+                }
+                catch (Exception error) when (preview && IsFileError(error))
+                {
+                    data.WatchPath = new(null, error.Message, error is PreviewDeferredException);
+                }
+            }
+        }
+    }
+
+    private static IEnumerable<(string Folder, string Key)> WatchPaths(Plan plan)
+    {
+        foreach (var data in plan.Nodes)
+        {
+            if (data.WatchPath?.Location is { } location)
+                yield return location;
+            if (data.Child is { } child)
+                foreach (var nested in WatchPaths(child))
+                    yield return nested;
+        }
+    }
+
+    private string ResolveWatchOperand(Request source)
+    {
+        // Preflight just the requested value and its activation dependencies. A named
+        // subnet export can provide a path without opening any of its other terminals.
+        var pending = new Stack<Request>();
+        var seen = new HashSet<Request>();
+        var gate = source with { Kind = RequestKind.Gate };
+        pending.Push(gate);
+        pending.Push(source);
+        while (pending.TryPop(out var request))
+        {
+            token.ThrowIfCancellationRequested();
+            if (!seen.Add(request))
+                continue;
+            ValidateWatchRequest(request);
+            foreach (var dependency in EffectDependencies(request))
+                pending.Push(dependency);
+        }
+
+        Resolve(gate);
+        if (gate.Active)
+            Resolve(source);
+        if (source.Scope.Values.TryGetValue((source.Node, source.Port!), out var signal))
+        {
+            var result = signal.Result;
+            if (result.PreviewDeferred)
+                throw new PreviewDeferredException($"Watch Folder FOLDER PATH could not be resolved: {result.Error ?? LocalPreviewOnly}");
+            if (result.Error is { } error)
+                throw WatchOperandError($"could not be resolved: {error}");
+            if (result.Series is not null)
+                throw WatchOperandError("requires a scalar String, not a per-file series.");
+            if (gate.Active && !gate.Uncertain && !result.IsInactive && !result.HasLocalPreviewValues && result.Scalar is { } scalar)
+                return scalar;
+        }
+        throw WatchOperandError("requires a complete scalar String value before monitoring can start.");
+    }
+
+    private static void ValidateWatchRequest(Request request)
+    {
+        var data = request.Scope.Plan.Nodes[request.Node];
+        if (data.Node.Kind == WatchFolderNode.Id)
+            throw WatchOperandError("cannot depend on a Watch Folder trigger.");
+        if (request.Scope.Plan.Owners.ContainsKey(request.Node))
+            throw WatchOperandError("cannot depend on a loop iteration.");
+        if (request.Kind == RequestKind.Value && data.Child is null && (data.Definition.HasEffects || data.Definition.ReportsNotice))
+            throw WatchOperandError($"cannot depend on the effectful node '{data.Definition.Name}'.");
+    }
+
+    private static IOException WatchOperandError(string detail) => new($"Watch Folder FOLDER PATH {detail}");
+}

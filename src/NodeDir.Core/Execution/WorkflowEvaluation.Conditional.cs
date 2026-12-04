@@ -13,7 +13,7 @@ internal sealed partial class WorkflowEvaluation
         return network.Results;
     }
 
-    private IReadOnlyDictionary<int, NodeResult> PreviewWatchEvents(GraphData graph, Plan plan, int[] triggers, bool hasRouting)
+    private IReadOnlyDictionary<int, NodeResult> PreviewWatchEvents(GraphData graph, Plan plan, int[] triggers, bool hasRouting, Plan watchPaths)
     {
         var eventResults = new Dictionary<int, NodeResult>();
         var eventNodes = new HashSet<int>();
@@ -32,7 +32,7 @@ internal sealed partial class WorkflowEvaluation
         ResetSimulation();
         var results = standalone.Count == 0 ? [] : hasRouting
             ? RunConditional(new(plan), standalone.Contains)
-            : Run(Compile(graph, token), new Dictionary<string, Signal>(), standalone.Contains).Results;
+            : Run(Compile(graph, token, watchPaths: watchPaths), new Dictionary<string, Signal>(), standalone.Contains).Results;
         foreach (var (index, result) in eventResults)
             if (HasActiveOutput(plan.Nodes[index], result) || !results.ContainsKey(index))
                 results[index] = result;
@@ -197,7 +197,14 @@ internal sealed partial class WorkflowEvaluation
         bool? active = true;
         var uncertain = false;
         List<MutationAncestry?>? dependencies = execute || probeOnly ? null : [];
-        if (data.Node.Kind == WatchFolderNode.Id && scope.EventNodes is { } eventNodes && !eventNodes.Contains(index))
+        if (request.StartupExport is { } export)
+        {
+            yield return export;
+            dependencies?.Add(export.ObservedGate);
+            active = export.Activation;
+            uncertain = export.Uncertain;
+        }
+        else if (data.Node.Kind == WatchFolderNode.Id && scope.EventNodes is { } eventNodes && !eventNodes.Contains(index))
             active = false;
         else if (output != NodeGate)
         {
@@ -448,6 +455,11 @@ internal sealed partial class WorkflowEvaluation
 
     private IEnumerable<Request> EffectDependencies(Request request)
     {
+        if (request.StartupExport is { } export)
+        {
+            yield return export;
+            yield break;
+        }
         var (scope, index, port, kind) = request;
         var data = scope.Plan.Nodes[index];
         if (kind == RequestKind.Value)
@@ -515,6 +527,14 @@ internal sealed partial class WorkflowEvaluation
     {
         var (scope, index, output, _) = request;
         var data = scope.Plan.Nodes[index];
+        if (scope.WatchStartup)
+            ValidateWatchRequest(request); // Keep the no-effects invariant at the evaluation boundary too.
+        if (request.StartupExport is { } export)
+        {
+            yield return export;
+            scope.Values.Add((index, output!), export.Scope.Exports[output!]);
+            yield break;
+        }
         yield return new(scope, index, NodeGate, RequestKind.Gate);
         var gateAncestry = scope.GateAncestry.GetValueOrDefault((index, NodeGate));
         if (!scope.IsActive(index, NodeGate))
@@ -747,6 +767,18 @@ internal sealed partial class WorkflowEvaluation
 
     private readonly record struct Request(Scope Scope, int Node, string? Port = null, RequestKind Kind = RequestKind.Value)
     {
+        // A named startup request follows the export boundary, not the subnet's
+        // aggregate activation or its sibling terminals.
+        public Request? StartupExport
+        {
+            get
+            {
+                if (!Scope.WatchStartup || Port is not { Length: > 0 } || Scope.Plan.Nodes[Node].Child is null)
+                    return null;
+                var child = Scope.Child(Node);
+                return new(child, child.OutputNodes[Port], Kind == RequestKind.Value ? null : NodeGate, Kind);
+            }
+        }
         public bool? Activation => Kind == RequestKind.Probe ? Scope.ProbeGates[(Node, Port!)] : Active;
         public bool Active => Scope.IsActive(Node, Port!);
         public MutationAncestry? ObservedGate => Kind == RequestKind.Gate ? Scope.GateAncestry.GetValueOrDefault((Node, Port!)) : null;
@@ -755,7 +787,7 @@ internal sealed partial class WorkflowEvaluation
     }
 
     private sealed class Scope(Plan plan, Scope? parent = null, int parentIndex = -1, Scope? outer = null,
-        LoopScope? iteration = null, int? watchNode = null, Scope? basis = null)
+        LoopScope? iteration = null, int? watchNode = null, Scope? basis = null, bool watchStartup = false)
     {
         public HashSet<int>? EventNodes { get; } = watchNode is { } root ? EventReach(plan, [root])
             : parent?.EventNodes is { } parentNodes ? EventReach(plan, BoundarySeeds(plan, parent, parentIndex, parentNodes)) : null;
@@ -805,6 +837,8 @@ internal sealed partial class WorkflowEvaluation
         public LoopScope? OwnsLoopOut(int node) => Iteration is null && Plan.Owners.GetValueOrDefault(node) is { } loop && loop.Out == node ? loop : null;
         public Dictionary<int, Scope> Children { get; } = [];
         public HashSet<int> OpenSubnets { get; } = basis is null ? [] : new(basis.OpenSubnets);
+
+        public bool WatchStartup { get; } = watchStartup || parent?.WatchStartup == true;
 
         public IEnumerable<int> DemandedTerminals(string? output) => Terminals.Where(node =>
         {

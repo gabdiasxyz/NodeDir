@@ -10,6 +10,356 @@ public sealed class AttributeTests : IDisposable
     public void Dispose() => _folder.Delete(recursive: true);
 
     [Theory]
+    [InlineData("String", "")]
+    [InlineData("Number", "0")]
+    [InlineData("Boolean", "false")]
+    public void HasAttributeDistinguishesPresentFalsyValuesFromMissingOccurrences(string type, string literal)
+    {
+        var path = FileIn("input", "file.txt");
+        var graph = new GraphData([
+            Source("input"), Set("Tag", type, literal), Node("file-set-operations"),
+            Node("has-attribute", ("attribute", "tAG")), Node("has-attribute", ("attribute", "Name"))
+        ], [FileLink(0, 1), FileLink(1, 2), new(0, 2, "files", "files-b"), FileLink(2, 3), FileLink(3, 4)]);
+
+        foreach (var results in new[] { WorkflowRunner.Preview(graph, Folder, Folder), WorkflowRunner.Run(graph, Folder, Folder) })
+        {
+            Assert.Equal(new[] { path, path }, results[3].Files);
+            var series = results[3].Ports["present"].Series!;
+            Assert.Equal(new IComparable?[] { true, false }, series.Rows.Select(row => row.Value));
+            Assert.Equal(results[3].FileOccurrences!, series.Rows.Select(row => row.FileOccurrence));
+            Assert.Equal(new IComparable?[] { false, false }, results[4].Ports["present"].Series!.Rows.Select(row => row.Value));
+        }
+    }
+
+    [Theory]
+    [InlineData("String", "", "fallback", "fallback")]
+    [InlineData("Number", "0", "2.5", 2.5)]
+    [InlineData("Boolean", "false", "true", true)]
+    public void DefaultAttributeFillsOnlyMissingOccurrences(string type, string literal, string fallback, object expected)
+    {
+        var path = FileIn("input", "file.txt");
+        var graph = new GraphData([
+            Source("input"), Set("Other", literal: "preserved"), Set("Tag", type, literal), Node("file-set-operations"),
+            Node("default-attribute", ("attribute", "tAG"), ("type", type), ("value", fallback)), Read("Tag", type)
+        ], [FileLink(0, 1), FileLink(1, 2), FileLink(2, 3), new(1, 3, "files", "files-b"), FileLink(3, 4), FileLink(4, 5)]);
+
+        foreach (var results in new[] { WorkflowRunner.Preview(graph, Folder, Folder), WorkflowRunner.Run(graph, Folder, Folder) })
+        {
+            Assert.Null(results[4].Error);
+            Assert.Equal(new[] { path, path }, results[4].Files);
+            Assert.Equal(results[3].FileOccurrences!, results[4].FileOccurrences!);
+            Assert.Equal(results[3].FileRoots!, results[4].FileRoots!);
+            Assert.Equal("preserved", results[4].AttributeAt("Other", 1));
+            Assert.Null(results[3].AttributeAt("Tag", 1));
+            var values = results[5].Ports["attribute"].Series!.Rows;
+            Assert.Equal(literal, values[0].DisplayValue);
+            Assert.Equal(expected is double number ? (object)(decimal)number : expected, values[1].Value);
+        }
+        Assert.Equal("file.txt", File.ReadAllText(path));
+        Assert.Equal(path, Assert.Single(Directory.GetFiles(Folder, "*", SearchOption.AllDirectories)));
+    }
+
+    [Fact]
+    public void DefaultAttributePreservesRawDatePropertiesAsCompatibleStrings()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        var file = FileIn("input", "file.txt");
+        var graph = new GraphData([Source("input"), Node("read-property", ("value", "System.DateModified"),
+            ("attribute", "Modified")), Node("file-set-operations"),
+            Node("default-attribute", ("attribute", "Modified"), ("type", "String"), ("value", "unknown")), Read("Modified")],
+            [FileLink(0, 1), FileLink(1, 2), new(0, 2, "files", "files-b"), FileLink(2, 3), FileLink(3, 4)]);
+
+        foreach (var results in new[] { WorkflowRunner.Preview(graph, Folder, Folder), WorkflowRunner.Run(graph, Folder, Folder) })
+        {
+            var date = Assert.IsType<DateTime>(results[1].AttributeAt("Modified", 0));
+            var expected = Assert.Single(results[1].Ports["attribute"].Series!.Rows).Value;
+            Assert.Null(results[3].Error);
+            Assert.Equal(new[] { file, file }, results[3].Files);
+            Assert.Equal(date, Assert.IsType<DateTime>(results[3].AttributeAt("Modified", 0)));
+            Assert.Equal("unknown", results[3].AttributeAt("Modified", 1));
+            Assert.Equal(new IComparable?[] { expected, "unknown" }, results[4].Ports["attribute"].Series!.Rows.Select(row => row.Value));
+        }
+    }
+
+    [Fact]
+    public void DefaultAttributeDiagnosesIncompatibleExistingValues()
+    {
+        var path = FileIn("input", "file.txt");
+        var results = Preview([Source("input"), SetTag("0"), Node("default-attribute", ("attribute", "Tag"),
+            ("type", "Number"), ("value", "1"))], [FileLink(0, 1), FileLink(1, 2)]);
+
+        Assert.Contains("Attribute 'Tag' on 'file.txt' is not Number", results[2].Error);
+        Assert.Equal("0", results[1].AttributeAt("Tag", 0));
+        Assert.Equal("file.txt", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void DefaultAttributePreservesCopiedSourceProvenance()
+    {
+        var path = FileIn("input", "file.txt");
+        var target = Path.Combine(Folder, "output", "file.txt");
+        var graph = new GraphData([Source("input"), Node("copy", ("value", "output")),
+            Node("default-attribute", ("attribute", "Tag"), ("type", "String"), ("value", "new"))],
+            [FileLink(0, 1), new(1, 2, "copied-sources", "files")]);
+
+        var preview = WorkflowRunner.Preview(graph, Folder, Folder);
+        Assert.False(File.Exists(target));
+        var run = WorkflowRunner.Run(graph, Folder, Folder);
+        foreach (var results in new[] { preview, run })
+        {
+            var source = results[1].Ports["copied-sources"];
+            var result = results[2];
+            Assert.Equal(path, Assert.Single(result.Files));
+            Assert.Equal(target, result.RelatedFiles![path]);
+            Assert.Same(source.CopyWitnesses, result.CopyWitnesses);
+            Assert.Null(source.AttributeAt("Tag", 0));
+            Assert.Equal("new", result.AttributeAt("Tag", 0));
+        }
+        Assert.Equal("file.txt", File.ReadAllText(target));
+        Assert.Equal("file.txt", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void AttributePresenceRoutesWatchSamplesWithoutTaggingRealFiles()
+    {
+        var real = FileIn("input", "same.txt");
+        var recipe = SubnetTemplate.Instantiate(SubnetTemplate.SplitByAttributePresencePaletteId);
+        recipe.Parameters["attribute"] = "Tag";
+        var graph = new GraphData([Node("watch-folder", ("value", "input")),
+            Node("set-placeholder-attribute", ("attribute", "Tag"), ("type", "String"), ("value", "")),
+            Node("placeholder-visibility", ("value", "false")), recipe,
+            Node("default-attribute", ("attribute", "Tag"), ("type", "String"), ("value", "fallback"))],
+            [FileLink(0, 1), FileLink(1, 2), FileLink(2, 3), new(3, 4, "missing", "files")]);
+
+        var preview = WorkflowRunner.Preview(graph, Folder, Folder, watchPlaceholders: "same.txt");
+        var present = preview[3].Ports["present"];
+        Assert.Equal(real, Assert.Single(present.Files));
+        Assert.True(present.IsPlaceholderAt(0));
+        Assert.False(present.IsFileVisibleAt(0));
+        Assert.Equal("", present.AttributeAt("Tag", 0));
+        Assert.Equal(real, Assert.Single(preview[4].Files));
+        Assert.False(preview[4].IsPlaceholderAt(0));
+        Assert.Equal("fallback", preview[4].AttributeAt("Tag", 0));
+
+        var inbox = Path.GetDirectoryName(real)!;
+        var run = new WorkflowEvaluation(Folder, Folder, execute: true, default,
+            watch: new(0, new NodeResult([real]).WithFileRoot(inbox), [new FileEntryKeys().GetFolderKey(inbox)])).Evaluate(graph);
+        Assert.Empty(run[3].Ports["present"].Files);
+        Assert.Equal(real, Assert.Single(run[3].Ports["missing"].Files));
+        Assert.Equal("fallback", run[4].AttributeAt("Tag", 0));
+    }
+
+    [Fact]
+    public void HasAttributeCannotRouteAnotherSelectionOfTheSameDuplicatePaths()
+    {
+        FileIn("input", "file.txt");
+        var graph = new GraphData([Source("input"), SetTag(""), Node("file-set-operations"), Node("file-set-operations"),
+            Node("has-attribute", ("attribute", "Tag")), Node("split", ("value", ""))],
+            [FileLink(0, 1), FileLink(1, 2), new(0, 2, "files", "files-b"), FileLink(0, 3), new(1, 3, "files", "files-b"),
+                FileLink(2, 4), FileLink(3, 5), new(4, 5, "present", "condition")]);
+        foreach (var results in new[] { WorkflowRunner.Preview(graph, Folder, Folder), WorkflowRunner.Run(graph, Folder, Folder) })
+        {
+            Assert.Contains("No unambiguous Boolean row", results[5].Error);
+            Assert.Empty(results[5].Files);
+        }
+    }
+
+    [Fact]
+    public void PresenceSplitAndDefaultKeepBranchLocalFilesInspectionOnly()
+    {
+        var original = FileIn("input", "original.txt");
+        var recipe = SubnetTemplate.Instantiate(SubnetTemplate.SplitByAttributePresencePaletteId);
+        var graph = new GraphData([Source("input"), Rename("^original$", "renamed"), recipe,
+            Node("default-attribute", ("attribute", "Attribute"), ("type", "String"), ("value", "fallback")),
+            Node("copy", ("value", "output"))], [FileLink(0, 1), FileLink(0, 2), new(2, 3, "missing", "files"), FileLink(3, 4)]);
+
+        var preview = WorkflowRunner.Preview(graph, Folder, Folder);
+        Assert.Equal(original, Assert.Single(preview[3].Files));
+        Assert.True(preview[2].Ports["missing"].HasLocalPreviewValues);
+        Assert.True(preview[3].HasLocalPreviewValues);
+        Assert.True(preview[4].PreviewDeferred);
+        Assert.True(File.Exists(original));
+        Assert.Empty(WorkflowRunner.Run(graph, Folder, Folder)[3].Files);
+        Assert.True(File.Exists(Path.Combine(Folder, "input", "renamed.txt")));
+        Assert.False(Directory.Exists(Path.Combine(Folder, "output")));
+    }
+
+    [Theory]
+    [InlineData(PortType.String, "", 1)]
+    [InlineData(PortType.String, "123", 2)]
+    [InlineData(PortType.Number, "0", 1)]
+    [InlineData(PortType.Number, "1.25", 2)]
+    [InlineData(PortType.Boolean, "false", 1)]
+    [InlineData(PortType.Boolean, "true", 2)]
+    public void AttributeToValueExtractsADefaultIndexAsAConcreteScalar(PortType type, string value, int count)
+    {
+        for (var i = 0; i < count; i++)
+            FileIn("input", $"file{i}.txt");
+        var graph = new GraphData([Source("input"), Set("Tag", type.ToString(), value), Read("Tag", type.ToString()),
+            Node("attribute-to-value"), Node("null")],
+            [new(3, 4, "value", "input"), new(2, 3, "attribute", "input"), FileLink(1, 2), FileLink(0, 1)]);
+        var path = Path.Combine(Folder, "extract.ndir");
+        ProjectFile.Save(path, graph, new(), Folder);
+        (graph, _, _) = ProjectFile.Load(path);
+        Assert.Equal(type, GraphPorts.ResolveInferredTypes(graph)[3]);
+        Assert.Equal(type, GraphPorts.ResolveInferredTypes(graph)[4]);
+        foreach (var results in new[] { WorkflowRunner.Preview(graph, Folder, Folder), WorkflowRunner.Run(graph, Folder, Folder) })
+        {
+            Assert.Null(results[3].Error);
+            Assert.Equal(value, results[3].Scalar);
+            Assert.Null(results[3].Series);
+            Assert.Null(results[3].ScalarName);
+            Assert.Equal(value, results[4].Scalar);
+        }
+    }
+
+    [Theory]
+    [InlineData("0", false, "a.txt")]
+    [InlineData("0", true, "b.txt")]
+    [InlineData("1", false, "b.txt")]
+    [InlineData("1", true, "a.txt")]
+    public void AttributeToValueByIndexFollowsIncomingSeriesOrder(string index, bool descending, string expected)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        FileIn("input", "b.txt");
+        FileIn("input", "a.txt");
+        var graph = new GraphData([Source("input"), Node("sort", ("value", "System.FileName"), ("descending", descending ? "true" : "false")),
+            ReadProperty("FileName", "Tag"), Read("Tag"), Node("attribute-to-value", ("index", index))],
+            [FileLink(0, 1), FileLink(1, 2), FileLink(2, 3), new(3, 4, "attribute", "input")]);
+        Assert.Equal(expected, WorkflowRunner.Preview(graph, Folder, Folder)[4].Scalar);
+        Assert.Equal(expected, WorkflowRunner.Run(graph, Folder, Folder)[4].Scalar);
+    }
+
+    [Theory]
+    [InlineData("0", "empty", "empty")]
+    [InlineData("0", "missing", "missing value")]
+    [InlineData("2", "missing", "out of range")]
+    [InlineData("1.5", "missing", "zero-based whole number")]
+    [InlineData("-1", "missing", "zero-based whole number")]
+    [InlineData("0", "scalar", "per-file attribute series")]
+    [InlineData("0", "unwired", "per-file attribute series")]
+    public void AttributeToValueDiagnosesInvalidSeriesSelections(string index, string scenario, string reason)
+    {
+        NodeResult? input = scenario switch
+        {
+            "unwired" => null,
+            "scalar" => new([], Scalar: "a scalar"),
+            "empty" => new([]) { Series = new("Tag", []) },
+            _ => new([]) { Series = new("Tag", [new("first.txt", null), new("second.txt", "")]) }
+        };
+        var result = NodeRegistry.Get("attribute-to-value").Evaluate(new(Folder, Folder,
+            new Dictionary<string, string> { ["index"] = index }, input, null, default));
+        Assert.Null(result.Scalar);
+        Assert.Contains(reason, result.Error);
+    }
+
+    [Fact]
+    public void AttributeToValueCountsMissingRowsButDoesNotRequireUnselectedValues()
+    {
+        var result = NodeRegistry.Get("attribute-to-value").Evaluate(new(Folder, Folder,
+            new Dictionary<string, string> { ["index"] = "1" },
+            new([]) { Series = new("Tag", [new("first.txt", null), new("second.txt", "")]) }, null, default));
+        Assert.Null(result.Error);
+        Assert.Equal("", result.Scalar);
+    }
+
+    [Fact]
+    public void AttributeToValueDoesNotUseWatchSamplesToChooseARealDestination()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        var file = FileIn("input", "real.txt");
+        var graph = new GraphData([Node("watch-folder", ("value", "input")), ReadProperty("Stem", "Tag"), Read("Tag"),
+            Node("attribute-to-value"), Node("copy", ("value", "unused"))],
+            [FileLink(0, 1), FileLink(1, 2), new(2, 3, "attribute", "input"), new(3, 4, "value", "value"), FileLink(0, 4)]);
+        var preview = WorkflowRunner.Preview(graph, Folder, Folder, watchPlaceholders: "sample.txt");
+        Assert.Contains(preview[2].Ports["attribute"].Series!.Rows, row => row.IsPlaceholder && Equals(row.Value, "sample"));
+        Assert.Equal("real", preview[3].Scalar);
+        var destination = Path.Combine(Folder, "real", Path.GetFileName(file));
+        Assert.Equal(destination, Assert.Single(preview[4].Files.Where((_, row) => !preview[4].IsPlaceholderAt(row))));
+        Assert.False(File.Exists(destination));
+        Assert.False(Directory.Exists(Path.Combine(Folder, "sample")));
+        var input = Path.Combine(Folder, "input");
+        var run = new WorkflowEvaluation(Folder, Folder, execute: true, default,
+            watch: new(0, new NodeResult([file]).WithFileRoot(input), [new FileEntryKeys().GetFolderKey(input)])).Evaluate(graph);
+        Assert.Equal(preview[3].Scalar, run[3].Scalar);
+        Assert.Equal(destination, Assert.Single(run[4].Files));
+        Assert.Equal("real.txt", File.ReadAllText(destination));
+        Assert.False(Directory.Exists(Path.Combine(Folder, "sample")));
+    }
+
+    [Fact]
+    public void AttributeToValueDoesNotEmitAScalarForPlaceholderOnlySeries()
+    {
+        var result = NodeRegistry.Get("attribute-to-value").Evaluate(new(Folder, Folder,
+            new Dictionary<string, string>(),
+            new([]) { Series = new("Tag", [new("sample.txt", "sample") { IsPlaceholder = true }]) }, new(), default));
+        Assert.Null(result.Scalar);
+        Assert.True(result.PreviewDeferred);
+    }
+
+    [Fact]
+    public void AttributeToValueDoesNotAuthorizeEffectsFromABranchLocalSeries()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        var original = FileIn("input", "original.txt");
+        FileIn("payload", "payload.txt");
+        var graph = new GraphData([Source("input"), Rename("^original$", "renamed"), ReadProperty("Stem", "Tag"), Read("Tag"),
+            Node("attribute-to-value"), Source("payload"), Node("copy", ("value", "unused"))],
+            [FileLink(0, 1), FileLink(0, 2), FileLink(2, 3), new(3, 4, "attribute", "input"),
+                new(4, 6, "value", "value"), FileLink(5, 6)]);
+        var preview = WorkflowRunner.Preview(graph, Folder, Folder);
+        Assert.Equal("original", preview[4].Scalar);
+        Assert.True(preview[4].HasLocalPreviewValues);
+        Assert.True(preview[6].PreviewDeferred);
+        Assert.Empty(preview[6].Files);
+        Assert.True(File.Exists(original));
+        var run = WorkflowRunner.Run(graph, Folder, Folder);
+        Assert.Null(run[4].Scalar);
+        Assert.Empty(run[6].Files);
+        Assert.False(Directory.Exists(Path.Combine(Folder, "original")));
+        Assert.True(File.Exists(Path.Combine(Folder, "input", "renamed.txt")));
+    }
+
+    [Fact]
+    public void AttributeToValuePreservesInactiveAndDeferredInputs()
+    {
+        FileIn("input", "file.txt");
+        var inactive = new GraphData([Source("input"), Node("branch", ("condition", "false")), Read("Tag"), Node("attribute-to-value")],
+            [FileLink(0, 1), new(1, 2, "true", "files"), new(2, 3, "attribute", "input")]);
+        Assert.True(WorkflowRunner.Preview(inactive, Folder, Folder)[3].IsInactive);
+        Assert.True(WorkflowRunner.Run(inactive, Folder, Folder)[3].IsInactive);
+
+        var deferred = new GraphData([Source("input"), Node("copy", ("value", "out")), Node("read-text", ("attribute", "Text")), Node("attribute-to-value")],
+            [FileLink(0, 1), FileLink(1, 2), new(2, 3, "text", "input")]);
+        var preview = WorkflowRunner.Preview(deferred, Folder, Folder)[3];
+        Assert.True(preview.PreviewDeferred);
+        Assert.Null(preview.Scalar);
+        Assert.Equal("file.txt", WorkflowRunner.Run(deferred, Folder, Folder)[3].Scalar);
+    }
+
+    [Fact]
+    public void AttributeToValueTakesAWiredScalarIndexButRejectsAnIndexSeries()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        FileIn("input", "a.txt");
+        FileIn("input", "b.txt");
+        var graph = new GraphData([Source("input"), Sort(), ReadProperty("Name", "Tag"), Read("Tag"), Node("attribute-to-value"),
+            Node("variable", ("value", "1")) with { VariableType = PortType.Number }, Set("NumberTag", "Number", "1"), Read("NumberTag", "Number")],
+            [FileLink(0, 1), FileLink(1, 2), FileLink(2, 3), new(3, 4, "attribute", "input"), new(5, 4, "value", "index"),
+                FileLink(0, 6), FileLink(6, 7)]);
+        Assert.Equal("b.txt", WorkflowRunner.Run(graph, Folder, Folder)[4].Scalar);
+        graph.Links[4] = new(7, 4, "attribute", "index");
+        var invalid = WorkflowRunner.Run(graph, Folder, Folder)[4];
+        Assert.Contains("requires a scalar value", invalid.Error);
+        Assert.Null(invalid.Scalar);
+    }
+
+    [Theory]
     [InlineData(PortType.String, "001")]
     [InlineData(PortType.Number, "1.25")]
     [InlineData(PortType.Boolean, "true")]

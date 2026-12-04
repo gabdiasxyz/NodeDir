@@ -28,11 +28,7 @@ public static class WatchWorkflow
         if (indices.Length == 0)
             throw new InvalidDataException("This project does not contain Watch Folder.");
         WorkflowEvaluation.ValidateWatchStructure(graph, indices, token);
-        var folders = indices.Select(index =>
-        {
-            var (folder, key) = WatchFolderNode.ResolveFolder(graph.Nodes[index].Parameters[WatchFolderNode.Folder], pathBase, preview: false);
-            return new FolderArrivalSource.Folder(index, folder, key);
-        }).ToArray();
+        var folders = WorkflowEvaluation.ArmWatchFolders(graph, defaultFolder, pathBase, indices, token);
         if (folders.Select(folder => folder.Key).Distinct(StringComparer.OrdinalIgnoreCase).Count() != folders.Length)
             throw new InvalidDataException("Use only one Watch Folder per physical folder.");
         var watched = folders.Select(folder => folder.Key).ToArray();
