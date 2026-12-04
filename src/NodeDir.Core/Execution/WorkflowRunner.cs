@@ -17,11 +17,11 @@ public static class WorkflowRunner
     public static string DefaultFolder => Path.GetPathRoot(Environment.SystemDirectory) ?? Path.GetFullPath("/");
 
     public static IReadOnlyDictionary<int, NodeResult> Run(GraphData graph, string defaultFolder, string pathBase,
-        CancellationToken cancellationToken = default, Action<WorkflowNotice>? reportNotice = null)
+        CancellationToken cancellationToken = default, Action<WorkflowNotice>? reportNotice = null, DebugFileJournal? journal = null)
             {
                 if (WatchWorkflow.ContainsWatcher(graph))
                     throw new InvalidOperationException("Start Watch Folder with WatchWorkflow.RunAsync.");
-                return new WorkflowEvaluation(defaultFolder, pathBase, execute: true, cancellationToken, reportNotice).Evaluate(graph);
+                return new WorkflowEvaluation(defaultFolder, pathBase, execute: true, cancellationToken, reportNotice, journal: journal).Evaluate(graph);
             }
 
     public static IReadOnlyDictionary<int, NodeResult> Preview(GraphData graph, string defaultFolder, string pathBase,

@@ -13,7 +13,7 @@
             { "kind": "input", "x": 0, "y": 240, "parameters": {}, "port": { "id": "value", "label": "JSON Value (quote strings)", "type": "String",
               "parameter": { "id": "value", "label": "JSON Value (quote strings)", "type": "String", "defaultValue": "null", "multiline": true } } },
             { "kind": "edit-json", "x": 260, "y": 0, "parameters": { "field": "", "value": "null" } },
-            { "kind": "replace-text", "x": 530, "y": 0, "parameters": {} },
+            { "kind": "replace-text", "x": 530, "y": 0, "parameters": { "skip-unchanged": "true" } },
             { "kind": "output", "x": 800, "y": 0, "parameters": {}, "port": { "id": "files", "label": "Files", "type": "Files" } }
           ],
           "links": [

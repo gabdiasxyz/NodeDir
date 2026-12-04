@@ -17,7 +17,7 @@ public static class WatchWorkflow
 
     public static async Task RunAsync(GraphData graph, string defaultFolder, string pathBase, Action started,
         Action<IReadOnlyDictionary<int, NodeResult>, IReadOnlyList<WorkflowNotice>> onRun, CancellationToken token,
-        Action? onFolderChanged = null)
+        Action? onFolderChanged = null, DebugFileJournal? journal = null)
     {
         graph.Validate();
         if (graph.Nodes.Any(node => node.Network is { } child && ContainsWatcher(child)))
@@ -43,8 +43,9 @@ public static class WatchWorkflow
             var selection = new NodeResult(files).WithFileRoot(folder.Display);
             var notices = new List<WorkflowNotice>();
             var result = new WorkflowEvaluation(defaultFolder, pathBase, true, token, notices.Add,
-                new WatchRun(folder.Node, selection, watched)).Evaluate(graph);
+                new WatchRun(folder.Node, selection, watched), journal: journal).Evaluate(graph);
             onRun(result, notices);
+            if (journal?.Failure is not null) return;
         }
     }
 }

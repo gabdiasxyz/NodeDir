@@ -10,7 +10,7 @@ namespace NodeDir.Desktop;
 
 public partial class MainWindow
 {
-    private static readonly string ShortcutPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+    private static readonly string DefaultShortcutPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "NodeDir", "hotkeys.json");
     private static readonly (string Id, string Name, Key Key, ModifierKeys Modifiers)[] Actions =
     [
@@ -22,10 +22,12 @@ public partial class MainWindow
         ("Undo", "Undo", Key.Z, ModifierKeys.Control), ("Redo", "Redo", Key.Z, ModifierKeys.Control | ModifierKeys.Alt),
         ("Collapse", "Collapse into Subnet", Key.G, ModifierKeys.Control),
         ("Fit", "Fit Graph", Key.F, ModifierKeys.Control), ("Preview", "Run Preview", Key.F5, ModifierKeys.None),
+        ("DebugMode", "Debug Mode", Key.D, ModifierKeys.Control | ModifierKeys.Shift),
         ("Preferences", "Preferences", Key.None, ModifierKeys.None), ("Hotkeys", "Hotkeys", Key.None, ModifierKeys.None),
         ("AddNode", "Add Node", Key.Tab, ModifierKeys.None), ("About", "About", Key.None, ModifierKeys.None)
     ];
-    private Dictionary<string, Shortcut> _shortcuts = LoadShortcuts();
+    private readonly string _shortcutPath;
+    private Dictionary<string, Shortcut> _shortcuts;
     private WatchFolderPlaceholderPreferences _watchFolderPlaceholderPreferences;
 
     private void MenuAction(object sender, RoutedEventArgs e)
@@ -36,7 +38,7 @@ public partial class MainWindow
 
     private async void ExecuteAction(string action)
     {
-        if (_running || (_dragEdit is not null && action != "AddNode"))
+        if (_running || CloseEditsLocked || (_dragEdit is not null && action != "AddNode"))
             return;
         switch (action)
         {
@@ -44,7 +46,10 @@ public partial class MainWindow
             case "Open": OpenProjects(); break;
             case "Save": if (_active is { } tab) SaveProject(tab); break;
             case "SaveAs": if (_active is { } copy) SaveProject(copy, saveAs: true); break;
-            case "SaveSubnet": SaveSubnet(); break;
+            case "SaveSubnet":
+                if (_projects.Any(project => project.DebugPending)) ReportErrors("Save Subnet", ["Undo pending Debug Mode file operations before saving."]);
+                else SaveSubnet();
+                break;
             case "AddSubnet": AddSubnet(); break;
             case "Close": CloseProject(); break;
             case "Quit": Close(); break;
@@ -58,16 +63,17 @@ public partial class MainWindow
             case "AddNode": OpenNodePalette(Mouse.GetPosition(Editor)); break;
             case "Fit": Editor.FitToScreen(); break;
             case "Preview": await RefreshPreview(explicitlyRequested: true); break;
+            case "DebugMode": await ToggleDebug(); break;
             case "Preferences": ShowPreferences(); break;
             case "Hotkeys": ShowHotkeys(); break;
             case "PropertyReference": new PropertyReferenceWindow(this).ShowDialog(); break;
-            case "About": MessageDialog.Inform(this, "About NodeDir", "NodeDir version 0.0.030"); break;
+            case "About": MessageDialog.Inform(this, "About NodeDir", "NodeDir version 0.0.031"); break;
         }
     }
 
     private void HandleKey(object sender, KeyEventArgs e)
     {
-        if (_running || e.IsRepeat)
+        if (_running || CloseEditsLocked || e.IsRepeat)
             return;
         var key = ReadKey(e);
         if (key is { Key: Key.Escape, Modifiers: ModifierKeys.None } && !NodePalette.IsOpen &&
@@ -97,6 +103,8 @@ public partial class MainWindow
             MainMenu.IsKeyboardFocusWithin || TitleBar.IsKeyboardFocusWithin || !(Editor.IsKeyboardFocusWithin || Editor.IsMouseOver))) ||
             (graphAction && (editing || !Editor.IsKeyboardFocusWithin || Editor.IsDragging)) ||
             (historyAction && (editing || Editor.IsDragging || NodePalette.IsOpen)) ||
+            (action == "DebugMode" && (_active is null || _active.DebugRestoring || editing ||
+                e.OriginalSource is ComboBox || Editor.IsDragging || NodePalette.IsOpen)) ||
             (editing && key.Modifiers == ModifierKeys.None) ||
             (action == "Delete" && e.OriginalSource is Nodify.Connector))
             return;
@@ -115,6 +123,7 @@ public partial class MainWindow
         form.ProjectOptions.IsEnabled = tab is not null;
         form.UndoDepth.Text = _undoDepth.ToString();
         form.PlaceholderFiles.Text = _watchFolderPlaceholderPreferences.WatchFolderPlaceholders;
+        form.DebugCache.Text = _watchFolderPlaceholderPreferences.MaxDebugCacheMiB.ToString();
         var preferences = _watchFolderPlaceholderPreferences;
         var depth = _undoDepth;
         var dialog = new SettingsDialog(this, "Project Preferences", form, 510, primary: "Save",
@@ -145,9 +154,14 @@ public partial class MainWindow
                 form.ShowError("Enter a non-negative whole number for Undo Depth.", form.UndoDepth);
                 return false;
             }
+            if (!int.TryParse(form.DebugCache.Text, out var cacheMiB) || cacheMiB <= 0)
+            {
+                form.ShowError("Enter a positive whole number for Max Debug Cache (MiB).", form.DebugCache);
+                return false;
+            }
             try
             {
-                preferences = new(WatchWorkflow.NormalizePlaceholders(form.PlaceholderFiles.Text));
+                preferences = new(WatchWorkflow.NormalizePlaceholders(form.PlaceholderFiles.Text), cacheMiB);
                 if (preferences != _watchFolderPlaceholderPreferences)
                     preferences.Save();
                 return true;
@@ -227,10 +241,11 @@ public partial class MainWindow
             return;
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(ShortcutPath)!);
-            Core.ProjectFile.WriteAtomically(ShortcutPath, JsonSerializer.Serialize(values));
+            Directory.CreateDirectory(Path.GetDirectoryName(_shortcutPath)!);
+            Core.ProjectFile.WriteAtomically(_shortcutPath, JsonSerializer.Serialize(values));
             _shortcuts = values;
             UpdateShortcutLabels();
+            ShowPreview();
         }
         catch (Exception error) when (IsDocumentError(error)) { ReportError("Hotkeys", error); }
         return;
@@ -253,15 +268,15 @@ public partial class MainWindow
             ? default : new Shortcut(key, Keyboard.Modifiers);
     }
 
-    private static Dictionary<string, Shortcut> LoadShortcuts()
+    private static Dictionary<string, Shortcut> LoadShortcuts(string path)
     {
         var defaults = Actions.ToDictionary(a => a.Id, a => new Shortcut(a.Key, a.Modifiers));
         try
         {
-            if (!File.Exists(ShortcutPath) || JsonSerializer.Deserialize<Dictionary<string, Shortcut>>(File.ReadAllText(ShortcutPath)) is not { } saved)
+            if (!File.Exists(path) || JsonSerializer.Deserialize<Dictionary<string, Shortcut>>(File.ReadAllText(path)) is not { } saved)
                 return defaults;
             var applied = defaults.ToDictionary(p => p.Key, p => saved.TryGetValue(p.Key, out var value) && Enum.IsDefined(value.Key) ? value : p.Value);
-            foreach (var added in new[] { "Collapse", "Cut", "Undo", "Redo" })
+            foreach (var added in new[] { "Collapse", "Cut", "Undo", "Redo", "DebugMode" })
                 if (!saved.ContainsKey(added) && applied.Any(p => p.Key != added && p.Value == applied[added]))
                     applied[added] = default;
             var assignments = applied.Values.Where(v => v.Key != Key.None).ToArray();

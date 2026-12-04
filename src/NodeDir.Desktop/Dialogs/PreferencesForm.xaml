@@ -40,6 +40,15 @@
                          HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" />
                 <TextBlock Text="Comma-separated file names for Preview only. Applies to all projects." Style="{StaticResource SectionHelp}" Margin="0,5,0,0" />
             </StackPanel>
+            <StackPanel Margin="0,18,0,0">
+                <TextBlock Text="Debug Mode" Style="{StaticResource SectionTitle}" />
+                <DockPanel HorizontalAlignment="Left" Margin="0,3,0,4">
+                    <Label x:Name="DebugCacheLabel" Content="Max Debug Cache (MiB)" Target="{Binding ElementName=DebugCache}" Padding="0,0,12,0" VerticalAlignment="Center" />
+                    <TextBox x:Name="DebugCache" Width="80" Style="{DynamicResource DialogInput}"
+                             AutomationProperties.LabeledBy="{Binding ElementName=DebugCacheLabel}" />
+                </DockPanel>
+                <TextBlock Text="Local setting for new Debug Mode sessions. Original files are retained beside affected files until you undo the file operations." Style="{StaticResource SectionHelp}" />
+            </StackPanel>
             <TextBlock x:Name="ValidationError" Foreground="Salmon" Visibility="Collapsed" Margin="0,10,0,0" TextWrapping="Wrap" />
         </StackPanel>
     </ScrollViewer>

@@ -873,7 +873,7 @@ public sealed class EditorTests
             set.Fields.Single(field => field.Definition.Id == "attribute").Value = "Edited";
             set.Value = replacement;
             var writer = graph.Add("replace-text");
-            writer.Fields.Single().Value = "Edited";
+            writer.Fields.Single(field => field.Definition.Id == "attribute").Value = "Edited";
             Assert.True(graph.Connect(goTo.Output, set.Input));
             Assert.True(graph.Connect(set.Output, writer.Input));
             var path = Path.Combine(folder.FullName, "editing.ndir");
@@ -1479,7 +1479,8 @@ public sealed class EditorTests
             var status = Assert.IsType<TextBlock>(window.FindName("PreviewStatus"));
             var canvas = Assert.IsType<Grid>(editor.Parent);
             var primary = Assert.IsType<SolidColorBrush>(window.FindResource("Surface")).Color;
-            Assert.Equal(primary, Assert.IsType<SolidColorBrush>(run.Background).Color);
+            var frame = Assert.IsType<Border>(window.FindName("RunSplitFrame"));
+            Assert.Equal(primary, Assert.IsType<SolidColorBrush>(frame.Background).Color);
             var card = Assert.IsType<Border>(Assert.IsType<DataTemplate>(window.FindResource("GraphNode")).LoadContent());
             Assert.Equal(primary, Assert.IsType<SolidColorBrush>(card.Background).Color);
             Assert.Equal(new Thickness(1.125), card.BorderThickness);
@@ -1487,7 +1488,7 @@ public sealed class EditorTests
             canvas.Arrange(new Rect(0, 0, 800, 500));
             PumpUntil(window.Dispatcher, () => editor.Items.Contains(source));
             editor.SelectedItem = source;
-            Assert.InRange(run.TranslatePoint(new Point(run.ActualWidth, 0), canvas).X, 776, 799);
+            Assert.InRange(frame.TranslatePoint(new Point(frame.ActualWidth, 0), canvas).X, 776, 799);
             Assert.InRange(run.TranslatePoint(new Point(), canvas).Y, 1, 24);
             Assert.True(toggle.TranslatePoint(new Point(toggle.ActualWidth, 0), canvas).X < run.TranslatePoint(new Point(), canvas).X);
             Assert.InRange(run.ActualWidth, 80, 90);
@@ -1523,6 +1524,586 @@ public sealed class EditorTests
             folder.Delete(recursive: true);
         }
     });
+
+    [Fact]
+    public Task DebugControlSharesOneRunFrameAndSlidesMenuBelowChevron() => RunOnSta(() =>
+    {
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences()) { ShowActivated = false };
+        try
+        {
+            window.Show();
+            window.UpdateLayout();
+            var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
+            var options = Assert.IsType<Button>(window.FindName("RunOptionsButton"));
+            var indicator = Assert.IsAssignableFrom<FrameworkElement>(window.FindName("RunDebugIndicator"));
+            var chevron = Assert.IsAssignableFrom<FrameworkElement>(window.FindName("RunOptionsChevron"));
+            var frame = Assert.IsType<Border>(window.FindName("RunSplitFrame"));
+            var divider = Assert.IsType<Border>(window.FindName("RunSplitDivider"));
+
+            Assert.Equal(34, frame.ActualHeight);
+            Assert.True(frame.CornerRadius.TopLeft > 0 && frame.BorderThickness.Left > 0);
+            Assert.Equal(new CornerRadius(), divider.CornerRadius);
+            Assert.Equal(1, divider.ActualWidth);
+            Assert.False(divider.IsHitTestVisible);
+            Assert.Equal(Brushes.Transparent, run.Background);
+            Assert.Equal(Brushes.Transparent, options.Background);
+            Assert.True(options.ActualWidth < 28 && options.Focusable && run.Focusable);
+            var left = Assert.IsType<Border>(run.Template.FindName("Segment", run)).CornerRadius;
+            var right = Assert.IsType<Border>(options.Template.FindName("Segment", options)).CornerRadius;
+            Assert.True(left.TopLeft > 0 && left.BottomLeft > 0 && left.TopRight == 0 && left.BottomRight == 0);
+            Assert.True(right.TopRight > 0 && right.BottomRight > 0 && right.TopLeft == 0 && right.BottomLeft == 0);
+            Assert.Null(window.FindName("RunDebugOutline"));
+            Assert.Equal(Visibility.Collapsed, indicator.Visibility);
+            Assert.Equal(Visibility.Visible, chevron.Visibility);
+
+            var menu = options.ContextMenu;
+            var item = Assert.IsType<MenuItem>(Assert.Single(menu.Items));
+            var frameBrush = frame.BorderBrush;
+            var optionsPlate = Assert.IsType<Border>(options.Template.FindName("Segment", options));
+            var runPlate = Assert.IsType<Border>(run.Template.FindName("Segment", run));
+            var runBackground = runPlate.Background;
+            var optionsBackground = optionsPlate.Background;
+            var debugStatus = Assert.IsType<TextBlock>(window.FindName("PreviewDebugStatus"));
+            Assert.Equal(Visibility.Collapsed, debugStatus.Visibility);
+            options.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(window.Dispatcher, () => menu.IsOpen && PresentationSource.FromVisual(menu) is not null && menu.ActualWidth > 0 &&
+                Equals(options.Tag, "RunOptionsOpen"));
+            Assert.Same(menu.Background, optionsPlate.Background);
+            Assert.Same(runBackground, runPlate.Background);
+            Assert.Equal(0, optionsPlate.CornerRadius.BottomRight);
+            Assert.Equal(0, frame.CornerRadius.BottomRight);
+            var menuStart = menu.PointToScreen(new Point());
+            var arrowBottom = options.PointToScreen(new Point(0, options.ActualHeight - 1));
+            Assert.InRange(menuStart.X - arrowBottom.X, -2, 2);
+            Assert.InRange(menuStart.Y - arrowBottom.Y, -1, 1);
+            Assert.Equal(PopupAnimation.None, Assert.IsType<Popup>(LogicalTreeHelper.GetParent(menu)).PopupAnimation);
+            var menuPlate = Assert.IsType<Border>(menu.Template.FindName("RunMenuPlate", menu));
+            Assert.Equal(0, menuPlate.CornerRadius.TopLeft);
+            var slide = Assert.IsType<TranslateTransform>(menuPlate.RenderTransform);
+            Assert.Equal(SystemParameters.ClientAreaAnimation, slide.HasAnimatedProperties);
+            PumpUntil(window.Dispatcher, () => slide.Y == 0);
+            Assert.InRange(menu.ActualHeight, 28, 40);
+            Assert.Equal(Color.FromRgb(43, 43, 43), Assert.IsType<SolidColorBrush>(menu.Background).Color);
+            Assert.Equal(0, menu.BorderThickness.Left);
+            var label = Assert.IsType<TextBlock>(window.FindName("RunProjectLabel"));
+            Assert.Equal(label.FontSize, item.FontSize);
+            Assert.Equal(FontWeights.Normal, item.FontWeight);
+            var menuRow = Assert.IsType<Border>(item.Template.FindName("DebugMenuRow", item));
+            var shortcut = Assert.IsType<TextBlock>(item.Template.FindName("DebugShortcutLabel", item));
+            Assert.Equal("Ctrl+Shift+D", shortcut.Text);
+            Assert.True(shortcut.IsVisible);
+            Assert.Equal(8, menuRow.Padding.Left);
+            Assert.Equal(menuRow.Padding.Left, menuRow.Padding.Right);
+            var glyph = Assert.IsType<System.Windows.Shapes.Path>(item.Template.FindName("DebugBugGlyph", item));
+            var inactiveStroke = glyph.Stroke;
+            var peer = new System.Windows.Automation.Peers.MenuItemAutomationPeer(item);
+            var toggleProvider = Assert.IsAssignableFrom<System.Windows.Automation.Provider.IToggleProvider>(
+                peer.GetPattern(System.Windows.Automation.Peers.PatternInterface.Toggle));
+            Assert.Equal(System.Windows.Automation.ToggleState.Off, toggleProvider.ToggleState);
+
+            item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Assert.Equal(System.Windows.Automation.ToggleState.On, toggleProvider.ToggleState);
+            Assert.Equal("Debug Mode on", System.Windows.Automation.AutomationProperties.GetItemStatus(options));
+            Assert.NotEqual(inactiveStroke, glyph.Stroke);
+            Assert.Equal(Visibility.Visible, indicator.Visibility);
+            Assert.Equal(Visibility.Collapsed, chevron.Visibility);
+            Assert.False(menu.IsOpen);
+            PumpUntil(window.Dispatcher, () => frame.CornerRadius.BottomRight == 5);
+            Assert.Same(runBackground, runPlate.Background);
+            Assert.Same(optionsBackground, optionsPlate.Background);
+            Assert.Equal(Color.FromRgb(114, 175, 245), Assert.IsType<SolidColorBrush>(Assert.IsType<System.Windows.Shapes.Path>(indicator).Stroke).Color);
+            Assert.Equal(Visibility.Visible, debugStatus.Visibility);
+            Assert.Equal("Debug Mode is active", debugStatus.Text);
+            Assert.Equal(FontWeights.Bold, debugStatus.FontWeight);
+            Assert.Equal(Color.FromRgb(114, 175, 245), Assert.IsType<SolidColorBrush>(debugStatus.Foreground).Color);
+            var previewTitle = Assert.IsType<TextBlock>(window.FindName("PreviewTitle"));
+            window.UpdateLayout();
+            Assert.True(debugStatus.PointToScreen(new Point()).Y < previewTitle.PointToScreen(new Point()).Y);
+            Assert.Equal(right.BottomRight, optionsPlate.CornerRadius.BottomRight);
+            Assert.Equal(5, frame.CornerRadius.BottomRight);
+            Assert.Same(frameBrush, frame.BorderBrush);
+            options.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(window.Dispatcher, () => !item.IsChecked);
+            Assert.False(menu.IsOpen);
+            Assert.Equal(Visibility.Collapsed, debugStatus.Visibility);
+            Assert.Same(runBackground, runPlate.Background);
+            Assert.Equal(inactiveStroke, glyph.Stroke);
+            Assert.Equal(Visibility.Collapsed, indicator.Visibility);
+            Assert.Equal(Visibility.Visible, chevron.Visibility);
+        }
+        finally { window.Close(); }
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task DebugHotkeyRoutesConfiguredShortcutWithoutConsumingTextInput(bool custom) => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-debug-hotkey-");
+        var hotkeys = Path.Combine(folder.FullName, "hotkeys.json");
+        if (custom)
+            File.WriteAllText(hotkeys, System.Text.Json.JsonSerializer.Serialize(new
+                { DebugMode = new { Key = (int)Key.J, Modifiers = ModifierKeys.Control | ModifierKeys.Shift } }));
+        var graph = new WorkflowGraph();
+        graph.Add("goto");
+        var project = Path.Combine(folder.FullName, "hotkey.ndir");
+        ProjectFile.Save(project, graph, new(AutomaticPreview: false, FitOnOpen: false));
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences(), hotkeys) { ShowActivated = false };
+        var previous = new byte[256];
+        Assert.True(GetKeyboardState(previous));
+        try
+        {
+            window.Show();
+            window.OpenProject(project);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            window.UpdateLayout();
+            var text = Assert.IsAssignableFrom<TextBox>(VisualDescendants(editor).OfType<TextBox>().First());
+            var chevron = Assert.IsType<Button>(window.FindName("RunOptionsButton"));
+            var toggle = Assert.IsType<MenuItem>(Assert.Single(chevron.ContextMenu.Items));
+            var shortcut = custom ? "Ctrl+Shift+J" : "Ctrl+Shift+D";
+            Assert.Equal(shortcut, toggle.InputGestureText);
+            Assert.Equal(shortcut, System.Windows.Automation.AutomationProperties.GetAcceleratorKey(toggle));
+            Assert.Contains(shortcut, Assert.IsType<string>(chevron.ToolTip));
+            var state = (byte[])previous.Clone();
+            state[0x10] = state[0x11] = state[0xA0] = state[0xA2] = 0x80;
+            Assert.True(SetKeyboardState(state));
+            Assert.Equal(ModifierKeys.Control | ModifierKeys.Shift, Keyboard.Modifiers);
+            var key = custom ? Key.J : Key.D;
+            Assert.False(RaiseEditorKey(text, key));
+            Assert.False(toggle.IsChecked);
+            Assert.True(RaiseEditorKey(chevron, key));
+            Assert.True(toggle.IsChecked);
+        }
+        finally
+        {
+            Assert.True(SetKeyboardState(previous));
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Theory]
+    [InlineData("Run")]
+    [InlineData("Kill")]
+    [InlineData("Close")]
+    [InlineData("Tab")]
+    [InlineData("Conflict")]
+    public Task DebugControlRestoresMovedFileAfterRunKillOrClose(string action) => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-debug-editor-");
+        var inbox = folder.CreateSubdirectory("input").FullName;
+        var output = Path.Combine(folder.FullName, "out");
+        var path = Path.Combine(folder.FullName, "debug.ndir");
+        var sourcePath = Path.Combine(inbox, "arrival.txt");
+        var graph = new WorkflowGraph();
+        var watched = action is "Kill" or "Close" or "Tab";
+        var source = graph.Add(watched ? "watch-folder" : "goto");
+        source.Value = inbox;
+        var copy = graph.Add("copy");
+        copy.Value = output;
+        var remove = graph.Add("remove");
+        Assert.True(graph.Connect(source.Output, copy.Input));
+        Assert.True(graph.Connect(copy.Outputs.Single(port => port.Id == "copied-sources"), remove.Input));
+        ProjectFile.Save(path, graph, new(AutomaticPreview: false, FitOnOpen: false));
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences("sample.txt"));
+        var closed = false;
+        window.Closed += (_, _) => closed = true;
+        try
+        {
+            window.Show();
+            window.OpenProject(path);
+            var chevron = Assert.IsType<Button>(window.FindName("RunOptionsButton"));
+            chevron.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.True(chevron.ContextMenu.IsOpen);
+            var toggle = Assert.IsType<MenuItem>(Assert.Single(chevron.ContextMenu.Items));
+            toggle.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            chevron.ContextMenu.IsOpen = false;
+            Assert.True(toggle.IsChecked);
+            var indicator = Assert.IsAssignableFrom<FrameworkElement>(window.FindName("RunDebugIndicator"));
+            Assert.Equal(Visibility.Visible, indicator.Visibility);
+            var tabs = Assert.IsType<ListBox>(window.FindName("ProjectTabs"));
+            tabs.SelectedIndex = 0;
+            Assert.False(toggle.IsChecked);
+            Assert.Equal(Visibility.Collapsed, indicator.Visibility);
+            tabs.SelectedIndex = 1;
+            Assert.True(toggle.IsChecked);
+            var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
+            var label = Assert.IsType<TextBlock>(window.FindName("RunProjectLabel"));
+            var status = Assert.IsType<TextBlock>(window.FindName("PreviewMessage"));
+            if (!watched) File.WriteAllText(sourcePath, "original");
+            run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (watched)
+            {
+                var title = Assert.IsType<TextBlock>(window.FindName("PreviewTitle"));
+                PumpUntil(window.Dispatcher, () => title.Text.StartsWith("Watching", StringComparison.Ordinal) &&
+                    status.Text.Contains("Run finished.", StringComparison.Ordinal));
+                File.WriteAllText(sourcePath, "original");
+            }
+            PumpUntil(window.Dispatcher, () => label.Text == (watched ? "Kill" : "Undo") &&
+                File.Exists(Path.Combine(output, "arrival.txt")) && !File.Exists(sourcePath));
+            if (!watched)
+            {
+                var undo = Assert.IsType<System.Windows.Shapes.Path>(window.FindName("RunUndoIcon"));
+                var play = Assert.IsType<System.Windows.Shapes.Path>(window.FindName("RunPlayIcon"));
+                Assert.Equal(Visibility.Visible, undo.Visibility);
+                Assert.NotNull(undo.Stroke);
+                Assert.Null(undo.Fill);
+                Assert.Equal(Visibility.Collapsed, play.Visibility);
+                Assert.Equal("Undo Debug Mode file operations", System.Windows.Automation.AutomationProperties.GetName(run));
+                Assert.Contains("graph", Assert.IsType<string>(run.ToolTip));
+            }
+            if (action == "Close") window.Close();
+            else if (action == "Tab")
+            {
+                var menu = Assert.IsType<Menu>(window.FindName("MainMenu"));
+                menu.Items.OfType<MenuItem>().SelectMany(section => section.Items.OfType<MenuItem>())
+                    .Single(item => Equals(item.Tag, "Close")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            }
+            else if (action == "Conflict")
+            {
+                File.WriteAllText(sourcePath, "external");
+                window.Close();
+                var debugStatus = Assert.IsType<TextBlock>(window.FindName("PreviewDebugStatus"));
+                PumpUntil(window.Dispatcher, () => debugStatus.Text.Contains("Debug restore stopped", StringComparison.Ordinal));
+                Assert.False(closed);
+                Assert.Equal(2, tabs.Items.Count);
+                Assert.Equal("external", File.ReadAllText(sourcePath));
+                var preserved = Path.Combine(folder.FullName, "external.txt");
+                File.Move(sourcePath, preserved);
+                run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.Equal("external", File.ReadAllText(preserved));
+            }
+            else run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(window.Dispatcher, () => action switch { "Close" => closed, "Tab" => tabs.Items.Count == 1, _ => label.Text == "Run" });
+            Assert.Equal("original", File.ReadAllText(sourcePath));
+            Assert.False(Directory.Exists(output));
+        }
+        finally
+        {
+            if (!closed && action == "Conflict" && File.Exists(sourcePath) && File.ReadAllText(sourcePath) == "external")
+                File.Move(sourcePath, Path.Combine(folder.FullName, "external-cleanup.txt"));
+            if (!closed) window.Close();
+            if (!closed) PumpUntil(window.Dispatcher, () => closed);
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task DebugControlReportsCacheFailureAndRecoversAfterRearming(bool watched) => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-debug-cache-editor-");
+        var inbox = folder.CreateSubdirectory("inbox").FullName;
+        var file = Path.Combine(inbox, "large.txt");
+        File.WriteAllBytes(file, new byte[2 * 1024 * 1024]);
+        var graph = new WorkflowGraph();
+        var source = graph.Add(watched ? "watch-folder" : "goto", new Point(45, 65));
+        source.Value = inbox;
+        var remove = graph.Add("remove", new Point(330, 65));
+        if (watched)
+        {
+            var copy = graph.Add("copy");
+            copy.Value = Path.Combine(folder.FullName, "output");
+            Assert.True(graph.Connect(source.Output, copy.Input));
+            Assert.True(graph.Connect(copy.Outputs.Single(port => port.Id == "copied-sources"), remove.Input));
+        }
+        else Assert.True(graph.Connect(source.Output, remove.Input));
+        var project = Path.Combine(folder.FullName, "Cache limit.ndir");
+        ProjectFile.Save(project, graph, new(AutomaticPreview: true, FitOnOpen: false));
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences("sample.txt", MaxDebugCacheMiB: 1));
+        var closed = false;
+        window.Closed += (_, _) => closed = true;
+        try
+        {
+            window.Show();
+            window.OpenProject(project);
+            var options = Assert.IsType<Button>(window.FindName("RunOptionsButton"));
+            var autoPreview = Assert.IsType<ToggleButton>(window.FindName("AutomaticPreviewToggle"));
+            // Opened projects require explicit authorization even when Auto Preview is saved on.
+            autoPreview.IsChecked = true;
+            autoPreview.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            var toggle = Assert.IsType<MenuItem>(Assert.Single(options.ContextMenu.Items));
+            var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
+            var label = Assert.IsType<TextBlock>(window.FindName("RunProjectLabel"));
+            var status = Assert.IsType<TextBlock>(window.FindName("PreviewDebugStatus"));
+            var icon = Assert.IsType<System.Windows.Shapes.Path>(window.FindName("RunDebugIndicator"));
+            var banner = Assert.IsType<Border>(window.FindName("ErrorBanner"));
+            var message = Assert.IsType<Run>(window.FindName("ErrorBannerMessage"));
+            toggle.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            var blue = Assert.IsType<SolidColorBrush>(icon.Stroke).Color;
+            run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(window.Dispatcher, () => banner.Visibility == Visibility.Visible && label.Text == "Run");
+            Assert.True(run.IsEnabled);
+            Assert.True(autoPreview.IsChecked == true);
+            Assert.Contains("Max Debug Cache", message.Text);
+            Assert.Contains("Max Debug Cache", status.Text);
+            Assert.Equal(FontWeights.Bold, status.FontWeight);
+            var red = Assert.IsType<SolidColorBrush>(icon.Stroke).Color;
+            Assert.True(red.R > red.G && red.R > red.B);
+            Assert.Equal(red, Assert.IsType<SolidColorBrush>(status.Foreground).Color);
+            Assert.Equal(2 * 1024 * 1024, new FileInfo(file).Length);
+            Assert.False(Directory.Exists(Path.Combine(folder.FullName, "output")));
+
+            options.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(window.Dispatcher, () => !toggle.IsChecked);
+            File.WriteAllText(file, "small enough");
+            toggle.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Assert.Equal(blue, Assert.IsType<SolidColorBrush>(icon.Stroke).Color);
+            Assert.Equal("Debug Mode is active", status.Text);
+            run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(window.Dispatcher, () => label.Text == (watched ? "Kill" : "Undo") && !File.Exists(file));
+            Assert.Equal(blue, Assert.IsType<SolidColorBrush>(icon.Stroke).Color);
+        }
+        finally
+        {
+            window.Close();
+            PumpUntil(window.Dispatcher, () => closed);
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public Task DebugWatchRollsBackAndReportsFailureOnTerminalErrorOrKillBeforeDelivery(bool killBeforeDelivery, bool conflict) => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-debug-watch-failure-");
+        var inbox = folder.CreateSubdirectory("input").FullName;
+        var output = Path.Combine(folder.FullName, "output");
+        var movedInbox = Path.Combine(folder.FullName, "moved");
+        var arrival = Path.Combine(inbox, "arrived.txt");
+        var copied = Path.Combine(output, "arrived.txt");
+        var preserved = Path.Combine(folder.FullName, "external.txt");
+        var graph = new WorkflowGraph();
+        var source = graph.Add("watch-folder");
+        source.Value = inbox;
+        var copy = graph.Add("copy");
+        copy.Value = output;
+        Assert.True(graph.Connect(source.Output, copy.Input));
+        if (killBeforeDelivery)
+        {
+            var remove = graph.Add("remove");
+            Assert.True(graph.Connect(copy.Outputs.Single(port => port.Id == "copied-sources"), remove.Input));
+        }
+        var path = Path.Combine(folder.FullName, "watch.ndir");
+        ProjectFile.Save(path, graph, new(AutomaticPreview: true, FitOnOpen: false));
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences("sample.txt", MaxDebugCacheMiB: 1));
+        var closed = false;
+        window.Closed += (_, _) => closed = true;
+        try
+        {
+            window.OpenProject(path);
+            var auto = EnableAutoPreview(window);
+            ClickDebugMode(window);
+            var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
+            var label = Assert.IsType<TextBlock>(window.FindName("RunProjectLabel"));
+            var status = Assert.IsType<TextBlock>(window.FindName("PreviewDebugStatus"));
+            var message = Assert.IsType<TextBlock>(window.FindName("PreviewMessage"));
+            var banner = Assert.IsType<Run>(window.FindName("ErrorBannerMessage"));
+            run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(window.Dispatcher, () => message.Text.Contains("Run finished.", StringComparison.Ordinal));
+            if (killBeforeDelivery)
+            {
+                var staged = Path.Combine(folder.FullName, "large.txt");
+                File.WriteAllBytes(staged, new byte[2 * 1024 * 1024]);
+                var post = PostWatchArrival(window.Dispatcher, () => File.Move(staged, arrival), copied);
+                post.Priority = DispatcherPriority.Inactive;
+                try
+                {
+                    Assert.Equal("Kill", label.Text);
+                    Assert.Equal("Debug Mode is active", status.Text);
+                    run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    PumpUntil(window.Dispatcher, () => label.Text == "Run");
+                    Assert.Contains("Max Debug Cache", status.Text);
+                    Assert.Contains("Max Debug Cache", banner.Text);
+                }
+                finally { post.Priority = DispatcherPriority.Background; }
+                Assert.Equal(2 * 1024 * 1024, new FileInfo(arrival).Length);
+            }
+            else
+            {
+                File.WriteAllText(arrival, "arrival");
+                PumpUntil(window.Dispatcher, () => File.Exists(copied) && message.Text.Contains("1 copied", StringComparison.Ordinal));
+                if (conflict) File.WriteAllText(copied, "external");
+                Directory.Move(inbox, movedInbox);
+                PumpUntil(window.Dispatcher, () => label.Text is "Run" or "Undo");
+                Assert.Equal(conflict ? "Undo" : "Run", label.Text);
+                Assert.Contains("Watch Folder location changed", status.Text);
+                Assert.Contains("Watch Folder location changed", banner.Text);
+                Assert.Equal("arrival", File.ReadAllText(Path.Combine(movedInbox, "arrived.txt")));
+                if (conflict)
+                {
+                    Assert.Contains("Debug restore stopped", status.Text);
+                    Assert.Equal("external", File.ReadAllText(copied));
+                    File.Move(copied, preserved);
+                    run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    PumpUntil(window.Dispatcher, () => label.Text == "Run");
+                    Assert.Equal("external", File.ReadAllText(preserved));
+                }
+            }
+            Assert.False(Directory.Exists(output));
+            Assert.True(auto.IsChecked == true);
+            if (!conflict)
+            {
+                var red = Assert.IsType<SolidColorBrush>(status.Foreground).Color;
+                Assert.True(red.R > red.G && red.R > red.B);
+            }
+        }
+        finally
+        {
+            if (conflict && File.Exists(copied) && File.ReadAllText(copied) == "external") File.Move(copied, preserved);
+            window.Close();
+            PumpUntil(window.Dispatcher, () => closed);
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task ClosingWatchWaitsForDrainBeforeRemovingTabOrWindow(bool quit) => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-close-watch-drain-");
+        var inbox = folder.CreateSubdirectory("input").FullName;
+        var output = Path.Combine(folder.FullName, "out");
+        var graph = new WorkflowGraph();
+        var source = graph.Add("watch-folder");
+        source.Value = inbox;
+        var copy = graph.Add("copy");
+        copy.Value = output;
+        Assert.True(graph.Connect(source.Output, copy.Input));
+        var path = Path.Combine(folder.FullName, "watch.ndir");
+        ProjectFile.Save(path, graph, new(AutomaticPreview: true));
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences("sample.txt"));
+        var closed = false;
+        window.Closed += (_, _) => closed = true;
+        try
+        {
+            window.OpenProject(path);
+            EnableAutoPreview(window);
+            var tabs = Assert.IsType<ListBox>(window.FindName("ProjectTabs"));
+            var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
+            var message = Assert.IsType<TextBlock>(window.FindName("PreviewMessage"));
+            var status = Assert.IsType<TextBlock>(window.FindName("PreviewDebugStatus"));
+            run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(window.Dispatcher, () => message.Text.Contains("Run finished.", StringComparison.Ordinal));
+            var copied = Path.Combine(output, "arrived.txt");
+            PostWatchArrival(window.Dispatcher, Path.Combine(inbox, "arrived.txt"), copied);
+
+            // Do not pump between Close and Debug. The worker's drain has not been observed yet.
+            if (quit)
+            {
+                window.Close();
+                Assert.False(closed);
+                PumpUntil(window.Dispatcher, () => closed);
+            }
+            else
+            {
+                ClickAction(window, "Close");
+                tabs.SelectedIndex = 0;
+                ClickDebugMode(window);
+                Assert.Contains("Stop other watchers", status.Text);
+                PumpUntil(window.Dispatcher, () => tabs.Items.Count == 1);
+                ClickDebugMode(window);
+                Assert.Equal("Debug Mode is active", status.Text);
+            }
+            Assert.Equal("arrival", File.ReadAllText(copied));
+        }
+        finally
+        {
+            if (!closed) window.Close();
+            PumpUntil(window.Dispatcher, () => closed);
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Fact]
+    public Task CancelingQuitAfterDebugRollbackRequeuesAuthorizedAutoPreview() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-debug-quit-preview-");
+        var inbox = folder.CreateSubdirectory("input").FullName;
+        var file = Path.Combine(inbox, "source.txt");
+        File.WriteAllText(file, "original");
+        var output = Path.Combine(folder.FullName, "output");
+        var graph = new WorkflowGraph();
+        var source = graph.Add("goto");
+        source.Value = inbox;
+        var copy = graph.Add("copy");
+        copy.Value = output;
+        Assert.True(graph.Connect(source.Output, copy.Input));
+        var path = Path.Combine(folder.FullName, "dirty.ndir");
+        ProjectFile.Save(path, graph, new(AutomaticPreview: false, FitOnOpen: false));
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences("sample.txt")) { ShowActivated = false };
+        var closed = false;
+        window.Closed += (_, _) => closed = true;
+        try
+        {
+            window.Show();
+            window.OpenProject(path);
+            var auto = EnableAutoPreview(window); // Also makes the tab dirty.
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            PumpUntil(window.Dispatcher, () => editor.Items.Count == 2);
+            editor.SelectedItem = editor.Items[0];
+            var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+            PumpUntil(window.Dispatcher, () => list.Items.Count > 0);
+            ClickDebugMode(window);
+            var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
+            var label = Assert.IsType<TextBlock>(window.FindName("RunProjectLabel"));
+            run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(window.Dispatcher, () => label.Text == "Undo");
+            Assert.True(File.Exists(Path.Combine(output, "source.txt")));
+            var owner = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+            var canceled = false;
+            var timer = new DispatcherTimer(DispatcherPriority.ApplicationIdle, window.Dispatcher) { Interval = TimeSpan.FromMilliseconds(10) };
+            timer.Tick += (_, _) =>
+            {
+                if (!window.OwnedWindows.OfType<Window>().Any(dialog => dialog.IsVisible)) return;
+                timer.Stop();
+                var dialog = ModalTestWindow.GetMessageDialog(window, owner);
+                var cancel = Assert.IsType<Button>(dialog.FindName("CancelAction"));
+                ((System.Windows.Automation.Provider.IInvokeProvider)new System.Windows.Automation.Peers.ButtonAutomationPeer(cancel)).Invoke();
+                canceled = true;
+            };
+            timer.Start();
+            try
+            {
+                window.Close();
+                PumpUntil(window.Dispatcher, () => canceled && label.Text == "Run");
+            }
+            finally { timer.Stop(); }
+            Assert.False(closed);
+            Assert.True(auto.IsChecked == true);
+            Assert.False(Directory.Exists(output));
+            Assert.Equal("original", File.ReadAllText(file));
+            PumpUntil(window.Dispatcher, () => list.Items.Count > 0);
+        }
+        finally
+        {
+            if (!closed)
+            {
+                ClickAction(window, "Save");
+                window.Close();
+                PumpUntil(window.Dispatcher, () => closed);
+            }
+            folder.Delete(recursive: true);
+        }
+    });
+
+    private static ToggleButton EnableAutoPreview(MainWindow window)
+    {
+        var auto = Assert.IsType<ToggleButton>(window.FindName("AutomaticPreviewToggle"));
+        auto.IsChecked = true;
+        auto.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        return auto;
+    }
+
+    private static void ClickDebugMode(MainWindow window)
+    {
+        var options = Assert.IsType<Button>(window.FindName("RunOptionsButton"));
+        Assert.IsType<MenuItem>(Assert.Single(options.ContextMenu.Items)).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+    }
 
     [Fact]
     public Task WatchRunShowsKillRefreshesWithAutoPreviewOnAndStopsWithoutChangingTabs() => RunOnSta(() =>
@@ -1970,7 +2551,10 @@ public sealed class EditorTests
         }
     });
 
-    private static DispatcherOperation PostWatchArrival(Dispatcher dispatcher, string arrival, string copied)
+    private static DispatcherOperation PostWatchArrival(Dispatcher dispatcher, string arrival, string copied) =>
+        PostWatchArrival(dispatcher, () => File.WriteAllText(arrival, "arrival"), copied);
+
+    private static DispatcherOperation PostWatchArrival(Dispatcher dispatcher, Action arrive, string copied)
     {
         // Wait for the worker's completed-batch post without pumping the dispatcher.
         var posted = new TaskCompletionSource<DispatcherOperation>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1982,7 +2566,7 @@ public sealed class EditorTests
         dispatcher.Hooks.OperationPosted += onPosted;
         try
         {
-            File.WriteAllText(arrival, "arrival");
+            arrive();
             return posted.Task.WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
         }
         finally { dispatcher.Hooks.OperationPosted -= onPosted; }
@@ -3255,7 +3839,7 @@ public sealed class EditorTests
             box.SetCurrentValue(TextBox.TextProperty, "line one\nline two");
             Assert.Equal("line one\nline two", Field("replacement").Value);
             Assert.False(Assert.IsType<NodeParameterTextBox>(FindBox("value")).IsEnabled);
-            Assert.Equal("Text", writer.Fields.Single().Value);
+            Assert.Equal("Text", writer.Fields.Single(field => field.Definition.Id == "attribute").Value);
 
             NodeField Field(string key) => replace.Fields.Single(field => field.Definition.Id == key);
         }
@@ -4460,7 +5044,7 @@ public sealed class EditorTests
                     Assert.NotNull(Assert.IsType<Image>(caption.FindName("ApplicationIcon")).Source);
                     Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(caption.FindName("TitleText")).FontWeight);
                     var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
-                    Assert.Equal("NodeDir version 0.0.030", message.Text);
+                    Assert.Equal("NodeDir version 0.0.031", message.Text);
                     Assert.Equal(FontWeights.Normal, message.FontWeight);
                     var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
                     Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);

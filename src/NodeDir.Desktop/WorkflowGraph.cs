@@ -182,17 +182,18 @@ public sealed partial class WorkflowGraph
         Capture(defaultFolder, cancellationToken, pathBase, execute: false, watchPlaceholders: watchPlaceholders);
 
     internal Func<IReadOnlyDictionary<NodeCard, NodeResult>> CaptureRun(string defaultFolder, CancellationToken cancellationToken, string pathBase,
-        Action<WorkflowNotice>? reportNotice = null) =>
-        Capture(defaultFolder, cancellationToken, pathBase, execute: true, reportNotice);
+        Action<WorkflowNotice>? reportNotice = null, DebugFileJournal? journal = null) =>
+        Capture(defaultFolder, cancellationToken, pathBase, execute: true, reportNotice, journal: journal);
 
     private Func<IReadOnlyDictionary<NodeCard, NodeResult>> Capture(string defaultFolder, CancellationToken cancellationToken, string? pathBase,
-        bool execute, Action<WorkflowNotice>? reportNotice = null, string watchPlaceholders = WorkflowRunner.DefaultWatchPlaceholders)
+        bool execute, Action<WorkflowNotice>? reportNotice = null, string watchPlaceholders = WorkflowRunner.DefaultWatchPlaceholders,
+        DebugFileJournal? journal = null)
     {
         var cards = _nodes.ToArray();
         var snapshot = this.CaptureData(cards);
         var baseFolder = pathBase ?? Environment.CurrentDirectory;
         return () => (execute
-            ? WorkflowRunner.Run(snapshot, defaultFolder, baseFolder, cancellationToken, reportNotice)
+            ? WorkflowRunner.Run(snapshot, defaultFolder, baseFolder, cancellationToken, reportNotice, journal)
             : WorkflowRunner.Preview(snapshot, defaultFolder, baseFolder, cancellationToken, watchPlaceholders))
             .ToDictionary(pair => cards[pair.Key], pair => pair.Value);
     }

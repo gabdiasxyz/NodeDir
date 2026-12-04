@@ -29,7 +29,7 @@ public static class FileRename
     internal static Batch Process(IReadOnlyList<string> files, string pattern, string replacement,
         PathReservations? reservations, CancellationToken token, Predicate<string>? isCurrent,
         Predicate<string>? hasRelatedCopy = null, Action<string>? checkWatchDestination = null,
-        IReadOnlyList<PlaceholderFile?>? placeholders = null, Func<int, string, bool>? isCurrentRow = null)
+        IReadOnlyList<PlaceholderFile?>? placeholders = null, Func<int, string, bool>? isCurrentRow = null, DebugFileJournal? journal = null)
     {
         if (pattern.Length == 0)
             throw new ArgumentException("Enter a regular expression such as ^.+$.");
@@ -116,7 +116,7 @@ public static class FileRename
                 var destinationKey = entryKeys.GetKey(destination);
                 var caseOnly = OperatingSystem.IsWindows() && string.Equals(source, destination, StringComparison.OrdinalIgnoreCase);
                 var success = reservations is null
-                    ? (caseOnly || FileSafety.ReadAttributes(physicalDestination) is null) && FileSafety.TryMoveWithoutOverwrite(physicalSource, physicalDestination)
+                    ? (caseOnly || FileSafety.ReadAttributes(physicalDestination) is null) && (journal?.Rename(physicalSource, physicalDestination) ?? FileSafety.TryMoveWithoutOverwrite(physicalSource, physicalDestination))
                     : TryPlanRename(reservations, source, destination, folder, caseOnly);
                 if (!success)
                 {
@@ -178,7 +178,7 @@ internal static class RenameNode
             var related = input.RelatedFiles;
             var batch = FileRename.Process(input.Files, pattern, replacement, context.Preview,
                 context.CancellationToken, context.IsCurrent, related is { Count: > 0 } ? related.ContainsKey : null,
-                context.CheckWatchDestination, input.Placeholders, (row, path) => context.IsCurrentFile(row, path));
+                context.CheckWatchDestination, input.Placeholders, (row, path) => context.IsCurrentFile(row, path), context.Journal);
             var planned = context.Preview is null ? null : batch.Files.Where(file => batch.ChangedPaths.Contains(file) ||
                 input.PlannedFiles?.Contains(file) == true).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var unchanged = related is { Count: > 0 } ? batch.OutputsBySource

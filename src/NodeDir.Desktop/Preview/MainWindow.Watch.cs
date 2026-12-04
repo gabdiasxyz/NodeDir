@@ -30,6 +30,7 @@ public partial class MainWindow
         {
             _watchWindowClosed = true;
             _watchAnimation.Stop();
+            // A forced WPF shutdown can ignore Closing cancellation.
             foreach (var tab in _projects)
                 tab.Watcher?.Stop.Cancel();
         };
@@ -37,10 +38,23 @@ public partial class MainWindow
 
     private async Task RunOrKill(ProjectTab tab)
     {
+        if (_closingDebug || tab.DebugRestoring || tab.Closing)
+            return;
         if (tab.Watcher is { } active)
         {
-            active.Stop.Cancel();
+            if (tab.Journal is not null) await RestoreDebug(tab);
+            else active.Stop.Cancel();
             ShowPreview();
+            return;
+        }
+        if (tab.DebugPending)
+        {
+            await RestoreDebug(tab);
+            return;
+        }
+        if (_projects.Any(other => other != tab && other.Journal is not null))
+        {
+            ReportErrors("Run", ["Disable Debug Mode in the other project before running this one."]);
             return;
         }
 
@@ -51,6 +65,7 @@ public partial class MainWindow
             ReportError("Run", error);
             return;
         }
+        tab.DebugPending = tab.Journal is not null;
         if (!WatchWorkflow.ContainsWatcher(snapshot))
         {
             await RefreshPreview(runProject: true);
@@ -81,12 +96,7 @@ public partial class MainWindow
                 (results, notices) =>
                 {
                     var summary = SummarizeRun(results.Values);
-                    var batch = results.Values.SelectMany(result => result.DescendantsAndSelf()).ToArray();
-                    var diagnostics = batch.SelectMany(result => result.Effect?.Diagnostics ?? []).ToArray();
-                    var diagnostic = diagnostics.FirstOrDefault(item => !item.Skipped) ?? diagnostics.FirstOrDefault();
-                    var firstIssue = batch.Select(result => result.Error).FirstOrDefault(error => error is not null)
-                        ?? (diagnostic is null ? null : FormatDiagnostic(diagnostic));
-                    if (firstIssue is not null)
+                    if (tab.Journal?.Failure is null && FirstRunIssue(results.Values) is { } firstIssue)
                         summary += "\n" + firstIssue;
                     if (notices.FirstOrDefault(notice => notice.Severity == NoticeSeverity.Error) is { } errorNotice)
                         summary += "\n" + errorNotice.DisplayText;
@@ -101,12 +111,13 @@ public partial class MainWindow
                         }
                         RequestPreview();
                     });
-                }, stop.Token, OnFolderChanged));
+                }, stop.Token, OnFolderChanged, tab.Journal));
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         catch (Exception error)
         {
-            if (IsAttached() && !stop.IsCancellationRequested)
+            session.TerminalFailure = error.Message;
+            if (tab.Journal is null && IsAttached() && !stop.IsCancellationRequested)
             {
                 tab.WatchError = error.Message;
                 if (_active == tab)
@@ -118,8 +129,10 @@ public partial class MainWindow
             var attached = IsAttached();
             if (tab.Watcher == session)
                 tab.Watcher = null;
+            session.Finished.TrySetResult();
             if (attached)
             {
+                await CompleteDebugRun(tab, session.TerminalFailure);
                 // Kill may cancel dispatcher delivery without invalidating the graph snapshot.
                 // Keep that outcome without replaying notices or requesting Preview.
                 if (!session.SnapshotInvalidated && session.LastCompletedSummary is { } summary)
@@ -187,8 +200,16 @@ public partial class MainWindow
     private sealed class WatchSession(CancellationTokenSource stop)
     {
         public CancellationTokenSource Stop { get; } = stop;
+        public TaskCompletionSource Finished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool IsWatching { get; set; }
         public bool SnapshotInvalidated { get; set; }
         public string? LastCompletedSummary { get; set; }
+        public string? TerminalFailure { get; set; }
+
+        public Task StopAndDrain()
+        {
+            Stop.Cancel();
+            return Finished.Task;
+        }
     }
 }

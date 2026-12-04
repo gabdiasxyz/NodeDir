@@ -80,7 +80,7 @@ internal static class CompareFoldersNode
 
     private static string[] RelativeFiles(string root, int maxDepth, StringComparer order, NodeContext context)
     {
-        if (context.IsPreviewTreeEmpty?.Invoke(root, maxDepth) == true)
+        if (DebugFileJournal.IsInsideCache(root) || context.IsPreviewTreeEmpty?.Invoke(root, maxDepth) == true)
             return [];
         var files = new List<string>();
         var pending = new Stack<(DirectoryInfo Folder, string Relative, int Depth)>();
@@ -97,7 +97,7 @@ internal static class CompareFoldersNode
                 var relative = Path.Combine(item.Relative, entry.Name);
                 if (entry is DirectoryInfo folder)
                 {
-                    if (item.Depth < maxDepth)
+                    if (item.Depth < maxDepth && !DebugFileJournal.IsCacheDirectoryName(entry.Name))
                         pending.Push((folder, relative, item.Depth + 1));
                 }
                 else

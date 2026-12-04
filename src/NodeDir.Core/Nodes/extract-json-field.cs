@@ -24,7 +24,7 @@ internal static class ExtractJsonFieldNode
         var attribute = FileAttributeValues.ReadName(context, Attribute);
         var type = context.SelectedType(Type.Id);
         var result = JsonFiles.Transform(context, input, Name, "extracted", source, attribute,
-            document => Extract(JsonFiles.SelectField(document, field, segments), field, type));
+            (_, document, _) => Extract(JsonFiles.SelectField(document, field, segments), field, type));
         return FileAttributeValues.WithSeries(result, context, attribute, (row, _) => result.AttributeAt(attribute, row));
     }
 

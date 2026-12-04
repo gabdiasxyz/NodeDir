@@ -17,9 +17,11 @@ internal static class JsonFiles
         return source.Length == 0 ? source : FileAttributeValues.ReadName(context, Source);
     }
 
-    public static JsonDocument Read(NodeContext context, NodeResult input, int row, string source, string action)
+    public static JsonDocument Read(NodeContext context, NodeResult input, int row, string source, string action) =>
+        Read(context, input, row, source, action, out _);
+
+    private static JsonDocument Read(NodeContext context, NodeResult input, int row, string source, string action, out string text)
     {
-        string text;
         if (source.Length != 0)
         {
             if (!context.IsCurrentFile(row))
@@ -79,7 +81,7 @@ internal static class JsonFiles
     }
 
     public static NodeResult Transform(NodeContext context, NodeResult input, string action, string verb, string source,
-        string attribute, Func<JsonElement, IComparable?> transform)
+        string attribute, Func<int, JsonElement, string, IComparable?> transform)
     {
         var values = new Dictionary<int, IComparable>();
         var diagnostics = new List<NodeDiagnostic>();
@@ -95,8 +97,8 @@ internal static class JsonFiles
             }
             try
             {
-                using var document = Read(context, input, row, source, action);
-                if (transform(document.RootElement) is { } value)
+                using var document = Read(context, input, row, source, action, out var text);
+                if (transform(row, document.RootElement, text) is { } value)
                     values.Add(row, value);
                 succeeded++;
             }

@@ -572,29 +572,84 @@ public sealed class AttributeTests : IDisposable
     }
 
     [Fact]
+    public void DebugJournalRevertsEditJsonFileFollowedByActualMoveAndRename()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var path = FileIn("input", "original.json");
+        var untouched = FileIn("other", "untouched.json");
+        var untouchedBytes = File.ReadAllBytes(untouched);
+        File.WriteAllText(path, " \r\n{ \"flag\": false, \"number\": 1 }\r\n", new System.Text.UTF8Encoding(true));
+        var original = File.ReadAllBytes(path);
+        var edit = SubnetTemplate.Instantiate("template:edit-json-file");
+        edit.Parameters["field"] = "flag";
+        edit.Parameters["value"] = "true";
+        var move = SubnetTemplate.Move();
+        move.Parameters["destination"] = Path.Combine(Folder, "moved");
+        var graph = new GraphData([Source("input"), edit, move,
+            new("rename", 0, 0, new() { ["value"] = "^original$", ["replacement"] = "edited" })],
+            [FileLink(0, 1), new(1, 2, "files", "source"), new(2, 3, "moved", "files")]);
+        var journal = new DebugFileJournal(1024 * 1024);
+        var results = WorkflowRunner.Run(graph, Folder, Folder, journal: journal);
+        Assert.Equal(1, results[1].Children![4].Effect!.Succeeded);
+        Assert.False(File.Exists(path));
+        Assert.Equal("{\"flag\":true,\"number\":1}", File.ReadAllText(Path.Combine(Folder, "moved", "edited.json")));
+        journal.Revert();
+        Assert.Equal(original, File.ReadAllBytes(path));
+        Assert.False(Directory.Exists(Path.Combine(Folder, "moved")));
+        Assert.Equal(untouchedBytes, File.ReadAllBytes(untouched));
+    }
+
+    [Fact]
     public void EditJsonFileTemplatePlansOnlySuccessfulEditsWithoutChangingBytes()
     {
         var good = FileIn("input", "good.json");
         var bad = FileIn("input", "bad.json");
         var missing = FileIn("input", "missing.json");
+        var unchanged = FileIn("input", "unchanged.json");
         File.WriteAllText(good, "{\"flag\":false}");
         File.WriteAllText(bad, "{");
         File.WriteAllText(missing, "{}");
-        var before = new[] { good, bad, missing }.ToDictionary(path => path, File.ReadAllBytes);
+        File.WriteAllText(unchanged, " \r\n{ \"flag\": true }\r\n");
+        var before = new[] { good, bad, missing, unchanged }.ToDictionary(path => path, File.ReadAllBytes);
         var edit = SubnetTemplate.Instantiate("template:edit-json-file");
         edit.Parameters["field"] = "flag";
         edit.Parameters["value"] = "true";
-        var graph = new GraphData([Source("input"), Set("Text", literal: "stale"), edit], [FileLink(0, 1), FileLink(1, 2)]);
-        var preview = WorkflowRunner.Preview(graph, Folder, Folder)[2];
+        var graph = new GraphData([Source("input"), Set("Text", literal: "stale"), edit, new("null", 0, 0, new())],
+            [FileLink(0, 1), FileLink(1, 2), new(2, 3, "files", "input")]);
+        var previews = WorkflowRunner.Preview(graph, Folder, Folder);
+        var preview = previews[2];
+        var editor = preview.Children![3];
+        var expectedFiles = new[] { bad, good, missing, unchanged };
+        Assert.Equal(expectedFiles, editor.Files);
+        Assert.Equal(expectedFiles, preview.Files);
+        Assert.Equal(expectedFiles, previews[3].Files);
+        Assert.Equal(expectedFiles, editor.PreviewDisplayRows!.Select(row => row.Path));
+        Assert.Equal(PreviewFileEffect.Changed, Assert.Single(editor.PreviewDisplayRows!, row => row.Path == good).Effect);
+        Assert.All(editor.PreviewDisplayRows!.Where(row => row.Path != good), row => Assert.Equal(PreviewFileEffect.None, row.Effect));
+        Assert.Equal("{\"flag\":true}", editor.AttributeAt("Text", editor.Files.ToList().IndexOf(good)));
+        Assert.Equal("{\"flag\":true}", Assert.Single(editor.Ports["text"].Series!.Rows, row => row.SourcePath == good).Value);
         var writer = preview.Children![4];
         Assert.Equal(1, writer.Effect!.Succeeded);
         Assert.Equal(PreviewFileEffect.Changed, writer.PreviewEffectAt(writer.Files.ToList().IndexOf(good)));
+        Assert.Equal(PreviewFileEffect.Changed, preview.PreviewEffectAt(preview.Files.ToList().IndexOf(good)));
+        Assert.Equal(PreviewFileEffect.None, preview.PreviewEffectAt(preview.Files.ToList().IndexOf(unchanged)));
+        Assert.All(Enumerable.Range(0, previews[3].Files.Count), row => Assert.Equal(PreviewFileEffect.None, previews[3].PreviewEffectAt(row)));
+        var primitive = edit.Network!.Nodes[3] with { Parameters = new() { ["field"] = "flag", ["value"] = "true" } };
+        var plainGraph = new GraphData([Source("input"), primitive, new("null", 0, 0, new())], [FileLink(0, 1), new(1, 2, "files", "input")]);
+        var plain = WorkflowRunner.Preview(plainGraph, Folder, Folder)[2];
+        Assert.Equal(expectedFiles, plain.Files);
+        Assert.Null(plain.PreviewDisplayRows);
+        Assert.All(Enumerable.Range(0, plain.Files.Count), row => Assert.Equal(PreviewFileEffect.None, plain.PreviewEffectAt(row)));
         Assert.Equal(new[] { bad, missing }, writer.Effect.Diagnostics.Select(d => d.Path));
         Assert.All(before, pair => Assert.Equal(pair.Value, File.ReadAllBytes(pair.Key)));
-        WorkflowRunner.Run(graph, Folder, Folder);
+        var run = WorkflowRunner.Run(graph, Folder, Folder);
+        Assert.Equal(expectedFiles, run[2].Children![3].Files);
+        Assert.Equal(expectedFiles, run[2].Files);
+        Assert.Equal(expectedFiles, run[3].Files);
         Assert.Equal("{\"flag\":true}", File.ReadAllText(good));
         Assert.Equal(before[bad], File.ReadAllBytes(bad));
         Assert.Equal(before[missing], File.ReadAllBytes(missing));
+        Assert.Equal(before[unchanged], File.ReadAllBytes(unchanged));
     }
 
     [Theory]

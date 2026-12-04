@@ -13,7 +13,10 @@ internal static class GoToNode
     }
 
     public static IReadOnlyList<string> ListFolder(string folder)
-        => Directory.EnumerateFiles(Path.GetFullPath(folder))
+    {
+        folder = Path.GetFullPath(folder);
+        return DebugFileJournal.IsInsideCache(folder) ? [] : Directory.EnumerateFiles(folder)
             .Order(StringComparer.Ordinal)
             .ToArray();
+    }
 }

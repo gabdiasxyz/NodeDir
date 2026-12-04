@@ -90,7 +90,7 @@ public partial class MainWindow
         catch (InvalidDataException error) { ReportError("Collapse into Subnet", error); }
     }
 
-    private bool CanPromote(NodeField field) => !_running && _active?.Subnets.Count is > 0 &&
+    private bool CanPromote(NodeField field) => !_running && !CloseEditsLocked && _active?.Subnets.Count is > 0 &&
         field.Definition.Connectable && !field.Definition.AcceptsAnyValueType && field.Port.IsEditable;
 
     private void ParameterMenuOpening(object sender, ContextMenuEventArgs e)

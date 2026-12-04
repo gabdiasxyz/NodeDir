@@ -19,6 +19,54 @@
                 <ResourceDictionary Source="/NodeDir.Desktop;component/Editor/EditorTheme.xaml" />
                 <ResourceDictionary Source="/NodeDir.Desktop;component/WindowControls.xaml" />
             </ResourceDictionary.MergedDictionaries>
+            <SolidColorBrush x:Key="DebugAccent" Color="#D8A653" />
+            <SolidColorBrush x:Key="DebugStatusText" Color="#72AFF5" />
+            <SolidColorBrush x:Key="DebugErrorText" Color="#F57878" />
+
+            <SolidColorBrush x:Key="RunMenuSurface" Color="#2B2B2B" />
+            <Geometry x:Key="RunDebugBugGeometry">M5,4 L4,2 M9,4 L10,2 M4,5.5 L1.5,4 M4,8 H1 M4.3,10 L2,12 M10,5.5 L12.5,4 M10,8 H13 M9.7,10 L12,12 M7,3.5 C4.8,3.5 4,5.2 4,8 C4,10.2 5,12 7,12 C9,12 10,10.2 10,8 C10,5.2 9.2,3.5 7,3.5 Z</Geometry>
+            <Style x:Key="RunSegment" TargetType="Button">
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="Foreground" Value="#F0F0F0" />
+                <Setter Property="Cursor" Value="Hand" />
+                <Setter Property="HorizontalContentAlignment" Value="Center" />
+                <Setter Property="VerticalContentAlignment" Value="Center" />
+                <Setter Property="FocusVisualStyle">
+                    <Setter.Value>
+                        <Style TargetType="Control">
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="Control">
+                                        <Border Margin="2" BorderBrush="#BEBEBE" BorderThickness="1" CornerRadius="2" />
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </Setter.Value>
+                </Setter>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="Segment" Background="{TemplateBinding Background}" CornerRadius="4,0,0,4"
+                                    Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                  VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="Grid.Column" Value="1"><Setter TargetName="Segment" Property="CornerRadius" Value="0,4,4,0" /></Trigger>
+                                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Segment" Property="Background" Value="{StaticResource SurfaceHover}" /></Trigger>
+                                <Trigger Property="IsPressed" Value="True"><Setter TargetName="Segment" Property="Background" Value="{StaticResource RunMenuSurface}" /></Trigger>
+
+                                <Trigger Property="Tag" Value="RunOptionsOpen">
+                                    <Setter TargetName="Segment" Property="Background" Value="{StaticResource RunMenuSurface}" />
+                                    <Setter TargetName="Segment" Property="CornerRadius" Value="0,4,0,0" />
+                                </Trigger>
+                                <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Segment" Property="Opacity" Value="0.55" /></Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
             <Style x:Key="CompactMenuHeader" TargetType="MenuItem">
                 <Setter Property="Height" Value="24" />
                 <Setter Property="Padding" Value="8,0" />
@@ -362,16 +410,78 @@
                     <ToggleButton x:Name="AutomaticPreviewToggle" Style="{StaticResource AutoPreviewButton}"
                                   Width="34" Height="34" Margin="0,0,8,0" Click="ToggleAutomaticPreview"
                                   ToolTip="Toggle Auto Preview" AutomationProperties.Name="Toggle Auto Preview" />
-                    <Button x:Name="RunProjectButton" Width="88" Height="34" Padding="4,0" Click="RunProjectClicked"
-                            Background="{StaticResource Surface}"
-                            HorizontalContentAlignment="Center" VerticalContentAlignment="Center" AutomationProperties.Name="Run"
-                            ToolTip="Execute the project and apply file operations.">
-                        <StackPanel Orientation="Horizontal">
-                            <Path x:Name="RunPlayIcon" Width="10" Height="12" Stretch="Fill" Data="M0,0 L9,6 0,12 Z"
-                                  Fill="{Binding Foreground, ElementName=RunProjectButton}" VerticalAlignment="Center" Margin="0,0,8,0" />
-                            <TextBlock x:Name="RunProjectLabel" Text="Run" FontWeight="Bold" FontSize="14" />
-                        </StackPanel>
-                    </Button>
+                    <Border x:Name="RunSplitFrame" Height="34" Background="{StaticResource Surface}" BorderBrush="{StaticResource Frame}"
+                            BorderThickness="1" CornerRadius="5" SnapsToDevicePixels="True">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="24" />
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="RunProjectButton" MinWidth="88" Padding="4,0" Style="{StaticResource RunSegment}"
+                                    Click="RunProjectClicked" AutomationProperties.Name="Run" ToolTip="Execute the project and apply file operations.">
+                                <StackPanel Orientation="Horizontal">
+                                    <Grid Width="12" Height="12" VerticalAlignment="Center" Margin="0,0,7,0" IsHitTestVisible="False">
+                                        <Path x:Name="RunPlayIcon" Width="10" Stretch="Fill" Data="M0,0 L9,6 0,12 Z"
+                                              Fill="{Binding Foreground, ElementName=RunProjectButton}" />
+                                        <Path x:Name="RunUndoIcon" Data="M4.5,2 L1.5,5 4.5,8 M1.5,5 H8 A2.5,2.5 0 0 1 8,10 H6"
+                                              Stroke="{Binding Foreground, ElementName=RunProjectButton}" StrokeThickness="1.4"
+                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Visibility="Collapsed" />
+                                    </Grid>
+                                    <TextBlock x:Name="RunProjectLabel" Text="Run" FontWeight="Bold" FontSize="14" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="RunOptionsButton" Grid.Column="1" Padding="0" Style="{StaticResource RunSegment}" Click="OpenRunOptions"
+                                    ContextMenuOpening="RunOptionsMenuOpening"
+                                    AutomationProperties.Name="Run options">
+                                <Grid Width="14" Height="14">
+                                    <Path x:Name="RunOptionsChevron" Data="M3,6 L7,10 11,6" Stroke="{Binding Foreground, ElementName=RunOptionsButton}"
+                                          StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+                                    <Path x:Name="RunDebugIndicator" Data="{StaticResource RunDebugBugGeometry}" Stroke="{StaticResource DebugStatusText}"
+                                          StrokeThickness="1.25" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                          Visibility="Collapsed" IsHitTestVisible="False" />
+                                </Grid>
+                                <Button.ContextMenu>
+                                    <ContextMenu Background="{StaticResource RunMenuSurface}" BorderThickness="0"
+                                                 Foreground="#F0F0F0" FontFamily="Segoe UI" Placement="Custom">
+                                        <ContextMenu.Template>
+                                            <ControlTemplate TargetType="ContextMenu">
+                                                <Grid ClipToBounds="True">
+                                                    <Border x:Name="RunMenuPlate" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                                            BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="0,8,8,8" Padding="2">
+                                                        <Border.RenderTransform><TranslateTransform /></Border.RenderTransform>
+                                                        <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle" />
+                                                    </Border>
+                                                </Grid>
+                                            </ControlTemplate>
+                                        </ContextMenu.Template>
+                                        <MenuItem Header="Debug Mode" FontSize="14" FontWeight="Normal" IsCheckable="True" Click="DebugMenuClicked">
+                                            <MenuItem.Template>
+                                                <ControlTemplate TargetType="MenuItem">
+                                                    <Border x:Name="DebugMenuRow" Background="Transparent" CornerRadius="3" Padding="8,0" Height="30">
+                                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                            <Path x:Name="DebugBugGlyph" Width="14" Height="14" Margin="0,0,7,0" VerticalAlignment="Center"
+                                                                  Data="{StaticResource RunDebugBugGeometry}"
+                                                                  Stroke="{TemplateBinding Foreground}" StrokeThickness="1.25" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                                            <ContentPresenter ContentSource="Header" RecognizesAccessKey="True" VerticalAlignment="Center" />
+                                                            <TextBlock x:Name="DebugShortcutLabel" Text="{TemplateBinding InputGestureText}"
+                                                                       Foreground="#A9A9A9" FontSize="12" Margin="18,0,0,0" VerticalAlignment="Center" />
+                                                        </StackPanel>
+                                                    </Border>
+                                                    <ControlTemplate.Triggers>
+                                                        <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="DebugMenuRow" Property="Background" Value="#383838" /></Trigger>
+                                                        <Trigger Property="IsChecked" Value="True"><Setter TargetName="DebugBugGlyph" Property="Stroke" Value="{StaticResource DebugAccent}" /></Trigger>
+                                                        <Trigger Property="InputGestureText" Value=""><Setter TargetName="DebugShortcutLabel" Property="Visibility" Value="Collapsed" /></Trigger>
+                                                    </ControlTemplate.Triggers>
+                                                </ControlTemplate>
+                                            </MenuItem.Template>
+                                        </MenuItem>
+                                    </ContextMenu>
+                                </Button.ContextMenu>
+                            </Button>
+                            <Border x:Name="RunSplitDivider" Grid.Column="1" Width="1" Height="20" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                    Background="{StaticResource Line}" IsHitTestVisible="False" />
+                        </Grid>
+                    </Border>
                 </StackPanel>
                 <Popup x:Name="NodePalette" StaysOpen="False" AllowsTransparency="True" Placement="RelativePoint" PlacementTarget="{Binding ElementName=Editor}">
                     <Border Width="250" Padding="7" Background="{StaticResource SurfacePanel}" BorderBrush="{StaticResource Frame}" BorderThickness="1" CornerRadius="5" PreviewKeyDown="PaletteKey">
@@ -512,6 +622,9 @@
                                 Style="{StaticResource PreviewAction}" Click="ViewPreviewAttribute" />
                     </DataTemplate>
                 </Border.Resources>
+                <DockPanel>
+                <TextBlock x:Name="PreviewDebugStatus" DockPanel.Dock="Top" Text="Debug Mode is active" FontWeight="Bold" TextWrapping="Wrap"
+                           Foreground="{StaticResource DebugStatusText}" Visibility="Collapsed" />
                 <Grid>
                 <DockPanel x:Name="PreviewListPane">
                     <StackPanel DockPanel.Dock="Top" Margin="0,0,0,5">
@@ -610,6 +723,7 @@
                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" />
                 </DockPanel>
                 </Grid>
+                </DockPanel>
             </Border>
         </Grid>
         <Border x:Name="ErrorBanner" Grid.Row="3" Panel.ZIndex="1" Margin="16" Padding="12,8"

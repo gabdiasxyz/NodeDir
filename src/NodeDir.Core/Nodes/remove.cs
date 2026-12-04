@@ -82,7 +82,7 @@ internal static class RemoveNode
                 if (context.Preview is { } preview)
                     preview.Vacate(key);
                 else if (OperatingSystem.IsWindows())
-                    RemoveVerifiedFile(key, copyKey, input.CopyWitnesses?.GetValueOrDefault(file));
+                    RemoveVerifiedFile(key, copyKey, input.CopyWitnesses?.GetValueOrDefault(file), context.Journal);
                 else
                     File.Delete(key);
                 removed.Add(file);
@@ -124,14 +124,16 @@ internal static class RemoveNode
         return result;
     }
 
-    private static void RemoveVerifiedFile(string path, string? copy, FileIdentity.CopyWitness? witness)
+    private static void RemoveVerifiedFile(string path, string? copy, FileIdentity.CopyWitness? witness, DebugFileJournal? journal)
     {
+        using var parent = journal?.VerifyParent(path);
         using var source = FileIdentity.OpenStable(path, delete: true);
         var current = FileIdentity.Read(source, allowReadOnly: false);
         using var destination = copy is null ? null : FileIdentity.OpenStable(copy);
         if (destination is not null && (witness is null || witness.Source != current || witness.Destination != FileIdentity.Read(destination)))
             throw new IOException(CopyChanged);
-        FileIdentity.Delete(source);
+        if (journal is null) FileIdentity.Delete(source);
+        else journal.Remove(path, source);
         // Close the source before releasing the hold on its verified copy.
         source.Dispose();
     }

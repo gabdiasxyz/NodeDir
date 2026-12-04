@@ -7,10 +7,11 @@ internal static class ReplaceTextNode
     public const string Id = "replace-text";
     private const string Name = "Replace Text";
     private static readonly NodeParameter AttributeName = FileAttributeValues.NameParameter with { DefaultValue = "Text", Optional = true };
+    private static readonly NodeParameter SkipUnchanged = new("skip-unchanged", "Skip Unchanged", PortType.Boolean, "false", Optional: true);
 
     public static NodeDefinition Definition { get; } = new(Id, Name,
         "Overwrite each selected file in place on Run using its named String attribute. Preview only plans the write.",
-        PortType.Files, PortType.Files, [AttributeName], Evaluate, HasEffects: true);
+        PortType.Files, PortType.Files, [AttributeName, SkipUnchanged], Evaluate, HasEffects: true);
 
     private static NodeResult Evaluate(NodeContext context)
     {
@@ -18,6 +19,7 @@ internal static class ReplaceTextNode
             return new([], "Connect a file list to Replace Text.");
 
         var attribute = FileAttributeValues.ReadName(context, AttributeName);
+        var skipUnchanged = context.Value(SkipUnchanged) == "true";
         var preview = context.Preview;
         var token = context.CancellationToken;
         var diagnostics = new List<NodeDiagnostic>();
@@ -77,7 +79,8 @@ internal static class ReplaceTextNode
                     throw new IOException("Expected an existing file by its ordinary name, not a short-name alias.");
                 if (text.Contains('\0'))
                     throw new IOException("Replacement text cannot contain NUL characters.");
-                VerifyAndReplace(key, text, preview is not null, token);
+                if (!VerifyAndReplace(key, text, preview is not null, skipUnchanged, token, context.Journal))
+                    continue;
                 successful.Add(row);
                 changed.Add(key);
             }
@@ -128,11 +131,13 @@ internal static class ReplaceTextNode
         }
     }
 
-    private static void VerifyAndReplace(string path, string text, bool preview, CancellationToken token)
+    private static bool VerifyAndReplace(string path, string text, bool preview, bool skipUnchanged, CancellationToken token, DebugFileJournal? journal)
     {
         var folder = Path.GetDirectoryName(path)!;
+        using var parentGuard = journal?.VerifyParent(path, allowLiteralTildes: true);
         var directoryId = OperatingSystem.IsWindows() ? FileIdentity.ReadDirectory(folder) : default;
         FileIdentity.Witness witness = default;
+        DebugFileJournal.Stamp debugWitness = default;
         var temporary = Path.Combine(folder, $".nodedir-{Guid.NewGuid():N}.tmp");
         var staged = false;
         try
@@ -142,18 +147,31 @@ internal static class ReplaceTextNode
                 var encoding = FileContentReader.DetectTextEncoding(source);
                 using var reader = new StreamReader(source, encoding, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
                 var buffer = new char[4096];
-                int count;
+                int count, compared = 0;
+                var same = skipUnchanged;
                 while ((count = reader.Read(buffer)) > 0)
                 {
                     token.ThrowIfCancellationRequested();
                     if (buffer.AsSpan(0, count).Contains('\0'))
                         throw new IOException("The file contains NUL characters; expected a text file.");
+                    if (same)
+                    {
+                        same = count <= text.Length - compared && buffer.AsSpan(0, count).SequenceEqual(text.AsSpan(compared, count));
+                        if (same) compared += count;
+                    }
                 }
+                if (same && compared == text.Length)
+                    return false;
                 // Validate the replacement in Preview too (e.g. a String split inside a surrogate pair).
                 _ = encoding.GetByteCount(text);
                 if (preview)
-                    return;
-                using var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    return true;
+                if (journal is not null)
+                {
+                    debugWitness = journal.StageReplacement(path, temporary, source.SafeFileHandle);
+                    staged = true;
+                }
+                using var stream = new FileStream(temporary, journal is null ? FileMode.CreateNew : FileMode.Truncate, FileAccess.Write, FileShare.None);
                 staged = true;
                 using (var writer = new StreamWriter(stream, encoding, leaveOpen: true))
                     writer.Write(text);
@@ -171,7 +189,8 @@ internal static class ReplaceTextNode
                 using (OpenWritableText(path, out var current))
                     if (current != witness)
                         throw new IOException("The file changed before the replacement could be committed.");
-                File.Replace(temporary, path, destinationBackupFileName: null);
+                if (journal is null) File.Replace(temporary, path, destinationBackupFileName: null);
+                else journal.Replace(path, temporary, debugWitness);
             }
             else
             {
@@ -181,6 +200,7 @@ internal static class ReplaceTextNode
                 File.Move(temporary, path, overwrite: true);
             }
             staged = false;
+            return true;
         }
         finally
         {

@@ -32,18 +32,14 @@ public partial class MainWindow
         _autosave.Tick += (_, _) =>
         {
             // Modal dialogs pump the dispatcher. Leave any queued autosave pending until the decision is complete.
-            if (_confirmingClose)
+            if (_confirmingClose || _closingDebug || _projects.Any(tab => tab.DebugPending))
                 return;
             _autosave.Stop();
-            foreach (var tab in _projects.Where(t => t.Dirty && t.Options.Autosave && t.Path is not null &&
+            foreach (var tab in _projects.Where(t => !t.Closing && t.Dirty && t.Options.Autosave && t.Path is not null &&
                          !_autosaveSuppressed.Contains(t)).ToArray())
                 SaveProject(tab, reportError: false);
         };
-        Closing += (_, e) =>
-        {
-            if (_running || (IsLoaded && !ConfirmClose(_projects, quitting: true)))
-                e.Cancel = true;
-        };
+        Closing += CloseWindowWithDebug;
         Closed += (_, _) => _autosave.Stop();
         UpdateShortcutLabels();
     }
@@ -146,6 +142,11 @@ public partial class MainWindow
 
     private bool SaveProject(ProjectTab tab, bool saveAs = false, bool reportError = true)
     {
+        if (_projects.Any(project => project.DebugPending))
+        {
+            if (reportError) ReportErrors("Save Project", ["Undo pending Debug Mode file operations before saving."]);
+            return false;
+        }
         var path = tab.Path;
         if (saveAs || path is null)
         {
@@ -208,12 +209,25 @@ public partial class MainWindow
         }
     }
 
+    private void CommitFocusedFieldEdit()
+    {
+        // Some fields update on focus loss; that value must be part of the close decision.
+        if (Editor.IsKeyboardFocusWithin && Keyboard.FocusedElement is TextBox { DataContext: NodeField } text &&
+            text.GetBindingExpression(TextBox.TextProperty) is { IsDirty: true } binding)
+            binding.UpdateSource();
+    }
+
     private bool ConfirmClose(IEnumerable<ProjectTab> tabs, bool quitting = false)
     {
         if (_confirmingClose)
             return false;
         _confirmingClose = true;
-        try { return tabs.All(tab => ConfirmCloseTab(tab, quitting)); }
+        try
+        {
+            if (_active is { } tab && tabs.Contains(tab))
+                CommitFocusedFieldEdit();
+            return tabs.All(tab => ConfirmCloseTab(tab, quitting));
+        }
         finally { _confirmingClose = false; }
     }
 
@@ -239,11 +253,22 @@ public partial class MainWindow
 
     private void CloseProject() => CloseProject(_active);
 
-    private void CloseProject(ProjectTab? tab)
+    private async void CloseProject(ProjectTab? tab)
     {
-        if (tab is null || !ConfirmClose([tab]))
+        if (tab is null || _running || _closingDebug || tab.DebugRestoring || tab.Closing || _confirmingClose ||
+            (tab.DebugPending && !await RestoreDebug(tab)) || !ConfirmClose([tab]))
             return;
-        tab.Watcher?.Stop.Cancel();
+        if (tab.Watcher is { } session)
+        {
+            // Keep the tab attached until the worker stops owning its executable snapshot.
+            // Debug arming in other tabs relies on seeing every still-draining watcher.
+            tab.Closing = true;
+            session.SnapshotInvalidated = true;
+            var drain = session.StopAndDrain();
+            ShowPreview();
+            await drain;
+            if (_watchWindowClosed) return;
+        }
         var wasActive = tab == _active;
         var index = _projects.IndexOf(tab);
         _autosaveSuppressed.Remove(tab);
@@ -352,6 +377,11 @@ public partial class MainWindow
         public ProjectOptions Options { get; set; } = new();
         public bool PreviewAuthorized { get; set; } = true;
         public WatchSession? Watcher { get; set; }
+        public bool Closing { get; set; }
+        public DebugFileJournal? Journal { get; set; }
+        public bool DebugPending { get; set; }
+        public bool DebugRestoring { get; set; }
+        public string? DebugError { get; set; }
         public string? WatchError { get; set; }
         public string? WatchSummary { get; set; }
 

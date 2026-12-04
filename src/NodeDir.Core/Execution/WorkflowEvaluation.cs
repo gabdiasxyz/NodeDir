@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 namespace NodeDir.Core;
 
 internal sealed partial class WorkflowEvaluation(string defaultFolder, string pathBase, bool execute, CancellationToken token,
-    Action<WorkflowNotice>? reportNotice = null, WatchRun? watch = null, string watchPlaceholders = WorkflowRunner.DefaultWatchPlaceholders)
+    Action<WorkflowNotice>? reportNotice = null, WatchRun? watch = null, string watchPlaceholders = WorkflowRunner.DefaultWatchPlaceholders, DebugFileJournal? journal = null)
 {
     private readonly FileEntryKeys _keys = new();
     private PathReservations? _preview;
@@ -442,6 +442,8 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         Signal evaluated;
         try
         {
+            if (execute && journal is not null && data.Definition.HasEffects && !DebugFileJournal.SupportsEffect(data.Definition.Id))
+                throw journal.Refuse($"{data.Definition.Name} cannot run in Debug Mode because its effects are not reversible.");
             var selection = observe && file is not null ? file.Result with { SelectionEpoch = file.Epoch } : file?.Result;
             var result = data.Definition.Evaluate(new(defaultFolder, pathBase, parameters, selection, _preview, token,
                 file is null ? null : path => isCurrent(path, file.Epoch), node.VariableType, execute ? null : ReadPreviewFolder)
@@ -450,6 +452,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                 WatchSelection = watch is not null && node.Kind == WatchFolderNode.Id ? watch.Selection : null,
                 WatchPreviewFolder = data.WatchPath?.Location,
                 CheckWatchDestination = _checkWatchDestination,
+                Journal = execute ? journal : null,
                 ValueTypes = data.Definition.Parameters.ToDictionary(p => p.Id, p =>
                     p.AcceptsAnyValueType && inputs.ContainsKey(p.Id) &&
                     (plan.Links.TryGetValue((index, p.Id), out var link) || plan.PreviewLinks.TryGetValue((index, p.Id), out link))

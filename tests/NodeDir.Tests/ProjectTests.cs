@@ -9,6 +9,314 @@ namespace NodeDir.Tests;
 public sealed class ProjectTests
 {
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void DebugJournalRestoresEarlierRemovalAfterCreatedFolderIsExternallyDeleted(bool occupied, bool deleteParent)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new ProjectDirectory();
+        var root = fixture.Folder.FullName;
+        var original = Path.Combine(root, "original.txt");
+        var output = Path.Combine(root, "out");
+        var nested = Path.Combine(output, "nested");
+        File.WriteAllText(original, "original bytes");
+        var journal = new DebugFileJournal(1024 * 1024);
+        var result = WorkflowRunner.Run(new([
+            new("goto", 0, 0, new() { ["value"] = root }), new("remove", 0, 0, new()),
+            new("create-folder", 0, 0, new() { ["value"] = nested })], [new(0, 1, "files", "files")]), root, root, journal: journal);
+        Assert.Equal(1, result[1].Effect!.Succeeded);
+        Assert.True(Directory.Exists(nested));
+        if (occupied)
+        {
+            // Keep the first identity alive elsewhere so a reused file ID cannot hide the conflict.
+            Directory.Move(nested, Path.Combine(root, "moved"));
+            Directory.CreateDirectory(nested);
+            Assert.Contains("folder identity changed", Assert.Throws<IOException>(journal.Revert).Message);
+            Assert.True(Directory.Exists(nested));
+            Assert.False(File.Exists(original));
+        }
+        Directory.Delete(deleteParent ? output : nested, recursive: true);
+        journal.Revert();
+        Assert.Equal("original bytes", File.ReadAllText(original));
+        Assert.False(Directory.Exists(output));
+        Assert.False(journal.HasChanges);
+    }
+
+    [Fact]
+    public void DebugJournalRestoresEarlierRemovalAfterCopiedOutputTreeIsExternallyDeleted()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new ProjectDirectory();
+        var root = fixture.Folder.FullName;
+        var originals = fixture.Folder.CreateSubdirectory("originals").FullName;
+        var sources = fixture.Folder.CreateSubdirectory("sources").FullName;
+        var original = Path.Combine(originals, "original.txt");
+        var source = Path.Combine(sources, "source.txt");
+        var output = Path.Combine(root, "out");
+        var nested = Path.Combine(output, "nested");
+        File.WriteAllText(original, "original bytes");
+        File.WriteAllText(source, "copy bytes");
+        var journal = new DebugFileJournal(1024 * 1024);
+        var result = WorkflowRunner.Run(new([
+            new("goto", 0, 0, new() { ["value"] = originals }), new("remove", 0, 0, new()),
+            new("goto", 0, 0, new() { ["value"] = sources }), new("copy", 0, 0, new() { ["value"] = nested })],
+            [new(0, 1, "files", "files"), new(2, 3, "files", "files")]), root, root, journal: journal);
+        Assert.Equal(1, result[1].Effect!.Succeeded);
+        Assert.Equal(1, result[3].Effect!.Succeeded);
+        Assert.False(File.Exists(original));
+        Assert.Equal("copy bytes", File.ReadAllText(Path.Combine(nested, "source.txt")));
+
+        Directory.Delete(output, recursive: true);
+        journal.Revert();
+
+        Assert.Equal("original bytes", File.ReadAllText(original));
+        Assert.Equal("copy bytes", File.ReadAllText(source));
+        Assert.False(Directory.Exists(output));
+        Assert.False(journal.HasChanges);
+    }
+
+    [Fact]
+    public void DebugCacheIsNotWorkflowInputInPreviewOrRun()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new ProjectDirectory();
+        var root = fixture.Folder.FullName;
+        var source = fixture.Folder.CreateSubdirectory("source").FullName;
+        var original = Path.Combine(source, "original.txt");
+        File.WriteAllText(original, "original");
+        var journal = new DebugFileJournal(1024 * 1024);
+        WorkflowRunner.Run(new([new("goto", 0, 0, new() { ["value"] = source }), new("remove", 0, 0, new())],
+            [new(0, 1, "files", "files")]), root, root, journal: journal);
+        var cache = Assert.Single(Directory.EnumerateDirectories(source));
+        Assert.True(File.Exists(Path.Combine(cache, "original.undo")));
+        var nearMatch = fixture.Folder.CreateSubdirectory(".nodedir-debug-" + new string('x', 32)).FullName;
+        var userFile = Path.Combine(nearMatch, "visible.txt");
+        var sameShapedFile = Path.Combine(root, Path.GetFileName(cache));
+        File.WriteAllText(userFile, "visible");
+        File.WriteAllText(sameShapedFile, "also visible");
+        var graph = new GraphData([
+            new("compare-folders", 0, 0, new() { ["folder-a"] = root, ["folder-b"] = root }),
+            new("goto", 0, 0, new() { ["value"] = cache }),
+            new("compare-folders", 0, 0, new() { ["folder-a"] = cache, ["folder-b"] = root })], []);
+        foreach (var results in new[] { WorkflowRunner.Preview(graph, root, root), WorkflowRunner.Run(graph, root, root),
+            WorkflowRunner.Run(graph, root, root, journal: journal) })
+        {
+            Assert.All(results.Values, result => Assert.Null(result.Error));
+            Assert.Equal(new[] { sameShapedFile, userFile }.Order(), results[0].Ports["common-a"].Files.Order());
+            Assert.Empty(results[1].Files);
+            Assert.Empty(results[2].Files);
+        }
+        journal.Revert();
+        Assert.Equal("original", File.ReadAllText(original));
+        Assert.Equal("visible", File.ReadAllText(userFile));
+    }
+
+    [Theory]
+    [InlineData("parent", "ACTUAL~1.TXT")]
+    [InlineData("literal~parent", "file.txt")]
+    [InlineData("literal~parent", "literal~file.txt")]
+    public void DebugReplaceTextAcceptsLiteralTildes(string parentName, string fileName)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new ProjectDirectory();
+        var root = fixture.Folder.FullName;
+        var parent = fixture.Folder.CreateSubdirectory(parentName).FullName;
+        var file = Path.Combine(parent, fileName);
+        File.WriteAllText(file, "original");
+        var journal = new DebugFileJournal(1024 * 1024);
+        var result = WorkflowRunner.Run(new([new("goto", 0, 0, new() { ["value"] = parent }),
+            new("set-attribute", 0, 0, new() { ["attribute"] = "Text", ["type"] = "String", ["value"] = "edited" }),
+            new("replace-text", 0, 0, new())], [new(0, 1, "files", "files"), new(1, 2, "files", "files")]), root, root, journal: journal);
+        Assert.Null(journal.Failure);
+        Assert.Equal(1, result[2].Effect!.Succeeded);
+        Assert.Equal("edited", File.ReadAllText(file));
+        journal.Revert();
+        Assert.Equal("original", File.ReadAllText(file));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DebugReplaceJournalRejectsActualShortNameAliases(bool aliasParent)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new ProjectDirectory();
+        var root = fixture.Folder.FullName;
+        var parent = fixture.Folder.CreateSubdirectory("Original Long Folder").FullName;
+        var file = Path.Combine(parent, "Original Long Filename.txt");
+        File.WriteAllText(file, "original");
+        var shortPath = new StringBuilder(32768);
+        var target = aliasParent ? parent : file;
+        Assert.NotEqual(0u, GetShortPathName(target, shortPath, (uint)shortPath.Capacity));
+        var shortName = Path.GetFileName(shortPath.ToString());
+        if (shortName == Path.GetFileName(target)) return; // 8.3 generation may be disabled on the temp volume.
+        var alias = aliasParent ? Path.Combine(root, shortName, Path.GetFileName(file)) : Path.Combine(parent, shortName);
+        Assert.Equal("original", File.ReadAllText(alias));
+        var journal = new DebugFileJournal(1024 * 1024);
+        var error = Assert.Throws<IOException>(() => { using var guard = journal.VerifyParent(alias, allowLiteralTildes: true); });
+        Assert.Contains("short-name alias", error.Message);
+        Assert.Equal(error.Message, journal.Failure);
+        Assert.False(journal.HasChanges);
+        Assert.Equal("original", File.ReadAllText(file));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DebugWriterJournalGuardFailureSignalsRevert(bool hardLink)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new ProjectDirectory();
+        var root = fixture.Folder.FullName;
+        var source = fixture.Folder.CreateSubdirectory("source").FullName;
+        var file = Path.Combine(source, "regular.txt");
+        var output = Path.Combine(root, "out");
+        File.WriteAllText(file, "original");
+        using var blocked = hardLink ? null : new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (hardLink)
+            Assert.True(CreateHardLink(Path.Combine(root, "linked.txt"), file, IntPtr.Zero), Marshal.GetLastWin32Error().ToString());
+        var graph = new GraphData([new("goto", 0, 0, new() { ["value"] = source }),
+            new("create-folder", 0, 0, new() { ["value"] = Path.Combine(root, "first-effect") }),
+            hardLink ? new("copy", 0, 0, new() { ["value"] = output })
+                : new("rename", 0, 0, new() { ["value"] = "^regular$", ["replacement"] = "renamed" })],
+            [new(0, 2, "files", "files")]);
+        var journal = new DebugFileJournal(1024 * 1024);
+        var failed = WorkflowRunner.Run(graph, root, root, journal: journal);
+        var diagnostic = Assert.Single(failed[2].Effect!.Diagnostics);
+        if (hardLink) Assert.Contains("hard links", diagnostic.Reason);
+        Assert.Equal(diagnostic.Reason, journal.Failure);
+        Assert.True(journal.HasChanges);
+        journal.Revert();
+        Assert.False(Directory.Exists(Path.Combine(root, "first-effect")));
+        Assert.False(Directory.Exists(output));
+        Assert.False(File.Exists(Path.Combine(source, "renamed.txt")));
+        if (hardLink)
+        {
+            Assert.Equal(1, WorkflowRunner.Run(graph, root, root)[2].Effect!.Succeeded);
+            Assert.Equal("original", File.ReadAllText(Path.Combine(output, "regular.txt")));
+            var collisionJournal = new DebugFileJournal(1024 * 1024);
+            var collided = WorkflowRunner.Run(graph, root, root, journal: collisionJournal);
+            Assert.True(Assert.Single(collided[2].Effect!.Diagnostics).Skipped);
+            Assert.Null(collisionJournal.Failure);
+        }
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "CreateHardLinkW", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateHardLink(string link, string existing, IntPtr security);
+
+    [Theory]
+    [InlineData(8 * 1024 * 1024)]
+    [InlineData(1)]
+    public void DebugJournalRevertsRealWriterChainAndEnforcesCapBeforeMutation(long limit)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new ProjectDirectory();
+        var root = fixture.Folder.FullName;
+        var inbox = Directory.CreateDirectory(Path.Combine(root, "in")).FullName;
+        var source = Path.Combine(inbox, "start.txt");
+        var unrelated = Path.Combine(root, "untouched.txt");
+        var output = Path.Combine(root, "out", "nested");
+        byte[] original = [0xff, 0xfe, 0x41, 0x00];
+        File.WriteAllBytes(source, original);
+        File.WriteAllText(unrelated, "outside the flow");
+        var graph = new GraphData([
+            new("goto", 0, 0, new() { ["value"] = inbox }),
+            new("scan", 0, 0, new() { ["value"] = ".txt" }),
+            new("create-folder", 0, 0, new() { ["value"] = output }),
+            new("copy", 0, 0, new() { ["value"] = output }),
+            new("remove", 0, 0, new()),
+            new("rename", 0, 0, new() { ["value"] = "^start$", ["replacement"] = "renamed" }),
+            new("set-attribute", 0, 0, new() { ["attribute"] = "Text", ["type"] = "String", ["value"] = "edited" }),
+            new("replace-text", 0, 0, new())
+        ], [new(0, 1, "files", "files"), new(1, 3, "files", "files"), new(2, 3, "value", "value"),
+            new(3, 4, "copied-sources", "files"), new(4, 5, "related", "files"), new(5, 6, "files", "files"),
+            new(6, 7, "files", "files")]);
+        var journal = new DebugFileJournal(limit);
+        var results = WorkflowRunner.Run(graph, root, root, journal: journal);
+        if (limit > 1)
+        {
+            Assert.False(File.Exists(source), string.Join("; ", results.Select(pair => $"{pair.Key}: {pair.Value.Error} {string.Join(", ", pair.Value.Effect?.Diagnostics ?? [])}")));
+            Assert.Equal("edited", File.ReadAllText(Path.Combine(output, "renamed.txt")));
+        }
+        else
+        {
+            Assert.Contains("Max Debug Cache", results[2].Error);
+            Assert.Equal(original, File.ReadAllBytes(source));
+            Assert.False(Directory.Exists(Path.Combine(root, "out")));
+        }
+        journal.Revert();
+        Assert.Equal(original, File.ReadAllBytes(source));
+        Assert.False(Directory.Exists(Path.Combine(root, "out")));
+        Assert.Equal("outside the flow", File.ReadAllText(unrelated));
+    }
+
+    [Fact]
+    public void DebugJournalKeepsExternalEditsAndCanRetryAfterCopiedFileIsMovedAway()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new ProjectDirectory();
+        var root = fixture.Folder.FullName;
+        var inbox = Directory.CreateDirectory(Path.Combine(root, "in")).FullName;
+        var output = Path.Combine(root, "out");
+        var source = Path.Combine(inbox, "source.txt");
+        var copied = Path.Combine(output, "source.txt");
+        File.WriteAllText(source, "original");
+        var graph = new GraphData([new("goto", 0, 0, new() { ["value"] = inbox }),
+            new("copy", 0, 0, new() { ["value"] = output })], [new(0, 1, "files", "files")]);
+        var journal = new DebugFileJournal(1024 * 1024);
+        WorkflowRunner.Run(graph, root, root, journal: journal);
+        var written = File.GetLastWriteTimeUtc(copied);
+        File.WriteAllText(copied, "external"); // Same length and last-write timestamp are not enough to claim ownership.
+        File.SetLastWriteTimeUtc(copied, written);
+        Assert.Contains("outside this Debug checkpoint", Assert.Throws<IOException>(journal.Revert).Message);
+        Assert.Equal("external", File.ReadAllText(copied));
+        Assert.True(journal.HasChanges);
+        var preserved = Path.Combine(root, "preserved.txt");
+        File.Move(copied, preserved);
+        journal.Revert();
+        Assert.False(Directory.Exists(output));
+        Assert.Equal("original", File.ReadAllText(source));
+        Assert.Equal("external", File.ReadAllText(preserved));
+    }
+
+    [Theory]
+    [InlineData(1024 * 1024)]
+    [InlineData(4096)]
+    public void DebugJournalCountsAlternateStreamsAndRestoresOriginalTextMetadata(long limit)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new ProjectDirectory();
+        var root = fixture.Folder.FullName;
+        var source = Path.Combine(root, "source.txt");
+        var stream = source + ":Zone.Identifier";
+        byte[] original = [0xef, 0xbb, 0xbf, 0x41];
+        byte[] alternate = new byte[8192];
+        alternate[17] = 42;
+        File.WriteAllBytes(source, original);
+        File.WriteAllBytes(stream, alternate);
+        File.SetLastWriteTimeUtc(source, new DateTime(2021, 03, 02, 01, 00, 00, DateTimeKind.Utc));
+        var timestamp = File.GetLastWriteTimeUtc(source);
+        var graph = new GraphData([new("goto", 0, 0, new() { ["value"] = root }),
+            new("set-attribute", 0, 0, new() { ["attribute"] = "Text", ["type"] = "String", ["value"] = "replacement" }),
+            new("replace-text", 0, 0, new())], [new(0, 1, "files", "files"), new(1, 2, "files", "files")]);
+        var journal = new DebugFileJournal(limit);
+        var results = WorkflowRunner.Run(graph, root, root, journal: journal);
+        if (limit > 4096)
+            Assert.Equal("replacement", File.ReadAllText(source));
+        else
+        {
+            Assert.Contains("Max Debug Cache", Assert.Single(results[2].Effect!.Diagnostics).Reason);
+            Assert.False(journal.HasChanges);
+        }
+        journal.Revert();
+        Assert.Equal(original, File.ReadAllBytes(source));
+        Assert.Equal(alternate, File.ReadAllBytes(stream));
+        Assert.Equal(timestamp, File.GetLastWriteTimeUtc(source));
+        Assert.Empty(Directory.EnumerateDirectories(root));
+    }
+    [Theory]
     [InlineData("String", "default")]
     [InlineData("Number", "1")]
     [InlineData("Boolean", "false")]

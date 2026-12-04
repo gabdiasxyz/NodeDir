@@ -28,11 +28,25 @@ internal static class FileIdentity
 
     public static DirectoryId ReadDirectory(string path)
     {
-        const uint readAttributes = 0x80, shareAll = 7, openExisting = 3;
+        using var handle = OpenDebugDirectory(path, shareDelete: true);
+        return ReadDirectory(handle);
+    }
+
+    internal static SafeFileHandle OpenDebugDirectory(string path, bool delete = false, bool shareDelete = false)
+    {
+        const uint readAttributes = 0x80, shareAll = 7, shareReadWrite = 3, openExisting = 3, deleteAccess = 0x10000;
         const uint backupSemantics = 0x02000000, openReparsePoint = 0x00200000;
-        using var handle = CreateFile(path, readAttributes, shareAll, IntPtr.Zero, openExisting,
-            backupSemantics | openReparsePoint, IntPtr.Zero);
-        if (handle.IsInvalid || !GetFileInformationByHandle(handle, out var info))
+        var handle = CreateFile(path, readAttributes | (delete ? deleteAccess : 0), shareDelete ? shareAll : shareReadWrite,
+            IntPtr.Zero, openExisting, backupSemantics | openReparsePoint, IntPtr.Zero);
+        if (!handle.IsInvalid) return handle;
+        var error = NativeError();
+        handle.Dispose();
+        throw error;
+    }
+
+    internal static DirectoryId ReadDirectory(SafeFileHandle handle)
+    {
+        if (!GetFileInformationByHandle(handle, out var info))
             throw NativeError();
         if (((FileAttributes)info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
             throw new IOException("Expected an ordinary directory.");
@@ -63,6 +77,12 @@ internal static class FileIdentity
         if (((FileAttributes)info.Attributes & disallowed) != 0)
             throw new IOException("Expected an ordinary file, not a directory or link. Remove also requires a writable file.");
         return new(info.Volume, info.IndexHigh, info.IndexLow, info.SizeHigh, info.SizeLow, info.LastWrite);
+    }
+
+    internal static void RequireSingleLink(SafeFileHandle handle)
+    {
+        if (!GetFileInformationByHandle(handle, out var info)) throw NativeError();
+        if (info.Links != 1) throw new IOException("Debug Mode does not mutate files with multiple hard links.");
     }
 
     public static void Delete(SafeFileHandle handle)

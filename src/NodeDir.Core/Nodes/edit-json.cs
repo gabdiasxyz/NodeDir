@@ -27,17 +27,27 @@ internal static class EditJsonNode
             var attribute = FileAttributeValues.ReadName(context, Attribute);
             using var replacement = JsonFiles.Parse(context.Value(Value));
             var positions = new int[segments.Length];
-            var result = JsonFiles.Transform(context, input, Name, "edited", source, attribute, document =>
+            var changed = context.Preview is null ? null : new HashSet<int>();
+            var result = JsonFiles.Transform(context, input, Name, "edited", source, attribute, (row, document, original) =>
             {
-                JsonFiles.SelectField(document, field, segments, positions);
+                var selected = JsonFiles.SelectField(document, field, segments, positions);
+                if (JsonElement.DeepEquals(selected, replacement.RootElement))
+                    return original;
                 var bytes = new ArrayBufferWriter<byte>();
                 using (var writer = new Utf8JsonWriter(bytes))
                     Rewrite(writer, document, replacement.RootElement, positions);
                 var text = Encoding.UTF8.GetString(bytes.WrittenSpan);
                 // Two valid inputs can exceed the supported depth when combined.
                 using var edited = JsonFiles.Parse(text);
+                changed?.Add(row);
                 return text;
             });
+            // Only this node's display: do not report a disk mutation or let the
+            // colors enter the wire data or an enclosing subnet's effect summary.
+            if (changed is { Count: > 0 })
+                result = result with { PreviewDisplayRows = Enumerable.Range(0, result.Files.Count)
+                    .Select(row => PreviewFileRow.From(result, row) with
+                    { Effect = changed.Contains(row) ? PreviewFileEffect.Changed : PreviewFileEffect.None }).ToArray() };
             return FileAttributeValues.WithSeries(result, context, attribute, (row, _) => result.AttributeAt(attribute, row), "text");
         }
         catch (JsonException error) { return new([], $"Invalid JSON Value. Use a JSON literal and put double quotes around strings. {error.Message}"); }

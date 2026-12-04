@@ -27,7 +27,7 @@ public static class FileCopy
         Predicate<string>? isCurrent, string pathBase, bool captureProvenance = false, IReadOnlySet<string>? plannedSources = null,
         bool preserveRelativePaths = false, IReadOnlyList<string?>? sourceRoots = null,
         Action<string>? checkWatchDestination = null, IReadOnlyList<PlaceholderFile?>? placeholders = null, Func<int, string, bool>? isCurrentRow = null,
-        bool renameOnCollision = false)
+        bool renameOnCollision = false, DebugFileJournal? journal = null)
     {
         token.ThrowIfCancellationRequested();
         var (destinationFolder, folderKey) = FileEntryKeys.GetCopyFolder(folder, pathBase, reservations is not null);
@@ -111,7 +111,7 @@ public static class FileCopy
                     copied = reservations is not null
                         ? reservations.TryReserveUnoccupied(destination, targetFolder, targetKey, attributes)
                         : FileSafety.ReadAttributes(target) is null &&
-                          TryCopyWithoutOverwrite(verifiedSource ?? source, target, physicalFolder, token, witnesses is not null, out witness);
+                          TryCopyWithoutOverwrite(verifiedSource ?? source, target, physicalFolder, token, witnesses is not null, out witness, journal);
                     if (copied || !renameOnCollision)
                         break;
                     witness = null;
@@ -198,14 +198,18 @@ public static class FileCopy
     }
 
     private static bool TryCopyWithoutOverwrite(string source, string destination, string folder, CancellationToken token,
-        bool captureWitness, out FileIdentity.CopyWitness? witness)
+        bool captureWitness, out FileIdentity.CopyWitness? witness, DebugFileJournal? journal)
     {
         witness = null;
         if (captureWitness)
             source = VerifiedSource(source);
+        using var sourceParent = journal?.VerifyParent(source);
+        journal?.VerifyCopySource(source);
         using var stable = captureWitness ? FileIdentity.OpenStable(source) : null;
         var sourceWitness = stable is not null ? FileIdentity.Read(stable) : default;
-        Directory.CreateDirectory(folder);
+        if (journal is null) Directory.CreateDirectory(folder);
+        else journal.CreateFolders(folder, journal.CopyCost(destination));
+        using var targetParent = journal?.VerifyParent(destination);
         var staging = Directory.CreateDirectory(Path.Combine(folder, $".nodedir-{Guid.NewGuid():N}.tmp"));
         var temporary = Path.Combine(staging.FullName, Path.GetFileName(destination));
         try
@@ -218,7 +222,7 @@ public static class FileCopy
                 witness = new(sourceWitness, FileIdentity.Read(copied));
             }
             token.ThrowIfCancellationRequested();
-            return FileSafety.TryMoveWithoutOverwrite(temporary, destination);
+            return journal?.PublishCopy(temporary, destination) ?? FileSafety.TryMoveWithoutOverwrite(temporary, destination);
         }
         finally
         {
@@ -263,7 +267,7 @@ internal static class CopyNode
             captureProvenance: true, plannedSources: input.PlannedFiles,
             preserveRelativePaths: context.Value(PreserveRelativePaths) == "true", sourceRoots: input.FileRoots,
             checkWatchDestination: context.CheckWatchDestination, placeholders: input.Placeholders, isCurrentRow: (row, path) => context.IsCurrentFile(row, path),
-            renameOnCollision: context.Value(RenameOnCollision) == "true");
+            renameOnCollision: context.Value(RenameOnCollision) == "true", journal: context.Journal);
         var planned = context.Preview is null ? null : batch.Files.Where((_, index) => !input.IsPlaceholderAt(batch.SourceRows[index]))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var sourceRows = batch.CopiedSourceRows.Concat(batch.PlaceholderCopies.Keys).Order().ToArray();

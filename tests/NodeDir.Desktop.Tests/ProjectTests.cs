@@ -23,6 +23,10 @@ public sealed class ProjectTests
             Assert.Equal("custom.png, movie.mp4", WatchFolderPlaceholderPreferences.Load(path).WatchFolderPlaceholders);
             new WatchFolderPlaceholderPreferences("").Save(path);
             Assert.Equal("", WatchFolderPlaceholderPreferences.Load(path).WatchFolderPlaceholders);
+            File.WriteAllText(path, "{\"WatchFolderPlaceholders\":\"old.txt\"}");
+            Assert.Equal(new WatchFolderPlaceholderPreferences("old.txt", 256), WatchFolderPlaceholderPreferences.Load(path));
+            new WatchFolderPlaceholderPreferences("new.txt", 64).Save(path);
+            Assert.Equal(new WatchFolderPlaceholderPreferences("new.txt", 64), WatchFolderPlaceholderPreferences.Load(path));
         }
         finally { directory.Delete(recursive: true); }
     }
@@ -767,6 +771,207 @@ public sealed class ProjectTests
                 if (quitting)
                     ClickMenu(window, "Save"); // Clean the fixture before closing the shown owner after a failed assertion.
                 window.Close();
+            }
+            fixture.Delete(recursive: true);
+        }
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task CloseCancellationPreservesManualPreviewUnlessTheFocusedFieldHasAPendingEdit(bool pendingEdit) => RunOnSta(() =>
+    {
+        var fixture = Directory.CreateTempSubdirectory("nodedir-focused-close-");
+        var window = new MainWindow { ShowInTaskbar = false };
+        WorkflowGraph? edited = null;
+        try
+        {
+            var path = Path.Combine(fixture.FullName, "Draft.ndir");
+            var graph = new WorkflowGraph();
+            var kind = pendingEdit ? "read-property" : "variable";
+            var original = graph.Add(kind, new Point(100, 90));
+            if (!pendingEdit) original.Value = "saved value";
+            ProjectFile.Save(path, graph, new(AutomaticPreview: false));
+            var originalBytes = File.ReadAllBytes(path);
+            window.Show();
+            window.OpenProject(path);
+
+            edited = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var node = Assert.Single(edited.Nodes);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            window.UpdateLayout();
+            editor.SelectedItem = node;
+            var container = Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(node));
+            var value = node.Fields.Single(field => field.Definition.Id == "value");
+            var text = Assert.Single(TextBoxes(container), box => box.IsVisible && ReferenceEquals(box.DataContext, value));
+            Assert.True(text.Focus());
+            Assert.True(editor.IsKeyboardFocusWithin);
+            var binding = Assert.IsType<System.Windows.Data.BindingExpression>(text.GetBindingExpression(TextBox.TextProperty));
+            var preview = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+            var newValue = pendingEdit ? "System.FileName" : "manually previewed value";
+            text.SetCurrentValue(TextBox.TextProperty, newValue);
+            Assert.Equal(pendingEdit, binding.IsDirty);
+            Assert.Equal(pendingEdit ? original.Value : newValue, value.Value);
+
+            System.Collections.IEnumerable? previewRows = null;
+            if (!pendingEdit)
+            {
+                ClickMenu(window, "Preview");
+                PumpUntil(() => preview.Items.Count > 0, TimeSpan.FromSeconds(3));
+                previewRows = preview.ItemsSource;
+            }
+            Assert.Same(text, Keyboard.FocusedElement);
+
+            var ownerHandle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+            var cancel = window.Dispatcher.InvokeAsync(() =>
+            {
+                var dialog = ModalTestWindow.GetMessageDialog(window, ownerHandle);
+                try
+                {
+                    Assert.Equal("Close Project", dialog.Title);
+                    var button = Assert.IsType<Button>(dialog.FindName("CancelAction"));
+                    var peer = new System.Windows.Automation.Peers.ButtonAutomationPeer(button);
+                    Assert.IsAssignableFrom<System.Windows.Automation.Provider.IInvokeProvider>(
+                        peer.GetPattern(System.Windows.Automation.Peers.PatternInterface.Invoke)).Invoke();
+                    dialog.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                    Assert.False(dialog.IsVisible);
+                }
+                finally { if (dialog.IsVisible) dialog.Close(); }
+            }, DispatcherPriority.ApplicationIdle);
+            try { ClickMenu(window, "Close"); } // Same action as Ctrl+W, without moving keyboard focus.
+            finally { if (cancel.Status == DispatcherOperationStatus.Pending) cancel.Abort(); }
+
+            Assert.Equal(DispatcherOperationStatus.Completed, cancel.Status);
+            cancel.Task.GetAwaiter().GetResult();
+            Assert.Same(edited, window.DataContext);
+            Assert.Equal(originalBytes, File.ReadAllBytes(path));
+            Assert.Equal(newValue, value.Value);
+            if (!pendingEdit)
+                Assert.Same(previewRows, preview.ItemsSource);
+        }
+        finally
+        {
+            if (edited is not null && ReferenceEquals(edited, window.DataContext))
+                ClickMenu(window, "Save");
+            window.Close();
+            fixture.Delete(recursive: true);
+        }
+
+        static IEnumerable<TextBox> TextBoxes(DependencyObject parent)
+        {
+            if (parent is TextBox text) yield return text;
+            for (var i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(parent); i++)
+                foreach (var descendant in TextBoxes(System.Windows.Media.VisualTreeHelper.GetChild(parent, i)))
+                    yield return descendant;
+        }
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task ConfirmedCloseLocksEditingUntilTheWatcherDrains(bool quitting) => RunOnSta(() =>
+    {
+        var fixture = Directory.CreateTempSubdirectory("nodedir-close-drain-");
+        var window = new MainWindow
+        {
+            ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = -10000, Top = -10000
+        };
+        var closed = false;
+        var needsSaveForCleanup = false;
+        window.Closed += (_, _) => closed = true;
+        try
+        {
+            var path = Path.Combine(fixture.FullName, "Watched.ndir");
+            var inbox = fixture.CreateSubdirectory("Inbox");
+            var graph = new WorkflowGraph();
+            graph.Add("watch-folder").Fields.Single().Value = inbox.FullName;
+            ProjectFile.Save(path, graph, new(AutomaticPreview: false));
+            window.OpenProject(path);
+            window.Show();
+            var tabs = Assert.IsType<ListBox>(window.FindName("ProjectTabs"));
+            var tab = tabs.SelectedItem;
+            var watched = window.DataContext;
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            var toggle = Assert.IsType<System.Windows.Controls.Primitives.ToggleButton>(window.FindName("AutomaticPreviewToggle"));
+            var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
+            var title = Assert.IsType<TextBlock>(window.FindName("PreviewTitle"));
+            run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(() => title.Text.StartsWith("Watching", StringComparison.Ordinal), TimeSpan.FromSeconds(3));
+            Assert.True(editor.IsEnabled);
+            Assert.True(toggle.IsEnabled);
+            toggle.IsChecked = true;
+            toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); // Dirty the saved tab without stopping the watcher.
+            needsSaveForCleanup = true;
+
+            Decide("CancelAction");
+            Assert.False(closed);
+            Assert.Same(watched, window.DataContext);
+            Assert.True(editor.IsEnabled);
+            Assert.True(toggle.IsEnabled);
+            Assert.True(toggle.IsChecked);
+            Assert.Contains("Watching", title.Text);
+
+            Decide("SecondaryAction");
+            needsSaveForCleanup = false;
+            Assert.False(closed);
+            Assert.Same(watched, window.DataContext);
+            Assert.False(editor.IsEnabled);
+            Assert.False(toggle.IsEnabled);
+
+            if (!quitting)
+            {
+                tabs.SelectedIndex = 0;
+
+                Assert.True(editor.IsEnabled);
+                Assert.True(toggle.IsEnabled);
+                tabs.SelectedItem = tab;
+                Assert.False(editor.IsEnabled);
+                Assert.False(toggle.IsEnabled);
+            }
+
+            PumpUntil(() => quitting ? closed : !tabs.Items.Contains(tab), TimeSpan.FromSeconds(3));
+            if (!quitting)
+            {
+                Assert.True(editor.IsEnabled);
+                Assert.True(toggle.IsEnabled);
+            }
+            Assert.False(ProjectFile.Load(path).Options.AutomaticPreview);
+
+            void Decide(string buttonName)
+            {
+                var ownerHandle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+                var frame = new DispatcherFrame();
+                var choose = window.Dispatcher.InvokeAsync(() =>
+                {
+                    try
+                    {
+                        var dialog = ModalTestWindow.GetMessageDialog(window, ownerHandle);
+                        try { Assert.IsType<Button>(dialog.FindName(buttonName)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); }
+                        finally { if (dialog.IsVisible) dialog.Close(); }
+                    }
+                    finally
+                    {
+                        // Stop the outer pump after the decision but before the worker completion is delivered.
+                        if (quitting)
+                            window.Dispatcher.BeginInvoke(DispatcherPriority.Normal, () => frame.Continue = false);
+                    }
+                }, DispatcherPriority.ApplicationIdle);
+                ClickMenu(window, quitting ? "Quit" : "Close");
+                if (quitting)
+                    Dispatcher.PushFrame(frame);
+                Assert.True(choose.Task.IsCompleted);
+                choose.Task.GetAwaiter().GetResult();
+            }
+        }
+        finally
+        {
+            if (!closed)
+            {
+                if (needsSaveForCleanup)
+                    ClickMenu(window, "Save");
+                window.Close();
+                PumpUntil(() => closed, TimeSpan.FromSeconds(3));
             }
             fixture.Delete(recursive: true);
         }

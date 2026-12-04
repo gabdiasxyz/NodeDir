@@ -35,9 +35,11 @@ public partial class MainWindow : Window
 
     public MainWindow() : this(WatchFolderPlaceholderPreferences.Load()) { }
 
-    internal MainWindow(WatchFolderPlaceholderPreferences preferences)
+    internal MainWindow(WatchFolderPlaceholderPreferences preferences, string? shortcutPath = null)
     {
         _watchFolderPlaceholderPreferences = preferences;
+        _shortcutPath = shortcutPath ?? DefaultShortcutPath;
+        _shortcuts = LoadShortcuts(_shortcutPath);
         ConnectCommand = new EditorCommand(ConnectPorts, parameter =>
             parameter is ValueTuple<object, object> { Item1: NodePort from, Item2: NodePort to } && _graph.CanConnect(from, to));
         DisconnectCommand = new EditorCommand(parameter =>
@@ -61,6 +63,7 @@ public partial class MainWindow : Window
         StartDragCommand = new EditorCommand(_ => StartDrag());
         FinishDragCommand = new EditorCommand(_ => FinishDrag());
         InitializeComponent();
+        ConfigureRunOptions();
         CaptionIcon.SetBinding(Image.SourceProperty, new Binding(nameof(Icon))
         {
             Source = this, TargetNullValue = WindowIcons.DefaultApplication
@@ -144,13 +147,13 @@ public partial class MainWindow : Window
     private void QueueAutomaticPreview()
     {
         _refresh.Stop();
-        if (!_running && _active is { PreviewAuthorized: true, Options.AutomaticPreview: true })
+        if (!_running && !_closingDebug && _active is { Closing: false, DebugRestoring: false, PreviewAuthorized: true, Options.AutomaticPreview: true })
             _refresh.Start();
     }
 
     private void ToggleAutomaticPreview(object sender, RoutedEventArgs e)
     {
-        if (_running || _active is not { } tab)
+        if (_running || CloseEditsLocked || _active is not { } tab)
             return;
         var enabled = AutomaticPreviewToggle.IsChecked == true;
         if (tab.Options.AutomaticPreview != enabled)
@@ -175,7 +178,7 @@ public partial class MainWindow : Window
     private async Task RefreshPreview(bool explicitlyRequested = false, bool runProject = false)
     {
         _refresh.Stop();
-        if (_running || _active is not { } tab ||
+        if (_running || _closingDebug || _active is not { Closing: false, DebugRestoring: false } tab ||
             (!runProject && !explicitlyRequested && (!tab.PreviewAuthorized || !tab.Options.AutomaticPreview)))
             return;
         if (explicitlyRequested)
@@ -185,18 +188,13 @@ public partial class MainWindow : Window
         using var request = new CancellationTokenSource();
         _currentPreview = request;
         if (runProject)
-        {
             _running = true;
-            CloseNodePalette();
-            CancelPendingWire();
-            Editor.IsEnabled = MainMenu.IsEnabled = ProjectTabs.IsEnabled = SubnetNavigation.IsEnabled = false;
-        }
         ShowPreview();
         try
         {
             var folder = ProjectFolder(tab);
             var notices = new List<WorkflowNotice>();
-            var evaluate = runProject ? tab.Graph.CaptureRun(_defaultFolder, request.Token, folder, notices.Add)
+            var evaluate = runProject ? tab.Graph.CaptureRun(_defaultFolder, request.Token, folder, notices.Add, tab.Journal)
                 : tab.Graph.Capture(_defaultFolder, request.Token, folder, _watchFolderPlaceholderPreferences.WatchFolderPlaceholders);
             var results = runProject ? await Task.Run(evaluate, request.Token)
                 : await _previewRunner.RunAsync(_ => evaluate(), request.Token);
@@ -206,6 +204,8 @@ public partial class MainWindow : Window
                 if (runProject)
                 {
                     _runSummary = SummarizeRun(results.Values);
+                    if (tab.Journal is { Failure: null } && FirstRunIssue(results.Values) is { } issue)
+                        _runSummary += "\n" + issue;
                     ReportNotices("Throw Message", notices);
                 }
             }
@@ -225,7 +225,8 @@ public partial class MainWindow : Window
             if (runProject)
             {
                 _running = false;
-                Editor.IsEnabled = MainMenu.IsEnabled = ProjectTabs.IsEnabled = SubnetNavigation.IsEnabled = true;
+                UpdateEditingAvailability();
+                await CompleteDebugRun(tab);
             }
             if (_currentPreview == request)
             {
@@ -266,24 +267,50 @@ public partial class MainWindow : Window
         request?.Cancel();
     }
 
+    private bool CloseEditsLocked => _closingDebug || _active is { Closing: true };
+
+    private void UpdateEditingAvailability()
+    {
+        var canEdit = !_running && !CloseEditsLocked;
+        if (Editor.IsEnabled && !canEdit)
+        {
+            CloseNodePalette();
+            CancelPendingWire();
+        }
+        Editor.IsEnabled = MainMenu.IsEnabled = SubnetNavigation.IsEnabled = canEdit;
+        // Closing one tab must not lock the other projects.
+        ProjectTabs.IsEnabled = !_running && !_closingDebug;
+    }
+
     private void ShowPreview()
     {
         if (PreviewTitle is null)
             return;
+        UpdateEditingAvailability();
         AutomaticPreviewToggle.IsChecked = _active is { PreviewAuthorized: true, Options.AutomaticPreview: true };
         var watcher = _active?.Watcher;
-        AutomaticPreviewToggle.IsEnabled = _active is not null && !_running;
+        UpdateDebugControls(_active);
+        AutomaticPreviewToggle.IsEnabled = _active is { DebugRestoring: false } && !_running && !CloseEditsLocked;
         RunProjectButton.IsEnabled = AutomaticPreviewToggle.IsEnabled && watcher?.Stop.IsCancellationRequested != true;
-        RunProjectLabel.Text = _running ? "Running…" : watcher is null ? "Run" : "Kill";
-        AutomationProperties.SetName(RunProjectButton, RunProjectLabel.Text);
-        RunProjectButton.ToolTip = watcher is null ? "Execute the project and apply file operations." : "Stop watching and cancel the current run.";
+        var undoing = _active?.DebugRestoring == true;
+        var undo = !undoing && !_running && watcher is null && _active?.DebugPending == true;
+        RunProjectLabel.Text = undoing ? "Undoing…" : _running ? "Running…" : watcher is not null ? "Kill" : undo ? "Undo" : "Run";
+        AutomationProperties.SetName(RunProjectButton, undoing ? "Undoing Debug Mode file operations" :
+            undo ? "Undo Debug Mode file operations" : RunProjectLabel.Text);
+        RunProjectButton.ToolTip = undoing ? "Restoring files changed by Debug Mode." :
+            undo ? "Undo this project's Debug Mode file operations. Ctrl+Z only undoes graph edits." :
+            watcher is not null ? (_active?.Journal is null ? "Stop watching and cancel the current run." : "Stop watching and undo Debug Mode file operations.") :
+            "Execute the project and apply file operations.";
         RunPlayIcon.Data = watcher is null ? RunPlayGeometry : RunStopGeometry;
+        RunPlayIcon.Visibility = undo || undoing ? Visibility.Collapsed : Visibility.Visible;
+        RunUndoIcon.Visibility = undo || undoing ? Visibility.Visible : Visibility.Collapsed;
         var node = LastSelectedNode;
         UpdateWatchTitle();
         PreviewMessage.Text = _active?.SaveError ?? "";
         AppendMessage(_runSummary);
         AppendMessage(_active?.WatchSummary);
         AppendMessage(_active?.WatchError);
+
         var result = node is null ? null : _results.GetValueOrDefault(node);
         var multipleExports = node is { Network: not null, Outputs.Count: > 1 } && result?.Children is not null;
         var branch = node?.Definition.Id == BranchNode.Id && result?.Ports.ContainsKey(BranchNode.False) == true;
@@ -466,6 +493,15 @@ public partial class MainWindow : Window
 
     private static string FormatDiagnostic(NodeDiagnostic item) =>
         $"{(item.Skipped ? "Skipped" : "Failed")}: {item.Path} — {item.Reason}";
+
+    private static string? FirstRunIssue(IEnumerable<NodeResult> results)
+    {
+        var nodes = results.SelectMany(result => result.DescendantsAndSelf()).ToArray();
+        var diagnostics = nodes.SelectMany(result => result.Effect?.Diagnostics ?? []).ToArray();
+        var item = diagnostics.FirstOrDefault(diagnostic => !diagnostic.Skipped) ?? diagnostics.FirstOrDefault();
+        return nodes.Select(result => result.Error).FirstOrDefault(error => error is not null)
+            ?? (item is null ? null : FormatDiagnostic(item));
+    }
 
     private static string SummarizeRun(IEnumerable<NodeResult> results)
     {
