@@ -5,9 +5,11 @@ internal static class SetAttributeNode
     private const string ValueId = "value";
     internal static IReadOnlyList<NodeParameter> Parameters { get; } = [FileAttributeValues.NameParameter, FileAttributeValues.TypeParameter,
         ValueOperation.Operand(ValueId, "VALUE", PortType.String) with { TypeSelector = FileAttributeValues.TypeId, Multiline = true }];
+    internal static IReadOnlySet<string> FileRowTemplates { get; } = new HashSet<string> { ValueId };
 
     public static NodeDefinition Definition { get; } = new("set-attribute", "Set Attribute", "Attach a typed value to each selected file",
-        PortType.Files, PortType.Files, Parameters, context => Evaluate(context, samplesOnly: false));
+        PortType.Files, PortType.Files, Parameters, context => Evaluate(context, samplesOnly: false))
+    { FileRowTemplates = FileRowTemplates };
 
     internal static NodeResult Evaluate(NodeContext context, bool samplesOnly)
     {
@@ -22,11 +24,13 @@ internal static class SetAttributeNode
         var targets = Enumerable.Range(0, result.Files.Count).Where(row => !samplesOnly || result.IsPlaceholderAt(row)).ToArray();
         var series = context.ReadSeries(ValueId);
         var indexed = series is null ? null : IndexSeries(context, result, targets, series, samplesOnly);
-        var scalar = series is null ? context.ReadValue(ValueId) : null;
+        var hasRowTemplate = context.RowTemplates.ContainsKey(ValueId);
+        var numbers = series is null && (hasRowTemplate || context.HasSequence(ValueId)) ? context.SequenceNumbers(result) : null;
+        var scalar = series is null && !hasRowTemplate ? context.ReadValue(ValueId) : null;
         var attributes = FileAttributeValues.Copy(input);
         attributes.Remove(name);
         var rowAttributes = result.RowAttributes?.Without(name);
-        if (result.Placeholders is null)
+        if (result.Placeholders is null && numbers is null)
         {
             var byPath = new Dictionary<string, IComparable>(StringComparer.OrdinalIgnoreCase);
             foreach (var row in targets)
@@ -51,7 +55,11 @@ internal static class SetAttributeNode
         IComparable? Value(int row)
         {
             context.CancellationToken.ThrowIfCancellationRequested();
-            return indexed is null ? scalar : indexed.GetValueOrDefault(row);
+            if (hasRowTemplate)
+                return context.ValueAt(ValueId, result, row, numbers![row]) is { } bound
+                    ? TypedValue.Parse(bound, context.ValueTypes[ValueId]) : null;
+            return numbers is not null ? context.ReadValue(ValueId, numbers[row])
+                : indexed is null ? scalar : indexed.GetValueOrDefault(row);
         }
     }
 

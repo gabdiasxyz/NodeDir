@@ -1412,7 +1412,10 @@ public sealed class EditorTests
                 VisualDescendants(box).OfType<TextBlock>().Any(label => label.Text == "RENAME ON COLLISION"));
             Assert.Equal(false, collisionToggle.IsChecked);
             Assert.False(move.Fields.Single(field => field.Definition.Id == "rename-on-collision").Checked);
-            Assert.False(OpenParameterMenu(destination).IsOpen);
+            var rootMenu = OpenParameterMenu(destination);
+            Assert.True(rootMenu.IsOpen);
+            Assert.Equal(new[] { "Copy Parameter Name" }, VisibleParameterActions(rootMenu));
+            rootMenu.IsOpen = false;
             Assert.All(VisualDescendants(container).OfType<Grid>().Where(row => row.Name == "ParameterRow"),
                 row => Assert.Null(row.ContextMenu));
             Assert.Contains(VisualDescendants(container).OfType<Connector>(), c => c.DataContext == move.Output && c.IsVisible);
@@ -1434,7 +1437,10 @@ public sealed class EditorTests
             var copyCard = Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(copy));
             var connected = Assert.Single(VisualDescendants(copyCard).OfType<TextBlock>(),
                 label => label.Name == "ParameterLabel" && label.Text == "DESTINATION FOLDER");
-            Assert.False(OpenParameterMenu(connected).IsOpen);
+            var wiredMenu = OpenParameterMenu(connected);
+            Assert.True(wiredMenu.IsOpen);
+            Assert.Equal(new[] { "Copy Parameter Name" }, VisibleParameterActions(wiredMenu));
+            wiredMenu.IsOpen = false;
             var sort = child.Add(NodeKind.Sort, new Point(500, 200));
             window.UpdateLayout();
             var sortCard = Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(sort));
@@ -1445,22 +1451,254 @@ public sealed class EditorTests
             {
                 var menu = OpenParameterMenu(label);
                 Assert.True(menu.IsOpen);
-                Assert.Equal("Promote Parameter", Assert.IsType<MenuItem>(menu.Items[0]).Header);
+                Assert.Equal(new[] { "Promote Parameter", "Promote Parameter As…", "Copy Parameter Name" },
+                    VisibleParameterActions(menu));
                 menu.IsOpen = false;
             }
+            var flag = child.Add("variable", new Point(250, 400));
+            flag.VariableType = PortType.Boolean;
+            Assert.True(child.Connect(flag.Output, sort.Fields.Single(field => field.DisplayLabel == "DESCENDING").Port));
+            window.UpdateLayout();
+            var wiredCaption = Assert.Single(VisualDescendants(sortCard).OfType<TextBlock>(),
+                label => label.IsVisible && label.Text == "DESCENDING");
+            Assert.True(wiredCaption.IsEnabled);
+            var wiredBooleanMenu = OpenParameterMenu(wiredCaption);
+            Assert.True(wiredBooleanMenu.IsOpen);
+            Assert.Equal(new[] { "Copy Parameter Name" }, VisibleParameterActions(wiredBooleanMenu));
+            wiredBooleanMenu.IsOpen = false;
             var back = Assert.IsType<Button>(window.FindName("SubnetBackButton"));
             back.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Assert.Same(root, window.DataContext);
         }
         finally { window.Close(); }
+    });
 
-        static ContextMenu OpenParameterMenu(TextBlock label)
+    [Fact]
+    public Task ParameterMenuCopiesCanonicalNamesThroughTheFocusableCompactRows() => RunOnSta(() =>
+    {
+        var copied = new List<string>();
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences(), copyParameterName: copied.Add);
+        try
         {
-            label.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0,
-                System.Windows.Input.MouseButton.Right) { RoutedEvent = UIElement.MouseRightButtonUpEvent });
-            return Assert.IsType<ContextMenu>(label.ContextMenu);
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var schema = graph.Add("validate-json", new Point(60, 95));
+            var regex = graph.Add("regex", new Point(280, 95));
+            var move = graph.AddSaved(SubnetTemplate.Move(), new Vector(500, 95));
+            var sort = Assert.IsType<WorkflowGraph>(move.Network).Add(NodeKind.Sort);
+            graph.Promote(move, sort.ValuePort, "customPrefix");
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            window.Show();
+            window.UpdateLayout();
+            CopyName(schema, "JSON SCHEMA (DRAFT 2020-12)");
+            CopyName(regex, "TEXT");
+            CopyName(move, "CUSTOMPREFIX");
+            Assert.Equal(new[] { "JsonSchemaDraft202012", "Text", "CustomPrefix" }, copied);
+
+            void CopyName(NodeCard node, string title)
+            {
+                var card = Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(node));
+                var caption = Assert.Single(VisualDescendants(card).OfType<TextBlock>(), text => text.IsVisible && text.Text == title);
+                var priorFocus = Keyboard.FocusedElement;
+                var menu = OpenParameterMenu(caption);
+                Assert.True(menu.IsOpen);
+                PumpUntil(window.Dispatcher, () => menu.IsOpen && PresentationSource.FromVisual(menu) is not null && menu.ActualHeight > 0);
+                Assert.Same(caption, menu.PlacementTarget);
+                Assert.Equal(PlacementMode.MousePoint, menu.Placement);
+                Assert.Equal(PopupAnimation.None, Assert.IsType<Popup>(LogicalTreeHelper.GetParent(menu)).PopupAnimation);
+                Assert.InRange(menu.ActualHeight, 28, 40);
+                Assert.Equal(Color.FromRgb(43, 43, 43), Assert.IsType<SolidColorBrush>(menu.Background).Color);
+                var plate = Assert.IsType<Border>(menu.Template.FindName("CompactMenuPlate", menu));
+                Assert.Equal(new CornerRadius(8), plate.CornerRadius);
+                var slide = Assert.IsType<TranslateTransform>(plate.RenderTransform);
+                Assert.Equal(SystemParameters.ClientAreaAnimation, slide.HasAnimatedProperties);
+                PumpUntil(window.Dispatcher, () => slide.Y == 0);
+                var item = Assert.Single(menu.Items.OfType<MenuItem>(), action => action.Visibility == Visibility.Visible);
+                Assert.True(item.Focus());
+                Assert.True(item.IsKeyboardFocused);
+                Assert.Equal(14, item.FontSize);
+                Assert.Equal(FontWeights.Normal, item.FontWeight);
+                Assert.Null(item.Icon);
+                Assert.Empty(item.InputGestureText);
+                var peer = new System.Windows.Automation.Peers.MenuItemAutomationPeer(item);
+                Assert.Equal("Copy Parameter Name", peer.GetName());
+                var priorCopies = copied.Count;
+                Assert.IsAssignableFrom<System.Windows.Automation.Provider.IInvokeProvider>(
+                    peer.GetPattern(System.Windows.Automation.Peers.PatternInterface.Invoke)).Invoke();
+                PumpUntil(window.Dispatcher, () => !menu.IsOpen && copied.Count > priorCopies);
+                Assert.Same(priorFocus, Keyboard.FocusedElement);
+            }
+        }
+        finally { window.Close(); }
+    });
+
+    [Theory]
+    [InlineData("WINDOWS PROPERTY", false)]
+    [InlineData("WINDOWS PROPERTY", true)]
+    [InlineData("DESCENDING", false)]
+    [InlineData("DESCENDING", true)]
+    public Task ParameterTitleOpensItsMenuFromTheKeyboard(string title, bool shiftF10) => RunOnSta(() =>
+    {
+        var copied = new List<string>();
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences(), copyParameterName: copied.Add);
+        try
+        {
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var node = graph.Add(NodeKind.Sort, new Point(80, 120));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            window.Show();
+            window.UpdateLayout();
+            var card = Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(node));
+            var caption = Assert.Single(VisualDescendants(card).OfType<TextBlock>(), text => text.IsVisible && text.Text == title);
+            if (title == "WINDOWS PROPERTY")
+            {
+                var value = Assert.Single(VisualDescendants(card).OfType<NodeParameterTextBox>(), box => box.IsVisible);
+                Assert.True(value.Focus());
+                WithNativeShift(() => PressNativeKey(0x09, 0x00F)); // Tab back from the value editor.
+            }
+            else
+                Assert.True(caption.Focus());
+            Assert.True(caption.IsKeyboardFocused);
+            var selection = editor.SelectedItem;
+            var viewport = editor.ViewportLocation;
+            var menu = Assert.IsType<ContextMenu>(caption.ContextMenu);
+
+            if (shiftF10)
+                WithNativeShift(() => PressNativeKey(0x79, 0x044, systemKey: true)); // F10
+            else
+                PressNativeKey(0x5D, 0x15D); // Menu key (VK_APPS)
+            Assert.True(menu.IsOpen);
+            Assert.Same(caption, menu.PlacementTarget);
+            Assert.Equal(PlacementMode.Center, menu.Placement);
+            Assert.Equal(new[] { "Copy Parameter Name" }, VisibleParameterActions(menu));
+            PumpUntil(window.Dispatcher, () => menu.IsKeyboardFocusWithin);
+            PressNativeKey(0x28, 0x150); // Down
+            PressNativeKey(0x0D, 0x01C); // Enter
+            PumpUntil(window.Dispatcher, () => !menu.IsOpen && copied.Count == 1);
+            Assert.Equal(title == "DESCENDING" ? "Descending" : "WindowsProperty", Assert.Single(copied));
+            Assert.True(caption.IsKeyboardFocused);
+            Assert.Equal(selection, editor.SelectedItem);
+            Assert.Equal(viewport, editor.ViewportLocation);
+            Assert.Same(menu, OpenParameterMenu(caption));
+            Assert.Equal(PlacementMode.MousePoint, menu.Placement);
+            menu.IsOpen = false;
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public Task PromoteParameterAsPreservesTheCanonicalNameWhenAcceptedUnchanged() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        var copied = new List<string>();
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences(), copyParameterName: copied.Add);
+        try
+        {
+            var graph = new WorkflowGraph();
+            var outer = graph.AddSaved(SubnetTemplate.Move(), new Vector(80, 120));
+            var child = Assert.IsType<WorkflowGraph>(outer.Network);
+            var inner = child.AddSaved(SubnetTemplate.Move(), new Vector(520, 120));
+            var nested = Assert.IsType<WorkflowGraph>(inner.Network);
+            var sort = nested.Add(NodeKind.Sort, new Point(520, 120));
+            var property = Assert.Single(sort.Fields, field => field.DisplayLabel == "WINDOWS PROPERTY");
+            property.Value = "System.Size";
+            child.Promote(inner, property.Port, "customPrefix");
+            var path = Path.Combine(folder.FullName, "Promotion.ndir");
+            ProjectFile.Save(path, graph, new(), folder.FullName);
+            window.OpenProject(path);
+            window.Show();
+            window.UpdateLayout();
+            graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            outer = Assert.Single(graph.Nodes);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            Card(outer).RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                { RoutedEvent = Control.MouseDoubleClickEvent });
+            child = Assert.IsType<WorkflowGraph>(window.DataContext);
+            inner = Assert.Single(child.Nodes, node => node.Network is not null);
+            window.UpdateLayout();
+            var menu = OpenParameterMenu(Caption(inner));
+            var accept = window.Dispatcher.InvokeAsync(() =>
+            {
+                var dialog = Assert.Single(window.OwnedWindows.OfType<SettingsDialog>());
+                try
+                {
+                    Assert.Equal("customPrefix", Assert.Single(VisualDescendants(dialog).OfType<TextBox>()).Text);
+                    Assert.Single(VisualDescendants(dialog).OfType<Button>(), button => button.IsDefault)
+                        .RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                }
+                finally { if (dialog.IsVisible) dialog.Close(); }
+            }, DispatcherPriority.ApplicationIdle);
+            Assert.Single(menu.Items.OfType<MenuItem>(), item => Equals(item.Header, "Promote Parameter As…"))
+                .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Assert.True(accept.Task.IsCompleted);
+            accept.Task.GetAwaiter().GetResult();
+            menu.IsOpen = false;
+
+            ClickAction(window, "Save");
+            Assert.IsType<Button>(window.FindName("SubnetBackButton")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            window.UpdateLayout();
+            var promoted = Assert.Single(outer.Fields, field => field.Definition.Label == "customPrefix");
+            Assert.Equal("System.Size", promoted.Value);
+            var outerMenu = OpenParameterMenu(Caption(outer));
+            Assert.Single(outerMenu.Items.OfType<MenuItem>(), item => Equals(item.Header, "Copy Parameter Name"))
+                .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Assert.Equal("CustomPrefix", Assert.Single(copied));
+            outerMenu.IsOpen = false;
+
+            ItemContainer Card(NodeCard node) => Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(node));
+            TextBlock Caption(NodeCard node) => Assert.Single(VisualDescendants(Card(node)).OfType<TextBlock>(),
+                label => label.IsVisible && label.Text == "CUSTOMPREFIX");
+        }
+        finally
+        {
+            window.Close();
+            folder.Delete(recursive: true);
         }
     });
+
+    private static void WithNativeShift(Action pressKey)
+    {
+        // Change only this STA's Win32 keyboard state; do not send globally focused input.
+        var original = new byte[256];
+        Assert.True(GetKeyboardState(original));
+        var held = new byte[256];
+        held[0x10 /* VK_SHIFT */] = held[0xA0 /* VK_LSHIFT */] = 0x80;
+        Assert.True(SetKeyboardState(held));
+        try
+        {
+            Assert.Equal(ModifierKeys.Shift, Keyboard.Modifiers);
+            pressKey();
+        }
+        finally { Assert.True(SetKeyboardState(original)); }
+    }
+
+    private static void PressNativeKey(nint virtualKey, int scanCode, bool systemKey = false)
+    {
+        var hwnd = GetFocus();
+        Assert.NotEqual(0, hwnd);
+        var flags = (scanCode << 16) | 1;
+        SendMessage(hwnd, systemKey ? 0x0104u /* WM_SYSKEYDOWN */ : 0x0100u /* WM_KEYDOWN */, virtualKey, flags);
+        SendMessage(hwnd, systemKey ? 0x0105u /* WM_SYSKEYUP */ : 0x0101u /* WM_KEYUP */, virtualKey, unchecked((int)0xC0000000) | flags);
+    }
+
+    private static string[] VisibleParameterActions(ContextMenu menu) => menu.Items.OfType<MenuItem>()
+        .Where(item => item.Visibility == Visibility.Visible).Select(item => Assert.IsType<string>(item.Header)).ToArray();
+
+    private static ContextMenu OpenParameterMenu(TextBlock label)
+    {
+        var down = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Right)
+            { RoutedEvent = UIElement.PreviewMouseRightButtonDownEvent };
+        var up = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Right)
+            { RoutedEvent = UIElement.MouseRightButtonUpEvent };
+        label.RaiseEvent(down);
+        label.RaiseEvent(up);
+        var menu = Assert.IsType<ContextMenu>(label.ContextMenu);
+        if (menu.IsOpen)
+        {
+            Assert.True(down.Handled);
+            Assert.True(up.Handled);
+        }
+        return menu;
+    }
 
     [Fact]
     public Task CanvasControlsKeepManualPreviewSeparateFromAutomaticPreview() => RunOnSta(() =>
@@ -1578,7 +1816,7 @@ public sealed class EditorTests
             Assert.InRange(menuStart.X - arrowBottom.X, -2, 2);
             Assert.InRange(menuStart.Y - arrowBottom.Y, -1, 1);
             Assert.Equal(PopupAnimation.None, Assert.IsType<Popup>(LogicalTreeHelper.GetParent(menu)).PopupAnimation);
-            var menuPlate = Assert.IsType<Border>(menu.Template.FindName("RunMenuPlate", menu));
+            var menuPlate = Assert.IsType<Border>(menu.Template.FindName("CompactMenuPlate", menu));
             Assert.Equal(0, menuPlate.CornerRadius.TopLeft);
             var slide = Assert.IsType<TranslateTransform>(menuPlate.RenderTransform);
             Assert.Equal(SystemParameters.ClientAreaAnimation, slide.HasAnimatedProperties);
@@ -5218,7 +5456,7 @@ public sealed class EditorTests
                     Assert.NotNull(Assert.IsType<Image>(caption.FindName("ApplicationIcon")).Source);
                     Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(caption.FindName("TitleText")).FontWeight);
                     var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
-                    Assert.Equal("NodeDir version 0.0.032", message.Text);
+                    Assert.Equal("NodeDir version 0.0.033", message.Text);
                     Assert.Equal(FontWeights.Normal, message.FontWeight);
                     var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
                     Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);

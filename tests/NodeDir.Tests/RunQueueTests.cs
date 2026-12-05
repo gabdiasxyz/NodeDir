@@ -57,7 +57,7 @@ public sealed class RunQueueTests
             var a = Path.Combine(folder.FullName, "a.txt");
             var b = Path.Combine(folder.FullName, "b.txt");
             var moved = Path.Combine(folder.FullName, "moved.txt");
-            var numbered = Path.Combine(folder.FullName, "item-002.txt");
+            var numbered = Path.Combine(folder.FullName, "item-001.txt");
             File.WriteAllText(a, "first");
             File.WriteAllText(b, "second");
             var graph = new GraphData([
@@ -338,7 +338,7 @@ public sealed class RunQueueTests
         var folder = Directory.CreateTempSubdirectory();
         try
         {
-            var original = Path.Combine(folder.FullName, "002.txt");
+            var original = Path.Combine(folder.FullName, "001.txt");
             var other = Path.Combine(folder.FullName, "x.txt");
             File.WriteAllText(original, "first");
             File.WriteAllText(other, "second");
@@ -353,12 +353,12 @@ public sealed class RunQueueTests
             Assert.Equal(0, preview[5].Effect!.Succeeded);
             Assert.Equal("first", File.ReadAllText(original));
             Assert.Equal("second", File.ReadAllText(other));
-            Assert.False(File.Exists(Path.Combine(folder.FullName, "001.txt")));
+            Assert.False(File.Exists(Path.Combine(folder.FullName, "000.txt")));
 
             var run = WorkflowRunner.Run(graph, folder.FullName, folder.FullName);
             Assert.Equal(0, run[5].Effect!.Succeeded);
             Assert.Contains(run[5].Effect!.Diagnostics, diagnostic => diagnostic.Path == original && diagnostic.Reason.Contains("already changed"));
-            Assert.Equal("first", File.ReadAllText(Path.Combine(folder.FullName, "001.txt")));
+            Assert.Equal("first", File.ReadAllText(Path.Combine(folder.FullName, "000.txt")));
             Assert.Equal("second", File.ReadAllText(original));
         }
         finally { folder.Delete(recursive: true); }
@@ -370,8 +370,8 @@ public sealed class RunQueueTests
         var folder = Directory.CreateTempSubdirectory("nodedir-queue-replacement-");
         try
         {
-            var first = Path.Combine(folder.FullName, "001.txt");
-            var reused = Path.Combine(folder.FullName, "002.txt");
+            var first = Path.Combine(folder.FullName, "000.txt");
+            var reused = Path.Combine(folder.FullName, "001.txt");
             var second = Path.Combine(folder.FullName, "x.txt");
             File.WriteAllText(reused, "first");
             File.WriteAllText(second, "second");

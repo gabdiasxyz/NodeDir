@@ -11,9 +11,9 @@ internal static class FileAttributeValues
     public static GraphPort Output(Func<IReadOnlyDictionary<string, string>, PortType> resolve) =>
         new(OutputId, "Attribute", PortType.String, ResolveType: resolve);
 
-    public static string ReadName(NodeContext context, NodeParameter? parameter = null)
+    public static string ReadName(NodeContext context, NodeParameter? parameter = null, int number = 0)
     {
-        var name = (parameter is null ? context.Value(NameId) : context.Value(parameter)).Trim();
+        var name = context.Value(parameter ?? NameParameter, number).Trim();
         if (name.Length == 0 || name.Any(char.IsWhiteSpace))
             throw new FormatException("Use an attribute name without spaces.");
         return name;

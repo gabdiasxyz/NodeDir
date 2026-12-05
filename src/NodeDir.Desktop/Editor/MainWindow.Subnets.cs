@@ -1,4 +1,5 @@
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -11,6 +12,7 @@ namespace NodeDir.Desktop;
 public partial class MainWindow
 {
     private sealed record SubnetFrame(WorkflowGraph Parent, NodeCard Subnet, Point Viewport, double Zoom);
+    private sealed record ParameterMenuContext(NodeField Field, bool CanPromote);
 
     private void OpenSubnetOnDoubleClick(object sender, MouseButtonEventArgs e)
     {
@@ -95,27 +97,35 @@ public partial class MainWindow
 
     private void ParameterMenuOpening(object sender, ContextMenuEventArgs e)
     {
-        if (sender is not FrameworkElement { ContextMenu: { } menu, DataContext: NodeField field })
-            return;
-        e.Handled = !CanPromote(field);
-        menu.DataContext = field;
+        if (sender is FrameworkElement { ContextMenu: { } menu, DataContext: NodeField field })
+            menu.DataContext = new ParameterMenuContext(field, CanPromote(field));
     }
 
     private void ParameterRightButtonDown(object sender, MouseButtonEventArgs e)
     {
         // Keep Nodify's right-drag pan from taking capture from the parameter title.
-        if (sender is FrameworkElement { DataContext: NodeField field } && CanPromote(field))
+        if (sender is FrameworkElement { ContextMenu: not null, DataContext: NodeField })
             e.Handled = true;
     }
 
     private void ParameterRightButtonUp(object sender, MouseButtonEventArgs e)
     {
-        if (sender is not FrameworkElement { ContextMenu: { } menu, DataContext: NodeField field } label || !CanPromote(field))
+        if (sender is not FrameworkElement { ContextMenu: { } menu, DataContext: NodeField field } label)
             return;
-        menu.DataContext = field;
+        menu.DataContext = new ParameterMenuContext(field, CanPromote(field));
         menu.PlacementTarget = label;
+        menu.Placement = PlacementMode.MousePoint;
         menu.IsOpen = true;
         e.Handled = true;
+    }
+
+    private void CopyParameterName(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem { DataContext: ParameterMenuContext { Field: var field } })
+            return;
+        // Use the title's source label; the UI's uppercasing hides camel-case word boundaries.
+        try { _copyParameterName(Core.ParameterReferences.Name(field.Definition.Label)); }
+        catch (ExternalException error) { ReportError("Copy Parameter Name", error); }
     }
 
     private void PromoteParameter(object sender, RoutedEventArgs e) => PromoteFromMenu(sender, askForName: false);
@@ -124,14 +134,15 @@ public partial class MainWindow
 
     private void PromoteFromMenu(object sender, bool askForName)
     {
-        if (_active is not { Subnets.Count: > 0 } tab || sender is not MenuItem { DataContext: NodeField field } || !CanPromote(field))
+        if (_active is not { Subnets.Count: > 0 } tab ||
+            sender is not MenuItem { DataContext: ParameterMenuContext { Field: var field } } || !CanPromote(field))
             return;
         string? name = null;
         if (askForName)
         {
             var panel = new StackPanel();
             panel.Children.Add(new TextBlock { Text = "Parameter name" });
-            var input = new TextBox { Text = field.DisplayLabel, Margin = new Thickness(0, 4, 0, 8) };
+            var input = new TextBox { Text = field.Definition.Label, Margin = new Thickness(0, 4, 0, 8) };
             panel.Children.Add(input);
             var dialog = new SettingsDialog(this, "Promote Parameter", new Border { Child = panel, Padding = new Thickness(16) }, 300);
             dialog.Loaded += (_, _) => { input.Focus(); input.SelectAll(); };

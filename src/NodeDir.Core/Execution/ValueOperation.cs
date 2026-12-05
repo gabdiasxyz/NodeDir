@@ -40,42 +40,60 @@ internal static class ValueOperation
         new(id, label, type, type switch { PortType.Number => "0", PortType.Boolean => "false", _ => "" }, AcceptsSeries: true);
 
     public static NodeResult Apply(NodeContext context, string[] ids, Func<IComparable[], IComparable?> operation,
+        string? placeholderErrorWarning = null) => Apply(context, ids, (values, _) => operation(values), placeholderErrorWarning);
+
+    public static NodeResult Apply(NodeContext context, string[] ids, Func<IComparable[], int, IComparable?> operation,
         string? placeholderErrorWarning = null)
     {
         var operands = ids.Select(id => context.ReadSeries(id) is { } series
             ? (Series: series, Scalar: (IComparable?)null) : (Series: (ValueSeries?)null, Scalar: context.ReadValue(id))).ToArray();
-        var firstIndex = Array.FindIndex(operands, operand => operand.Series is not null);
+        var templates = ids.Select(id => context.RowTemplates.GetValueOrDefault(id)).ToArray();
+        // Prefer the ordinary operand that would supply the lane if the template were scalar.
+        var firstIndex = Array.FindIndex(ids, id => context.ReadSeries(id) is not null && !context.RowTemplates.ContainsKey(id));
+        if (firstIndex < 0)
+            firstIndex = Array.FindIndex(operands, operand => operand.Series is not null);
         if (firstIndex < 0)
         {
-            var value = operation(operands.Select(operand => operand.Scalar!).ToArray());
+            var value = operation(operands.Select(operand => operand.Scalar!).ToArray(), 0);
             return value is null ? new([], "No matching value.") : new([], Scalar: TypedValue.Format(value));
         }
         var first = operands[firstIndex].Series!;
-        var lanes = operands.Select(operand => Partition(operand.Series?.Rows)).ToArray();
-        var firstLanes = lanes[firstIndex]!.Value;
-        if (lanes.Any(lane => lane is { } series && series.Real.Count != firstLanes.Real.Count))
+        var lanes = operands.Select((operand, i) => Partition(templates[i] is null ? operand.Series?.Rows : null)).ToArray();
+        var realCount = first.Rows.Count(row => !row.IsPlaceholder);
+        if (lanes.Any(lane => lane is { } series && series.Real.Count != realCount))
             return new([], "Per-file inputs must have the same number of rows.");
 
         var rows = new ValueRow[first.Rows.Count];
         var values = new IComparable[operands.Length];
-        var realOrdinal = 0;
-        var sampleOrdinal = 0;
+        var sequence = new ParameterReferences.Ordinals();
         var sampleFailed = false;
         for (var row = 0; row < rows.Length; row++)
         {
             context.CancellationToken.ThrowIfCancellationRequested();
             var source = first.Rows[row];
             // Keep the first series' associations and order, but zip each lane by its own ordinal.
-            var ordinal = source.IsPlaceholder ? sampleOrdinal++ : realOrdinal++;
+            var ordinal = sequence.Next(source.IsPlaceholder);
             var missing = false;
             for (var i = 0; i < operands.Length; i++)
             {
                 var value = operands[i].Scalar;
-                if (lanes[i] is { } series)
+                if (templates[i] is { } template && i != firstIndex)
+                {
+                    var parts = template.Bind(source, first, (series, referenced) =>
+                        (referenced.FileEpoch ?? series.SourceEpoch) == (source.FileEpoch ?? first.SourceEpoch) ||
+                        context.IsCurrentAssociation(source.SourcePath, referenced.FileEpoch ?? series.SourceEpoch,
+                            source.FileEpoch ?? first.SourceEpoch));
+                    value = parts is null ? null : ParameterReferences.Format(parts, ordinal);
+                }
+                else if (templates[i] is not null)
+                    value = source.Value;
+                else if (lanes[i] is { } series)
                 {
                     var lane = source.IsPlaceholder ? series.Samples : series.Real;
                     value = ordinal < lane.Count ? lane[ordinal].Value : null;
                 }
+                else if (context.HasSequence(ids[i]))
+                    value = context.ReadValue(ids[i], ordinal);
                 if (value is null)
                 {
                     missing = true;
@@ -83,7 +101,7 @@ internal static class ValueOperation
                 }
                 values[i] = value;
             }
-            try { rows[row] = source with { Value = missing ? null : operation(values) }; }
+            try { rows[row] = source with { Value = missing ? null : operation(values, ordinal) }; }
             catch (FormatException) when (source.IsPlaceholder && placeholderErrorWarning is not null)
             {
                 sampleFailed = true;

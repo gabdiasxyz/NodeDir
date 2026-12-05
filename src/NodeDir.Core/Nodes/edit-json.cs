@@ -23,19 +23,25 @@ internal static class EditJsonNode
         {
             var field = context.Value(JsonFiles.Field);
             var segments = JsonFiles.ParseField(field);
-            var source = JsonFiles.ReadSource(context);
+            var numbers = context.SequenceNumbers(input);
+            var source = JsonFiles.ReadSource(context, numbers);
             var attribute = FileAttributeValues.ReadName(context, Attribute);
             using var replacement = JsonFiles.Parse(context.Value(Value));
-            var positions = new int[segments.Length];
             var changed = context.Preview is null ? null : new HashSet<int>();
             var result = JsonFiles.Transform(context, input, Name, "edited", source, attribute, (row, document, original) =>
             {
-                var selected = JsonFiles.SelectField(document, field, segments, positions);
-                if (JsonElement.DeepEquals(selected, replacement.RootElement))
+                var number = numbers[row];
+                var currentField = context.Value(JsonFiles.Field, number);
+                var currentSegments = currentField == field ? segments : JsonFiles.ParseField(currentField);
+                var positions = new int[currentSegments.Length];
+                using var rowReplacement = number != 0 && context.HasSequence(Value.Id) ? JsonFiles.Parse(context.Value(Value, number)) : null;
+                var value = (rowReplacement ?? replacement).RootElement;
+                var selected = JsonFiles.SelectField(document, currentField, currentSegments, positions);
+                if (JsonElement.DeepEquals(selected, value))
                     return original;
                 var bytes = new ArrayBufferWriter<byte>();
                 using (var writer = new Utf8JsonWriter(bytes))
-                    Rewrite(writer, document, replacement.RootElement, positions);
+                    Rewrite(writer, document, value, positions);
                 var text = Encoding.UTF8.GetString(bytes.WrittenSpan);
                 // Two valid inputs can exceed the supported depth when combined.
                 using var edited = JsonFiles.Parse(text);

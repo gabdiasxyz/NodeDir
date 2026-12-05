@@ -8,6 +8,38 @@ public sealed class WatchWorkflowTests : IDisposable
     private readonly string _root = Directory.CreateTempSubdirectory("nodedir-watch-").FullName;
 
     [Fact]
+    public async Task SavedWatchResolvesItsFolderThroughAPromotedTemplateAndStartupWire()
+    {
+        var input = Directory.CreateDirectory(PathFor("input"));
+        var file = Path.Combine(input.FullName, "first.txt");
+        File.WriteAllText(file, "initial");
+        var provider = new SavedNode("subnet", 0, 0, new() { ["folder"] = "{Location}", ["location"] = "dormant" },
+            Name: "Folder with a fallback template", Network: new([
+                new("input", 0, 0, new(), Port: new("folder", "Folder", PortType.String,
+                    new("folder", "Folder", PortType.String, "", IsFolder: true))),
+                new("input", 0, 0, new(), Port: new("location", "Location", PortType.String,
+                    new("location", "Location", PortType.String, ""))),
+                new("output", 0, 0, new(), Port: new("result", "Result", PortType.String))], [new(0, 2, "port", "port")]));
+        var graph = new GraphData([Node("variable", input.FullName), provider, Node("watch-folder", "dormant")],
+            [new(0, 1, "value", "location"), new(1, 2, "result", "value")]);
+        var path = PathFor("recipe.ndir");
+        ProjectFile.Save(path, graph, new(), _root);
+        graph = ProjectFile.Load(path).Graph;
+        Assert.Equal("{Location}", graph.Nodes[1].Parameters["folder"]);
+        Assert.Equal(file, Assert.Single(WorkflowRunner.Preview(graph, _root, _root, watchPlaceholders: "")[2].Files));
+        var batches = Channel.CreateUnbounded<NodeResult>();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var watch = WatchWorkflow.RunAsync(graph, _root, _root, () => { },
+            (results, _) => batches.Writer.TryWrite(results[2]), stop.Token);
+        try { Assert.Equal(file, Assert.Single((await batches.Reader.ReadAsync(stop.Token)).Files)); }
+        finally
+        {
+            await stop.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => watch);
+        }
+    }
+
+    [Fact]
     public async Task OpenWithWatchUsesTheApprovedApplicationForStartupAndArrivals()
     {
         Directory.CreateDirectory(PathFor("input"));

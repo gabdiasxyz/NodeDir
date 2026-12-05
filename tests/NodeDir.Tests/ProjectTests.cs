@@ -568,6 +568,46 @@ public sealed class ProjectTests
         Assert.True(actual.Exists);
     }
 
+    [Theory]
+    [InlineData("workspace-{##}", "workspace-00", false)]
+    [InlineData("workspace-{{##}}", "workspace-{##}", true)]
+    [InlineData("workspace-{DestinationFolder}", "workspace-other", false)]
+    public void SaveAsKeepsLiteralWorkspaceNamesInNumberedCopies(string workspace, string decoy, bool nestedProject)
+    {
+        using var fixture = new ProjectDirectory();
+        var source = fixture.Folder.CreateSubdirectory(workspace);
+        var other = fixture.Folder.CreateSubdirectory(decoy);
+        var target = (nestedProject ? source : fixture.Folder).CreateSubdirectory("projects-{#}");
+        foreach (var folder in new[] { source, other })
+            File.WriteAllText(Path.Combine(folder.CreateSubdirectory("in").FullName, "a.txt"), folder.Name);
+        var graph = new GraphData([
+            new("goto", 0, 0, new() { ["value"] = "in" }),
+            new("copy", 0, 0, new() { ["value"] = "out-{#}" })
+        ], [new(0, 1, "files", "files")]);
+        var expected = Path.Combine(source.FullName, "out-0", "a.txt");
+        var wrong = Path.Combine(other.FullName, "out-0");
+        Assert.Equal(expected, Assert.Single(WorkflowRunner.Preview(graph, source.FullName, source.FullName)[1].Files));
+
+        var file = Path.Combine(target.FullName, "probe.ndir");
+        var working = ProjectFile.Save(file, graph, new(), source.FullName);
+        var loaded = ProjectFile.Load(file);
+        if (nestedProject)
+            Assert.Contains("../out-{#}", File.ReadAllText(file));
+        Assert.Equal(expected, Assert.Single(WorkflowRunner.Preview(working, loaded.Folder, loaded.Folder)[1].Files));
+        Assert.Equal(expected, Assert.Single(WorkflowRunner.Preview(loaded.Graph, loaded.Folder, loaded.Folder)[1].Files));
+        Assert.False(File.Exists(expected));
+        Assert.False(Directory.Exists(wrong));
+
+        var serialized = File.ReadAllBytes(file);
+        ProjectFile.Save(file, loaded.Graph, loaded.Options, loaded.Folder);
+        Assert.Equal(serialized, File.ReadAllBytes(file));
+        loaded = ProjectFile.Load(file);
+        var result = WorkflowRunner.Run(loaded.Graph, loaded.Folder, loaded.Folder)[1];
+        Assert.Equal(expected, Assert.Single(result.Files));
+        Assert.Equal(workspace, File.ReadAllText(expected));
+        Assert.False(Directory.Exists(wrong));
+    }
+
     [Fact]
     public void SaveAsRebasesBuildPathBaseButNotTheRelativeSuffix()
     {

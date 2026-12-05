@@ -17,7 +17,11 @@ internal static class ReadAttributeNode
         var type = context.SelectedType(FileAttributeValues.TypeId);
         var rows = context.ReadFileRows();
         var result = context.SelectionRows(rows, rows);
+        var numbers = context.HasSequence(FileAttributeValues.NameId) ? context.SequenceNumbers(result) : null;
         return FileAttributeValues.WithSeries(result, context, name, (row, file) =>
-            FileAttributeValues.ReadTyped(result.AttributeAt(name, row), type, name, file));
+        {
+            var attribute = numbers is null ? name : context.Value(FileAttributeValues.NameParameter, numbers[row]).Trim();
+            return FileAttributeValues.ReadTyped(result.AttributeAt(attribute, row), type, attribute, file);
+        });
     }
 }

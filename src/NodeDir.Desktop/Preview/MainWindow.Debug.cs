@@ -5,7 +5,6 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Threading;
 
 namespace NodeDir.Desktop;
@@ -24,14 +23,6 @@ public partial class MainWindow
         {
             RunOptionsButton.Tag = "RunOptionsOpen";
             RunSplitFrame.CornerRadius = new CornerRadius(5, 5, 0, 5);
-            if (SystemParameters.ClientAreaAnimation &&
-                menu.Template.FindName("RunMenuPlate", menu) is Border plate)
-            {
-                var slide = new TranslateTransform();
-                plate.RenderTransform = slide;
-                slide.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(-plate.ActualHeight, 0,
-                    TimeSpan.FromMilliseconds(190)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }, FillBehavior = FillBehavior.Stop });
-            }
         };
         menu.Closed += (_, _) =>
         {

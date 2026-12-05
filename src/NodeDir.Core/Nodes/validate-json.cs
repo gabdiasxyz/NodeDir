@@ -20,17 +20,30 @@ internal static class ValidateJsonNode
     {
         if (context.Input is not { } input)
             return new([], "Connect a file list to Validate JSON.");
-        var source = JsonFiles.ReadSource(context);
+        var numbers = context.SequenceNumbers(input);
+        var source = JsonFiles.ReadSource(context, numbers);
         try
         {
-            using var schemaDocument = JsonFiles.Parse(context.Value(Schema), new() { AllowDuplicateProperties = false });
+            var initial = ReadSchema(context.Value(Schema));
+            return Partition(context, input, source, row => numbers[row] == 0 || !context.HasSequence(Schema.Id)
+                ? initial : ReadSchema(context.Value(Schema, numbers[row])));
+        }
+        catch (Exception error) when (error is JsonException or JsonSchemaException or ArgumentException or InvalidOperationException or FormatException or ArithmeticException)
+        {
+            return new([], $"Invalid JSON Schema: {error.Message}");
+        }
+
+        static JsonSchema ReadSchema(string text)
+        {
+            using var schemaDocument = JsonFiles.Parse(text, new() { AllowDuplicateProperties = false });
             var root = schemaDocument.RootElement;
             CheckDialect(root);
             var meta = MetaSchemas.Draft202012.Evaluate(root, Detail);
             if (!meta.IsValid)
-                return InvalidSchema(DescribeFailure(meta));
+                throw new FormatException(DescribeFailure(meta));
 
-            var schema = JsonSchema.Build(root, new()
+            // The compiled schema retains elements for evaluation after schemaDocument is disposed.
+            var schema = JsonSchema.Build(root.Clone(), new()
             {
                 Dialect = Dialect.Draft202012,
                 // Do not let an unresolved reference reach a global fetch callback. The
@@ -38,15 +51,9 @@ internal static class ValidateJsonNode
                 SchemaRegistry = new() { Fetch = (_, _) => throw new JsonSchemaException("References must resolve within the inline schema.") }
             });
             CheckSchemaTree(schema.Root);
-            return Partition(context, input, source, schema);
-        }
-        catch (Exception error) when (error is JsonException or JsonSchemaException or ArgumentException or InvalidOperationException or FormatException or ArithmeticException)
-        {
-            return InvalidSchema(error.Message);
+            return schema;
         }
     }
-
-    private static NodeResult InvalidSchema(string reason) => new([], $"Invalid JSON Schema: {reason}");
 
     private static void CheckDialect(JsonElement element)
     {
@@ -93,7 +100,7 @@ internal static class ValidateJsonNode
                 throw new JsonSchemaException($"Unresolved schema reference '{reference.Fragment}'.");
     }
 
-    private static NodeResult Partition(NodeContext context, NodeResult input, string source, JsonSchema schema)
+    private static NodeResult Partition(NodeContext context, NodeResult input, Func<int, string> source, Func<int, JsonSchema> schema)
     {
         var valid = new List<int>();
         var invalid = new List<int>();
@@ -108,11 +115,12 @@ internal static class ValidateJsonNode
                     diagnostics.Add(new(input.Files[row], "A Watch Folder placeholder has no JSON document.", Skipped: true));
                 continue;
             }
+            var currentSchema = schema(row);
             string? reason;
             try
             {
-                using var document = JsonFiles.Read(context, input, row, source, Name);
-                var evaluation = schema.Evaluate(document.RootElement, Detail);
+                using var document = JsonFiles.Read(context, input, row, source(row), Name);
+                var evaluation = currentSchema.Evaluate(document.RootElement, Detail);
                 reason = evaluation.IsValid ? null : DescribeFailure(evaluation);
             }
             catch (JsonException error) { reason = $"Malformed JSON: {error.Message}"; }

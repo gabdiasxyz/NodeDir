@@ -11,10 +11,16 @@ internal static class JsonFiles
     public static readonly NodeParameter Field = new("field", "FIELD (ROOT KEY OR /JSON/POINTER)", PortType.String, "");
     public static readonly NodeParameter Source = new("source-attribute", "SOURCE ATTRIBUTE (OPTIONAL)", PortType.String, "", Optional: true);
 
-    public static string ReadSource(NodeContext context)
+    public static Func<int, string> ReadSource(NodeContext context, int[] numbers)
     {
-        var source = context.Value(Source).Trim();
-        return source.Length == 0 ? source : FileAttributeValues.ReadName(context, Source);
+        var initial = Read(0);
+        return context.HasSequence(Source.Id) ? row => numbers[row] == 0 ? initial : Read(numbers[row]) : _ => initial;
+
+        string Read(int number)
+        {
+            var source = context.Value(Source, number).Trim();
+            return source.Length == 0 ? source : FileAttributeValues.ReadName(context, Source, number);
+        }
     }
 
     public static JsonDocument Read(NodeContext context, NodeResult input, int row, string source, string action) =>
@@ -80,7 +86,7 @@ internal static class JsonFiles
         }
     }
 
-    public static NodeResult Transform(NodeContext context, NodeResult input, string action, string verb, string source,
+    public static NodeResult Transform(NodeContext context, NodeResult input, string action, string verb, Func<int, string> source,
         string attribute, Func<int, JsonElement, string, IComparable?> transform)
     {
         var values = new Dictionary<int, IComparable>();
@@ -97,7 +103,7 @@ internal static class JsonFiles
             }
             try
             {
-                using var document = Read(context, input, row, source, action, out var text);
+                using var document = Read(context, input, row, source(row), action, out var text);
                 if (transform(row, document.RootElement, text) is { } value)
                     values.Add(row, value);
                 succeeded++;

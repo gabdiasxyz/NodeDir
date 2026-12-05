@@ -16,6 +16,8 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
     public NodeResult? Input { get; } = input;
     internal IReadOnlyDictionary<string, PortType> ValueTypes { get; init; } = new Dictionary<string, PortType>();
     internal IReadOnlyDictionary<string, ValueSeries> SeriesInputs { get; init; } = new Dictionary<string, ValueSeries>();
+    internal IReadOnlyDictionary<string, ParameterReferences.Part[]> StringTemplates { get; init; } = new Dictionary<string, ParameterReferences.Part[]>();
+    internal IReadOnlyDictionary<string, ParameterReferences.RowTemplate> RowTemplates { get; init; } = new Dictionary<string, ParameterReferences.RowTemplate>();
     internal int FileSelectionEpoch { get; init; }
     internal Func<string, string>? FileKey { get; init; }
     internal Func<string, int, bool>? IsPreviewTreeEmpty { get; init; }
@@ -35,7 +37,7 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
         ChangedBetweenEpochs?.Invoke(path, valueEpoch, selectionEpoch) != true;
     internal Predicate<string>? HasAncestorContentChange { get; init; }
     internal IReadOnlyDictionary<string, PortType> OutputTypes { get; init; } = new Dictionary<string, PortType>();
-    internal IComparable ReadValue(string id) => TypedValue.Parse(Value(id), ValueTypes[id]);
+    internal IComparable ReadValue(string id, int number = 0) => TypedValue.Parse(Value(id, number), ValueTypes[id]);
     internal ValueSeries? ReadSeries(string id) => SeriesInputs.GetValueOrDefault(id);
     internal PortType SelectedType(string id) => NodeTypes.Selected(parameters, id);
     internal IReadOnlyDictionary<string, NodeResult>? ExtraInputs { get; init; }
@@ -60,7 +62,32 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
             ?? isRelatedCurrent?.Invoke(destination)) != false;
     public PortType VariableType { get; } = variableType;
     public string Value(string id) => parameters[id];
-    internal string Value(NodeParameter parameter) => parameters.GetValueOrDefault(parameter.Id, parameter.DefaultValue);
+    internal string Value(NodeParameter parameter, int number = 0) => number != 0 && HasSequence(parameter.Id)
+        ? Value(parameter.Id, number) : parameters.GetValueOrDefault(parameter.Id, parameter.DefaultValue);
+    internal string Value(string id, int number) => number != 0 && StringTemplates.TryGetValue(id, out var parts)
+        ? ParameterReferences.Format(parts, number) : Value(id);
+    internal bool HasSequence(string id) => StringTemplates.TryGetValue(id, out var parts) && ParameterReferences.HasSequence(parts);
+    internal string? ValueAt(string id, NodeResult selection, int row, int number)
+    {
+        if (!RowTemplates.TryGetValue(id, out var template))
+            return Value(id, number);
+        var target = new ValueRow(selection.Files[row], null)
+        {
+            IsPlaceholder = selection.IsPlaceholderAt(row), PlaceholderOccurrence = selection.PlaceholderAt(row)?.Occurrence,
+            FileOccurrence = selection.FileOccurrenceAt(row)
+        };
+        var parts = template.Bind(target, null, (series, value) => IsCurrentAssociation(target.SourcePath,
+            value.FileEpoch ?? series.SourceEpoch, selection.FileEpochAt(row, FileSelectionEpoch)));
+        return parts is null ? null : ParameterReferences.Format(parts, number);
+    }
+    internal int[] SequenceNumbers(NodeResult selection, IReadOnlyList<int>? rows = null)
+    {
+        var numbers = new int[rows?.Count ?? selection.Files.Count];
+        var sequence = new ParameterReferences.Ordinals();
+        for (var i = 0; i < numbers.Length; i++)
+            numbers[i] = sequence.Next(selection.IsPlaceholderAt(rows?[i] ?? i));
+        return numbers;
+    }
 
     internal IReadOnlyList<string> ReadFolder(string folder) => listFolder?.Invoke(folder) ?? GoToNode.ListFolder(folder);
 

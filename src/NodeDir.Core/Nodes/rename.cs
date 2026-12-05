@@ -1,12 +1,9 @@
-using System.Globalization;
-using System.Text;
 using System.Text.RegularExpressions;
 
 namespace NodeDir.Core;
 
 public static class FileRename
 {
-    private static readonly Regex NumberToken = new(@"\{(#{1,9})\}", RegexOptions.CultureInvariant);
 
     public sealed record Notice(string Path, string Reason, bool Skipped);
     public sealed record Batch(IReadOnlyList<string> Files, IReadOnlySet<string> ChangedPaths, IReadOnlyList<Notice> Notices,
@@ -29,23 +26,24 @@ public static class FileRename
     internal static Batch Process(IReadOnlyList<string> files, string pattern, string replacement,
         PathReservations? reservations, CancellationToken token, Predicate<string>? isCurrent,
         Predicate<string>? hasRelatedCopy = null, Action<string>? checkWatchDestination = null,
-        IReadOnlyList<PlaceholderFile?>? placeholders = null, Func<int, string, bool>? isCurrentRow = null, DebugFileJournal? journal = null)
+        IReadOnlyList<PlaceholderFile?>? placeholders = null, Func<int, string, bool>? isCurrentRow = null, DebugFileJournal? journal = null,
+        ParameterReferences.Part[]? replacementParts = null, Func<int, string>? rowPattern = null)
     {
         if (pattern.Length == 0)
             throw new ArgumentException("Enter a regular expression such as ^.+$.");
         var regex = new Regex(pattern, RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(200));
-        var parts = NumberToken.Split(replacement);
+        var parts = replacementParts ?? ParameterReferences.Scan(replacement, ParameterReferences.Grammar.RenameReplacement);
         // Compute names before moving anything; invalid or timed-out regex evaluation is not a partial run.
         var names = new string[files.Count];
-        var sampleNumber = 0;
-        var realNumber = 0;
+        var sequence = new ParameterReferences.Ordinals();
         for (var i = 0; i < files.Count; i++)
         {
             token.ThrowIfCancellationRequested();
-            var number = placeholders?[i] is null ? ++realNumber : ++sampleNumber;
+            var number = sequence.Next(placeholders?[i] is not null);
             var stem = Path.GetFileNameWithoutExtension(files[i]);
-            names[i] = parts.Length == 1 ? regex.Replace(stem, replacement)
-                : regex.Replace(stem, match => ExpandReplacement(match, parts, number));
+            var effective = number == 0 || rowPattern is null ? regex
+                : new Regex(rowPattern(number), RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(200));
+            names[i] = ParameterReferences.Replace(effective, stem, parts, number);
         }
 
         var output = new List<string>();
@@ -140,14 +138,6 @@ public static class FileRename
         return new(output, changed, notices, moved) { OutputsBySource = outputsBySource, SourceRows = sourceRows };
     }
 
-    private static string ExpandReplacement(Match match, string[] parts, int number)
-    {
-        var text = new StringBuilder();
-        for (var i = 0; i < parts.Length; i++)
-            text.Append(i % 2 == 0 ? match.Result(parts[i])
-                : number.ToString(new string('0', parts[i].Length), CultureInfo.InvariantCulture));
-        return text.ToString();
-    }
 
     private static bool TryPlanRename(PathReservations reservations, string source, string destination, string folder, bool caseOnly)
     {
@@ -178,7 +168,9 @@ internal static class RenameNode
             var related = input.RelatedFiles;
             var batch = FileRename.Process(input.Files, pattern, replacement, context.Preview,
                 context.CancellationToken, context.IsCurrent, related is { Count: > 0 } ? related.ContainsKey : null,
-                context.CheckWatchDestination, input.Placeholders, (row, path) => context.IsCurrentFile(row, path), context.Journal);
+                context.CheckWatchDestination, input.Placeholders, (row, path) => context.IsCurrentFile(row, path), context.Journal,
+                context.StringTemplates.GetValueOrDefault("replacement"),
+                context.HasSequence("value") ? number => context.Value("value", number) : null);
             var planned = context.Preview is null ? null : batch.Files.Where(file => batch.ChangedPaths.Contains(file) ||
                 input.PlannedFiles?.Contains(file) == true).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var unchanged = related is { Count: > 0 } ? batch.OutputsBySource

@@ -14,13 +14,17 @@ internal sealed partial class WorkflowEvaluation
             yield break;
         }
         var empty = new Signal(new([]), _epoch);
-        var collection = counted && source is null
-            ? new Signal(new([], Scalar: outer.Plan.Nodes[loop.In].Node.Parameters.GetValueOrDefault(ForLoopInNode.Value, "")), _epoch)
-            : empty;
-        if (loop.RepeatCount != 0 && source is { } upstream)
+        var collection = empty;
+        if (loop.RepeatCount != 0)
         {
-            yield return upstream;
-            collection = upstream.Signal;
+            if (source is { } upstream)
+            {
+                yield return upstream;
+                collection = upstream.Signal;
+            }
+            else if (counted)
+                collection = ResolveBinding(outer.Plan.Nodes[loop.In], outer.Plan.Nodes[loop.In].Inputs.Single(port => port.Id == loop.InputId),
+                    new Dictionary<string, Signal>());
         }
         if (collection.Result.Error is { } error)
         {
@@ -126,7 +130,8 @@ internal sealed partial class WorkflowEvaluation
             }
         };
         complete(new(localPreview ? combined.AsLocalPreview() : combined, feedback ? (lastSuccess ?? empty).Epoch : _epoch,
-            feedback ? lastSuccess?.Ancestry : MutationAncestry.Combine(successes)));
+            feedback ? lastSuccess?.Ancestry : MutationAncestry.Combine(successes),
+            combined.Error is null && feedback ? lastSuccess?.Template : null));
 
         NodeResult WithCollectionConfidence(NodeResult value) => collection.Result.HasLocalPreviewValues ? value.AsLocalPreview() : value;
 

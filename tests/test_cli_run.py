@@ -789,8 +789,8 @@ class ProjectRunTests(unittest.TestCase):
         result = self.run_cli('run', self.project)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual({file.name: file.read_bytes() for file in self.output.iterdir()},
-                         {'item_1.PNG': b'png b', 'item_2.pdf': b'pdf c',
-                          'item_3.txt': b'original contents', 'item_4.png': b'png a'})
+                         {'item_0.PNG': b'png b', 'item_1.pdf': b'pdf c',
+                          'item_2.txt': b'original contents', 'item_3.png': b'png a'})
 
     def test_invalid_split_pattern_blocks_effects_on_both_outputs(self):
         before = self.save([node('goto', './input'), node('split', 'Name matches ['),

@@ -39,33 +39,45 @@ public sealed class OpenWithAuthorization
     public static bool ContainsOpenWith(GraphData graph) => graph.Nodes.Any(node =>
         node.Kind == OpenWithNode.Id || node.Network is { } child && ContainsOpenWith(child));
 
-    private static IEnumerable<string> Configurations(GraphData graph, Func<BoundaryPort, string?>? outerBinding = null)
+    private static IEnumerable<string> Configurations(GraphData graph, Func<BoundaryPort, ParameterReferences.Part[]?>? outerBinding = null)
     {
         var incoming = graph.Links.ToLookup(link => (link.To, link.Target));
         for (var index = 0; index < graph.Nodes.Length; index++)
         {
             var node = graph.Nodes[index];
-            if (node.Kind == OpenWithNode.Id && ResolveLiteral(index, OpenWithNode.Application, OpenWithNode.ApplicationParameter) is { } literal)
-                yield return literal;
+            if (node.Kind == OpenWithNode.Id && ResolveLiteral(index, OpenWithNode.Application) is { } literal &&
+                !ParameterReferences.HasSequence(literal))
+                yield return ParameterReferences.Format(literal);
             if (node.Network is { } child)
             {
                 var subnetIndex = index;
-                foreach (var path in Configurations(child, port => ResolveLiteral(subnetIndex, port.Id, port.Parameter)))
+                foreach (var path in Configurations(child, port => port.Parameter is not null || incoming[(subnetIndex, port.Id)].Any()
+                    ? ResolveLiteral(subnetIndex, port.Id) : null))
                     yield return path;
             }
         }
 
-        string? ResolveLiteral(int index, string id, NodeParameter? parameter)
+        ParameterReferences.Part[]? ResolveLiteral(int index, string id)
         {
-            if (incoming[(index, id)].FirstOrDefault() is not { } link)
-                return parameter is null ? null : graph.Nodes[index].Parameters.GetValueOrDefault(id, parameter.DefaultValue);
-
-            // An Input boundary passes through its enclosing subnet port; any other wire supplies runtime data.
-            return outerBinding is not null && link.Source == GraphPorts.Boundary &&
-                graph.Nodes[link.From] is { Kind: GraphPorts.Input, Port: { Type: PortType.String } port }
-                ? outerBinding(port) : null;
+            if (incoming[(index, id)].FirstOrDefault() is { } wired)
+                return BoundaryLiteral(wired);
+            var node = graph.Nodes[index];
+            var values = new ParameterReferences.Values(node, GraphPorts.Describe(node).Parameters);
+            try
+            {
+                return values.Resolve(id, parameter => incoming[(index, parameter)].FirstOrDefault() is { } link
+                    ? BoundaryLiteral(link) ?? throw new DynamicApplicationException() : null);
+            }
+            catch (DynamicApplicationException) { return null; }
+            catch (FormatException error) { throw new IOException($"Open With application: {error.Message}", error); }
         }
+
+        // An Input boundary passes through its enclosing subnet port; any other wire supplies runtime data.
+        ParameterReferences.Part[]? BoundaryLiteral(SavedLink link) => outerBinding is not null && link.Source == GraphPorts.Boundary &&
+            graph.Nodes[link.From] is { Kind: GraphPorts.Input, Port: { } port } ? outerBinding(port) : null;
     }
+
+    private sealed class DynamicApplicationException : Exception;
 
     internal bool CanConsider(string application) => _approveResolved is not null || _decisions.GetValueOrDefault(application);
 

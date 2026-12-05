@@ -20,30 +20,33 @@ internal static class OpenWithNode
     public static NodeDefinition Definition { get; } = new(Id, Name,
         "Open each selected document in an explicitly approved local application. Preview only shows what would open.",
         PortType.Files, PortType.Files, [ApplicationParameter],
-        Evaluate, HasEffects: true);
+        Evaluate, HasEffects: true) { FileRowTemplates = new HashSet<string> { Application } };
 
     private static NodeResult Evaluate(NodeContext context)
     {
         if (context.Input is not { } input)
             return new([], "Connect a file list to Open With.");
 
-        var application = OpenWithAuthorization.ApplicationPath(context.Value(Application));
+        var variesByRow = context.HasSequence(Application) || context.RowTemplates.ContainsKey(Application);
+        var fixedApplication = variesByRow ? null : OpenWithAuthorization.ApplicationPath(context.Value(Application));
         var preview = context.Preview;
         var authorization = context.OpenWith;
-        if (preview is null)
+        if (preview is null && fixedApplication is { } fixedPath)
         {
-            if (authorization?.CanConsider(application) != true)
-                return new([], $"Open With requires explicit approval for '{application}'.");
-            VerifyFile(application, "Application");
+            if (authorization?.CanConsider(fixedPath) != true)
+                return new([], $"Open With requires explicit approval for '{fixedPath}'.");
+            VerifyFile(fixedPath, "Application");
         }
 
         var selected = new List<int>();
         var diagnostics = new List<NodeDiagnostic>();
-        var launchApproved = false;
+        var approved = new HashSet<string>(StringComparer.Ordinal);
+        var sequence = new ParameterReferences.Ordinals();
         for (var row = 0; row < input.Files.Count; row++)
         {
             context.CancellationToken.ThrowIfCancellationRequested();
             var path = input.Files[row];
+            var number = sequence.Next(input.IsPlaceholderAt(row));
             if (input.IsPlaceholderAt(row))
             {
                 if (input.IsFileVisibleAt(row))
@@ -51,9 +54,13 @@ internal static class OpenWithNode
                 continue;
             }
 
-            string document;
+            string document, application;
             try
             {
+                var operand = fixedApplication ?? context.ValueAt(Application, input, row, number);
+                if (operand is null)
+                    throw new IOException("No unambiguous Application value for the selected document.");
+                application = fixedApplication ?? OpenWithAuthorization.ApplicationPath(operand);
                 document = OpenWithAuthorization.OrdinaryAbsolutePath(path, "Document");
                 if (NonDocuments.Contains(Path.GetExtension(document)))
                     throw new IOException("Executable files, scripts, and shortcuts are not supported as documents.");
@@ -67,16 +74,24 @@ internal static class OpenWithNode
 
             if (preview is null)
             {
-                if (!launchApproved)
+                if (!approved.Contains(application))
                 {
-                    if (!authorization!.Allows(application, context.CancellationToken))
-                        return new([], $"Open With requires explicit approval for '{application}'.");
-                    // The executable and the pending document may both have changed during consent.
-                    VerifyFile(application, "Application");
-                    launchApproved = true;
-                    context.CancellationToken.ThrowIfCancellationRequested();
                     try
                     {
+                        if (variesByRow && authorization?.CanConsider(application) == true)
+                            VerifyFile(application, "Application");
+                        if (authorization?.Allows(application, context.CancellationToken) != true)
+                        {
+                            var reason = $"Open With requires explicit approval for '{application}'.";
+                            if (!variesByRow)
+                                return new([], reason);
+                            diagnostics.Add(new(path, reason, Skipped: true));
+                            continue;
+                        }
+                        // The executable and the pending document may both have changed during consent.
+                        VerifyFile(application, "Application");
+                        approved.Add(application);
+                        context.CancellationToken.ThrowIfCancellationRequested();
                         VerifyDocument(row, document);
                     }
                     catch (Exception error) when (FileSafety.IsFileError(error))
@@ -106,7 +121,9 @@ internal static class OpenWithNode
         }
 
         return context.SelectionRows(Enumerable.Range(0, input.Files.Count).ToArray(), selected,
-            preview is not null ? $"Preview only: {selected.Count} would open with '{application}'." : null) with
+            preview is null ? null : fixedApplication is { } withApplication
+                ? $"Preview only: {selected.Count} would open with '{withApplication}'."
+                : $"Preview only: {selected.Count} would open with their configured applications.") with
         {
             Effect = new(Name, preview is null ? "handed off" : "would open", selected.Count, diagnostics),
             FileEpochs = selected.Select(row => input.FileEpochAt(row, context.FileSelectionEpoch)).ToArray()

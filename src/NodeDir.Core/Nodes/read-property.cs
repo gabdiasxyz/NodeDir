@@ -32,13 +32,25 @@ internal static class ReadPropertyNode
         var input = context.Input;
         var files = rows.Select(row => input.Files[row]).ToArray();
         var property = context.Value(PropertyId).Trim();
-        if (!PlaceholderFile.IsPathAlias(property) && context.HasPlannedContentChanges(input, rows))
-            throw new PreviewDeferredException("Read Property needs the overwritten files. Use Run to read their properties.");
-        var intrinsicProperty = PlaceholderFile.IsPathAlias(property);
-        var usesPathMetadata = input.Placeholders is not null || intrinsicProperty;
-        if (!intrinsicProperty && rows.Any(row => !input.IsPlaceholderAt(row) && input.IsFilePlannedAt(row)))
-            throw new PreviewDeferredException("Read Property needs the planned files to exist. Use Run to read their attributes.");
-        var keys = usesPathMetadata ? PlaceholderFile.ReadProperties(input, rows, property) : WindowsPropertySort.ReadValues(files, property);
+        var auto = context.Value(FileAttributeValues.TypeId) == Auto;
+        var type = context.OutputTypes[FileAttributeValues.OutputId];
+        var varies = context.HasSequence(PropertyId);
+        var differentType = false;
+        IComparable?[] keys;
+        if (!varies)
+            keys = ReadKeys(property, rows);
+        else
+        {
+            keys = new IComparable?[rows.Length];
+            var numbers = context.SequenceNumbers(input, rows);
+            foreach (var group in Enumerable.Range(0, rows.Length).GroupBy(i => context.Value(PropertyId, numbers[i]).Trim(), StringComparer.OrdinalIgnoreCase))
+            {
+                var indices = group.ToArray();
+                var groupKeys = ReadKeys(group.Key, indices.Select(i => rows[i]).ToArray());
+                for (var i = 0; i < indices.Length; i++)
+                    keys[indices[i]] = groupKeys[i];
+            }
+        }
         var values = new Dictionary<string, IComparable>(StringComparer.OrdinalIgnoreCase);
         var byRow = new Dictionary<int, IComparable>();
         var missing = false;
@@ -48,7 +60,7 @@ internal static class ReadPropertyNode
             keys[index] = FileAttributeValues.NormalizeProperty(keys[index]);
             if (keys[index] is { } value)
             {
-                if (input.Placeholders is null)
+                if (input.Placeholders is null && !varies)
                     values[files[index]] = value;
                 else
                     byRow.Add(index, value);
@@ -61,16 +73,27 @@ internal static class ReadPropertyNode
         attributes.Add(name, values);
         var result = context.SelectionRows(rows, rows, missing ? $"Some files do not provide the property for '{name}'." : null);
         var rowAttributes = result.RowAttributes?.Without(name);
-        if (input.Placeholders is not null)
+        if (input.Placeholders is not null || varies)
         {
             rowAttributes ??= new();
             rowAttributes.Add(name, byRow);
         }
         result = result with { Attributes = attributes, RowAttributes = rowAttributes, SelectionEpoch = context.FileSelectionEpoch };
-        var auto = context.Value(FileAttributeValues.TypeId) == Auto;
-        var type = context.OutputTypes[FileAttributeValues.OutputId];
-        if (auto && type != DeclaredType(property))
+        if (differentType)
             return FileAttributeValues.WithAttributeOutput(result, new([], "The connected property has a different type. Choose an explicit attribute type."));
         return FileAttributeValues.WithSeries(result, context, name, (index, file) => FileAttributeValues.ReadTyped(keys[index], type, name, file));
+
+        IComparable?[] ReadKeys(string current, int[] selected)
+        {
+            context.CancellationToken.ThrowIfCancellationRequested();
+            var intrinsic = PlaceholderFile.IsPathAlias(current);
+            if (!intrinsic && context.HasPlannedContentChanges(input, selected))
+                throw new PreviewDeferredException("Read Property needs the overwritten files. Use Run to read their properties.");
+            if (!intrinsic && selected.Any(row => !input.IsPlaceholderAt(row) && input.IsFilePlannedAt(row)))
+                throw new PreviewDeferredException("Read Property needs the planned files to exist. Use Run to read their attributes.");
+            differentType |= auto && type != DeclaredType(current);
+            return input.Placeholders is not null || intrinsic ? PlaceholderFile.ReadProperties(input, selected, current)
+                : WindowsPropertySort.ReadValues(selected.Select(row => input.Files[row]).ToArray(), current);
+        }
     }
 }

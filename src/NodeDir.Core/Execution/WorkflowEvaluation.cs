@@ -54,6 +54,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
     {
         token.ThrowIfCancellationRequested();
         var loopTypes = GraphPorts.ResolveInferredTypes(graph);
+        var incomingParameters = graph.Links.ToLookup(link => link.To, link => link.Target);
         var booleanSplits = graph.Links.Where(link => link.Target == SplitNode.Condition && graph.Nodes[link.To].Kind == SplitNode.Id)
             .Select(link => link.To).ToHashSet();
         var nodes = graph.Nodes.Select((node, index) =>
@@ -64,13 +65,23 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             var savedWatchPaths = watchPaths?.Nodes[index];
             var child = node.Network is { } network
                 ? Compile(network, token, conditional, includePreviewParameters, watchPreview, resolvingWatchPaths, savedWatchPaths?.Child) : null;
-            if (definition.ReferencedInputs?.Invoke(node.Parameters) is { } referenced)
-                inputs = inputs.Where(port => referenced.Contains(port.Id)).ToArray();
+            var settings = new Settings(node, definition, inputs, GraphPorts.Outputs(node, type), child) { WatchPath = savedWatchPaths?.WatchPath };
+            if (settings.ReferencedParameters is { } referenced)
+            {
+                var wired = incomingParameters[index].ToHashSet();
+                var needed = referenced.SelectMany(id => settings.ParameterValues.WiredDependencies(id, wired.Contains)).ToHashSet();
+                inputs = inputs.Where(port => referenced.Contains(port.Id) || needed.Contains(port.Id)).ToArray();
+            }
             if (node.LegacySplitExpressionInput && booleanSplits.Contains(index))
                 inputs = inputs.Where(port => port.Id != SplitNode.Expression).ToArray();
             if (child is { DormantInputs.Count: > 0 })
-                inputs = inputs.Where(port => !child.DormantInputs.Contains(port.Id)).ToArray();
-            return new Settings(node, definition, inputs, GraphPorts.Outputs(node, type), child) { WatchPath = savedWatchPaths?.WatchPath };
+            {
+                var wired = incomingParameters[index].ToHashSet();
+                var needed = inputs.Where(port => !child.DormantInputs.Contains(port.Id))
+                    .SelectMany(port => settings.ParameterValues.WiredDependencies(port.Id, wired.Contains)).ToHashSet();
+                inputs = inputs.Where(port => !child.DormantInputs.Contains(port.Id) || needed.Contains(port.Id)).ToArray();
+            }
+            return settings with { Inputs = inputs };
         }).ToArray();
         var referencedLinks = graph.Links.Where(link => nodes[link.To].Inputs.Any(port => port.Id == link.Target)).ToArray();
         var excluded = includePreviewParameters && !watchPreview ? [] : referencedLinks.Where(link =>
@@ -85,7 +96,8 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         // must not promote its supplier (or that supplier's inputs) to a Run root.
         var dormantLinks = graph.Links.Where(link => watchLinks.Contains(link) ||
             (link.Target == SplitNode.Expression && booleanSplits.Contains(link.To)) ||
-            nodes[link.To].Child?.DormantInputs.Contains(link.Target) == true).ToHashSet();
+            nodes[link.To].Child?.DormantInputs.Contains(link.Target) == true &&
+            !nodes[link.To].Inputs.Any(port => port.Id == link.Target)).ToHashSet();
         // Propagate dormancy through Input boundaries, but not preview-only exclusions:
         // Watch Preview can still inspect those parameters and demand their suppliers.
         var dormantSuppliers = dormantLinks.Count == 0 ? []
@@ -327,7 +339,8 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
 
         void Push(int node) => pending.Push(new(node));
 
-        void Complete(Settings data, NodeResult result, int epoch, Dictionary<string, Signal>? outputs = null, MutationAncestry? ancestry = null)
+        void Complete(Settings data, NodeResult result, int epoch, Dictionary<string, Signal>? outputs = null, MutationAncestry? ancestry = null,
+            ParameterReferences.Part[]? template = null)
         {
             var frame = pending.Pop();
             results.Add(frame.Node, result);
@@ -336,7 +349,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                 var port = data.Outputs[i];
                 var ordinary = i == 0 ? result : result.Ports.GetValueOrDefault(port.Id) ?? new NodeResult([], result.Error, result.Warning)
                 { PreviewDeferred = result.PreviewDeferred };
-                values.Add((frame.Node, port.Id), outputs?.GetValueOrDefault(port.Id) ?? new(ordinary.WithoutNotice().WithoutPreviewEffects(), epoch, ancestry));
+                values.Add((frame.Node, port.Id), outputs?.GetValueOrDefault(port.Id) ?? new(ordinary.WithoutNotice().WithoutPreviewEffects(), epoch, ancestry, template));
             }
         }
 
@@ -346,7 +359,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             if (node.Kind == GraphPorts.Input)
             {
                 var signal = external[node.Port!.Id];
-                Complete(data, signal.Result.AsSelection(), signal.Epoch, ancestry: signal.Ancestry);
+                Complete(data, signal.Result.AsSelection(), signal.Epoch, ancestry: signal.Ancestry, template: signal.Template);
                 return;
             }
             if (node.Kind == GraphPorts.Output)
@@ -358,11 +371,11 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             }
             if (data.Child is { } child)
             {
+                var bindings = new Dictionary<string, Signal>(frame.Inputs);
                 foreach (var port in data.Inputs)
-                    if (!frame.Inputs.ContainsKey(port.Id))
-                        frame.Inputs.Add(port.Id, new(port.Parameter is null ? new([], $"Connect {port.Label} to {data.Definition.Name}.")
-                            : new([], Scalar: node.Parameters[port.Id]), _epoch));
-                var inner = Run(child, frame.Inputs);
+                    if (!bindings.ContainsKey(port.Id))
+                        bindings.Add(port.Id, ResolveBinding(data, port, frame.Inputs));
+                var inner = Run(child, bindings);
                 var primary = data.Outputs.FirstOrDefault() is { } first ? inner.Exports[first.Id].Result : new NodeResult([]);
                 var result = SubnetResult(primary, inner.Results, inner.Exports);
                 Complete(data, result, _epoch, inner.Exports);
@@ -370,8 +383,51 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             }
 
             var evaluated = EvaluateOperator(plan, frame.Node, frame.Inputs);
-            Complete(data, evaluated.Result, evaluated.Epoch, ancestry: evaluated.Ancestry);
+            Complete(data, evaluated.Result, evaluated.Epoch, ancestry: evaluated.Ancestry, template: evaluated.Template);
         }
+    }
+
+    private Signal ResolveBinding(Settings parent, GraphPort port, IReadOnlyDictionary<string, Signal> inputs)
+    {
+        if (port.Parameter is null)
+            return new(new([], $"Connect {port.Label} to {parent.Definition.Name}."), _epoch);
+        var used = new List<Signal>();
+        NodeResult result;
+        ParameterReferences.Part[]? template = null;
+        try
+        {
+            template = parent.ParameterValues.Resolve(port.Id, id =>
+            {
+                if (!inputs.TryGetValue(id, out var signal)) return null;
+                used.Add(signal);
+                return ReferenceParts(parent, id, signal);
+            });
+            result = ParameterReferences.RowSeries(template, token) is { } series
+                ? new([]) { Series = series } : new([], Scalar: ParameterReferences.Format(template));
+        }
+        catch (PreviewDeferredException error) when (!execute) { result = new([], error.Message) { PreviewDeferred = true }; }
+        catch (FormatException error) { result = new([], error.Message); }
+        if (!execute && used.Any(input => input.Result.HasLocalPreviewValues))
+            result = MarkLocalPreview(result);
+        return new(result, _epoch, execute ? null : MutationAncestry.Combine(used, null), template);
+    }
+
+    private static ParameterReferences.Part[] ReferenceParts(Settings data, string id, Signal signal)
+    {
+        var result = signal.Result;
+        var parameter = data.Definition.Parameters.Single(parameter => parameter.Id == id);
+        var label = parameter.Label;
+        if (result.PreviewDeferred)
+            throw new PreviewDeferredException(result.Error ?? LocalPreviewOnly);
+        if (result.Error is { } error)
+            throw new FormatException($"Parameter reference {{{ParameterReferences.Name(label)}}}: {error}");
+        if (result.Series is { } series)
+            return signal.Template is { } template && ParameterReferences.HasRows(template)
+                ? template : [new(ParameterReferences.PartKind.Row, "", series)];
+        if (result.Scalar is not { } scalar)
+            throw new FormatException($"Parameter reference {{{ParameterReferences.Name(label)}}} requires a scalar value, not a per-file series or missing value.");
+        return data.ParameterValues.Formats(parameter)
+            ? signal.Template ?? ParameterReferences.Opaque(scalar) : ParameterReferences.Opaque(scalar);
     }
 
     private NodeResult SubnetResult(NodeResult primary, Dictionary<int, NodeResult> results, Dictionary<string, Signal> exports)
@@ -414,16 +470,25 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         var localPreview = !execute && inputs.Values.Any(signal => signal.Result.HasLocalPreviewValues);
         var parameters = data.Definition.Parameters.ToDictionary(p => p.Id, p => node.Parameters.GetValueOrDefault(p.Id, p.DefaultValue));
         var seriesInputs = new Dictionary<string, ValueSeries>();
+        var rowTemplates = new Dictionary<string, ParameterReferences.RowTemplate>();
         foreach (var parameter in data.Definition.Parameters)
             if (inputs.TryGetValue(parameter.Id, out var input))
             {
                 if (input.Result.Series is { } series)
                 {
+                    if (input.Template is { } template && ParameterReferences.HasRows(template) &&
+                        data.Definition.FileRowTemplates?.Contains(parameter.Id) == true)
+                    {
+                        rowTemplates.Add(parameter.Id, new(template));
+                        continue;
+                    }
                     if (!parameter.AcceptsSeries)
                     {
                         return new(MarkIfLocal(new([], $"{parameter.Label} requires a scalar value, not a per-file series.")), _epoch);
                     }
                     seriesInputs.Add(parameter.Id, series);
+                    if (input.Template is { } seriesTemplate && ParameterReferences.HasRows(seriesTemplate))
+                        rowTemplates.Add(parameter.Id, new(seriesTemplate));
                     continue;
                 }
                 if (input.Result.Scalar is not { } scalar)
@@ -445,6 +510,42 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         {
             if (execute && journal is not null && data.Definition.HasEffects && !DebugFileJournal.SupportsEffect(data.Definition.Id))
                 throw journal.Refuse($"{data.Definition.Name} cannot run in Debug Mode because its effects are not reversible.");
+            var templates = new Dictionary<string, ParameterReferences.Part[]>();
+            foreach (var parameter in data.Definition.Parameters)
+            {
+                if (!data.ParameterValues.Formats(parameter) ||
+                    data.ReferencedParameters?.Contains(parameter.Id) == false)
+                    continue;
+                var replacementField = data.ParameterValues.Syntax(parameter.Id) is ParameterReferences.Grammar.RenameReplacement or ParameterReferences.Grammar.RegexReplacement;
+                if (inputs.TryGetValue(parameter.Id, out var input))
+                {
+                    if (seriesInputs.ContainsKey(parameter.Id) || rowTemplates.ContainsKey(parameter.Id))
+                        continue;
+                    if (input.Template is { } template && (replacementField || ParameterReferences.HasSequence(template)))
+                        templates.Add(parameter.Id, template);
+                    else if (replacementField)
+                        templates.Add(parameter.Id, ParameterReferences.Opaque(parameters[parameter.Id]));
+                    continue;
+                }
+                var parts = data.ParameterValues.Resolve(parameter.Id, id => inputs.TryGetValue(id, out var signal)
+                    ? ReferenceParts(data, id, signal) : null);
+                if (ParameterReferences.HasRows(parts) && data.Definition.FileRowTemplates?.Contains(parameter.Id) == true)
+                {
+                    rowTemplates.Add(parameter.Id, new(parts));
+                    continue;
+                }
+                if (ParameterReferences.HasRows(parts))
+                {
+                    if (!parameter.AcceptsSeries)
+                        return new(MarkIfLocal(new([], $"{parameter.Label} requires a scalar value, not a per-file series.")), _epoch);
+                    seriesInputs.Add(parameter.Id, ParameterReferences.RowSeries(parts, token)!);
+                    rowTemplates.Add(parameter.Id, new(parts));
+                    continue;
+                }
+                parameters[parameter.Id] = ParameterReferences.Format(parts);
+                if (replacementField || ParameterReferences.HasSequence(parts))
+                    templates.Add(parameter.Id, parts);
+            }
             var selection = observe && file is not null ? file.Result with { SelectionEpoch = file.Epoch } : file?.Result;
             var result = data.Definition.Evaluate(new(defaultFolder, pathBase, parameters, selection, _preview, token,
                 file is null ? null : path => isCurrent(path, file.Epoch), node.VariableType, execute ? null : ReadPreviewFolder)
@@ -460,6 +561,8 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                     (plan.Links.TryGetValue((index, p.Id), out var link) || plan.PreviewLinks.TryGetValue((index, p.Id), out link))
                         ? plan.Nodes[link.From].Outputs.Single(port => port.Id == link.Source).Type : p.Type),
                 SeriesInputs = seriesInputs,
+                StringTemplates = templates,
+                RowTemplates = rowTemplates,
                 FileSelectionEpoch = file?.Epoch ?? _epoch,
                 CurrentEpoch = _epoch,
                 IsCurrentAtEpoch = IsCurrent,
@@ -508,7 +611,9 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                 result = result with { Ports = result.Ports.ToDictionary(pair => pair.Key,
                     pair => pair.Value is { RelatedFiles: not null, RelatedEpoch: null, RelatedSourceEpochs: null }
                         ? pair.Value with { RelatedEpoch = _epoch } : pair.Value) };
-            evaluated = new(result, result.SelectionEpoch ?? (isQueue ? file?.Epoch ?? _epoch : _epoch), ancestry);
+            var forwardedTemplate = data.Definition.ForwardsInput && result.Scalar is { } scalar && scalar == file?.Result.Scalar
+                ? file.Template : null;
+            evaluated = new(result, result.SelectionEpoch ?? (isQueue ? file?.Epoch ?? _epoch : _epoch), ancestry, forwardedTemplate);
         }
         catch (PreviewDeferredException error) when (!execute)
         {
@@ -619,6 +724,8 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
 
     private sealed record Settings(SavedNode Node, NodeDefinition Definition, GraphPort[] Inputs, GraphPort[] Outputs, Plan? Child)
     {
+        public ParameterReferences.Values ParameterValues { get; } = new(Node, Definition.Parameters);
+        public string[]? ReferencedParameters { get; } = Definition.ReferencedInputs?.Invoke(Node.Parameters);
         public bool ShortCircuitsInputs => Child is null && Node.Kind != GraphPorts.Output;
         public WatchPath? WatchPath { get; set; }
     }
@@ -646,7 +753,8 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                     index != loop.In && index != loop.Metadata && !Producers.Contains(index) && !PreviewSuppliers.Contains(index))).Distinct().ToArray();
         }
     }
-    private sealed record Signal(NodeResult Result, int Epoch, MutationAncestry? Ancestry = null);
+    private sealed record Signal(NodeResult Result, int Epoch, MutationAncestry? Ancestry = null,
+        ParameterReferences.Part[]? Template = null);
 
     // Follow the signals actually consumed, including across subnet ports and active routes.
     // This is separate from row epochs and the shared filesystem state used by every writer.

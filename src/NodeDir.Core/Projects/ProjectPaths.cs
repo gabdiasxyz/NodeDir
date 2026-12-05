@@ -9,6 +9,7 @@ internal sealed class ProjectPaths
     private sealed class Slot
     {
         public Use Use { get; set; }
+        public bool IsTemplate { get; set; }
         public List<Slot> Sources { get; } = [];
     }
 
@@ -47,12 +48,12 @@ internal sealed class ProjectPaths
         {
             if (!use.HasFlag(Use.Folder) && !node.EncodedFolderPath)
                 return (value, false);
-            var resolved = LexicalPath(FileEntryKeys.TrimFolderOperand(value), source, Path.GetFullPath);
+            var resolved = LexicalPath(FileEntryKeys.TrimFolderOperand(value), EscapeFolder(source), Path.GetFullPath);
             if (use.HasFlag(Use.Text))
             {
                 var literal = FileEntryKeys.TrimFolderOperand(value);
                 if (!Path.IsPathFullyQualified(literal) &&
-                    !string.Equals(resolved, LexicalPath(literal, target, Path.GetFullPath), StringComparison.OrdinalIgnoreCase))
+                    !string.Equals(resolved, LexicalPath(literal, EscapeFolder(target), Path.GetFullPath), StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Use separate variables for folder paths and text before moving the graph to a different folder.");
                 // Preserve the verbatim string, including separators and whitespace.
                 return (value, node.Kind == "variable" && string.Equals(value, resolved, StringComparison.Ordinal));
@@ -70,9 +71,9 @@ internal sealed class ProjectPaths
     private Paths Build(GraphData graph)
     {
         var loopTypes = GraphPorts.ResolveInferredTypes(graph);
-        var wiredValues = graph.Links.Where(link => link.Target == ForLoopInNode.Value).Select(link => link.To).ToHashSet();
+        var wired = graph.Links.ToLookup(link => link.To, link => link.Target);
         var nodes = graph.Nodes.Select((node, index) => BuildNode(node, loopTypes.GetValueOrDefault(index, PortType.String),
-            wiredValues.Contains(index))).ToArray();
+            wired[index].ToHashSet())).ToArray();
         foreach (var link in graph.Links)
             if (nodes[link.To].Inputs.TryGetValue(link.Target, out var target) && nodes[link.From].Outputs.TryGetValue(link.Source, out var source))
                 target.Sources.Add(source);
@@ -90,7 +91,7 @@ internal sealed class ProjectPaths
         return new(graph, nodes);
     }
 
-    private NodePaths BuildNode(SavedNode node, PortType loopType, bool wiredValue)
+    private NodePaths BuildNode(SavedNode node, PortType loopType, HashSet<string> wired)
     {
         var inputs = GraphPorts.Inputs(node, loopType).Where(p => p.Type == PortType.String).ToDictionary(p => p.Id, _ => new Slot());
         var outputs = GraphPorts.Outputs(node, loopType).Where(p => p.Type == PortType.String).ToDictionary(p => p.Id, _ => new Slot());
@@ -106,7 +107,7 @@ internal sealed class ProjectPaths
             if (ForLoopInNode.IsValuePort(node.Kind, parameter.Id))
             {
                 // The literal is dormant under any wire; otherwise trace how Item is used.
-                literals.Add(parameter.Id, wiredValue ? new() : inputs[parameter.Id]);
+                literals.Add(parameter.Id, wired.Contains(parameter.Id) ? new() : inputs[parameter.Id]);
                 continue;
             }
             var slot = definition.HasVariableOutput && parameter.Id == "value" ? outputs.GetValueOrDefault("value") ?? new()
@@ -118,6 +119,24 @@ internal sealed class ProjectPaths
             if (node.EncodedFolderPath && definition.HasVariableOutput && node.VariableType == PortType.String)
                 Mark(slot, Use.Folder);
             literals.Add(parameter.Id, slot);
+        }
+        var templates = new ParameterReferences.Values(node, definition.Parameters);
+        foreach (var (id, slot) in literals)
+        {
+            var references = templates.ReferencedParameterIds(id).ToArray();
+            if (references.Length == 0)
+                continue;
+            // Normalizing a raw template as a path can prefix an absolute expansion
+            // or remove parts before placeholders are substituted. Treat it as computed.
+            slot.IsTemplate = true;
+            if (wired.Contains(id))
+                continue;
+            _computedTexts.Add(slot);
+            foreach (var reference in references)
+                if (inputs.GetValueOrDefault(reference) is { } input)
+                    Mark(input, Use.Text);
+                else if (literals.GetValueOrDefault(reference) is { } literal)
+                    Mark(literal, Use.Text);
         }
         var child = node.Network is { } network ? Build(network) : null;
         if (child is not null)
@@ -155,7 +174,7 @@ internal sealed class ProjectPaths
             var values = new Dictionary<string, string>(node.Parameters);
             var encoded = false;
             foreach (var (operand, slot) in pathsForNode.Literals)
-                if (values.TryGetValue(operand, out var value) && !string.IsNullOrWhiteSpace(value))
+                if (!slot.IsTemplate && values.TryGetValue(operand, out var value) && !string.IsNullOrWhiteSpace(value))
                     (values[operand], encoded) = convert(node, operand, slot.Use, value);
             var port = node.Port;
             if (storing && port?.Parameter is { IsFolder: true } parameter)
@@ -167,11 +186,15 @@ internal sealed class ProjectPaths
     }
 
     private static string ResolveStored(string value, string folder) => Path.IsPathRooted(value)
-        ? throw new InvalidDataException("Project paths must be relative.") : LexicalPath(value, folder, Path.GetFullPath);
+        ? throw new InvalidDataException("Project paths must be relative.") : LexicalPath(value, EscapeFolder(folder), Path.GetFullPath);
+
+    // Base folders are known filesystem paths, not authored templates. Keep their braces literal
+    // when combining them with operands, which may already contain escapes or live sequences.
+    private static string EscapeFolder(string folder) => folder.Replace("{", "{{").Replace("}", "}}");
 
     private static string Relative(string path, string folder)
     {
-        var relative = LexicalPath(folder, path, Path.GetRelativePath);
+        var relative = LexicalPath(EscapeFolder(folder), path, Path.GetRelativePath);
         if (Path.IsPathRooted(relative))
             throw new InvalidDataException("Source folders and the project file must be on the same drive.");
         return relative.Replace('\\', '/');

@@ -13,7 +13,7 @@ internal static class ReplaceMatchNode
         var find = context.Value("find");
         if (find.Length == 0)
             return new([], "Enter nonempty text to find.");
-        var replacement = context.Value("replacement");
-        return ValueOperation.Apply(context, ["value"], values => ((string)values[0]).Replace(find, replacement, StringComparison.Ordinal));
+        return ValueOperation.Apply(context, ["value"], (values, number) => ((string)values[0])
+            .Replace(context.Value("find", number), context.Value("replacement", number), StringComparison.Ordinal));
     }
 }

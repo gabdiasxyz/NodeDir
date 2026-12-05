@@ -5,6 +5,162 @@ namespace NodeDir.Tests;
 public sealed class SubnetTests
 {
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void SavedPrependTextFormatsPrefixFromEffectiveText(bool wired, bool conditional)
+    {
+        var folder = Directory.CreateTempSubdirectory("ndir-format-");
+        try
+        {
+            var template = SubnetTemplate.Instantiate("template:prepend-text");
+            const string text = "hello {Unknown}";
+            var prepend = template with { Parameters = new() { ["text"] = wired ? "dormant" : text,
+                ["extra"] = "Texto duplicado: {Text}" } };
+            var graph = new GraphData([prepend, new("variable", 0, 0, new() { ["value"] = text }),
+                .. (conditional ? new SavedNode[] { new("branch", 0, 0, new() { ["condition"] = "false" }) } : [])],
+                wired ? [new(1, 0, "value", "text")] : []);
+            var path = Path.Combine(folder.FullName, "recipe.ndir");
+            ProjectFile.Save(path, graph, new(), folder.FullName);
+            var loaded = ProjectFile.Load(path);
+            foreach (var results in new[] { WorkflowRunner.Preview(loaded.Graph, loaded.Folder, loaded.Folder),
+                WorkflowRunner.Run(loaded.Graph, loaded.Folder, loaded.Folder) })
+            {
+                Assert.Null(results[0].Error);
+                Assert.Equal("Texto duplicado: " + text + text, results[0].Ports["result"].Scalar);
+            }
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false, " - {Text}", "alpha - alpha", "beta - beta")]
+    [InlineData(true, " - {##}:{Text} {{Text}}", "alpha - 00:alpha {Text}", "beta {#} {Text} - 01:beta {#} {Text} {Text}")]
+    public void SavedAppendTextReferencesEachWiredReadTextRow(bool conditional, string suffix, string first, string second)
+    {
+        var folder = Directory.CreateTempSubdirectory("ndir-append-");
+        try
+        {
+            var files = folder.CreateSubdirectory("files");
+            File.WriteAllText(Path.Combine(files.FullName, "a.txt"), "alpha");
+            File.WriteAllText(Path.Combine(files.FullName, "b.txt"), conditional ? "beta {#} {Text}" : "beta");
+            var append = SubnetTemplate.Instantiate("template:append-text") with
+            { Parameters = new() { ["text"] = "dormant", ["extra"] = suffix } };
+            var graph = new GraphData([
+                new("goto", 0, 0, new() { ["value"] = "files" }),
+                new("sort", 0, 0, new() { ["value"] = "System.FileName", ["descending"] = "false" }),
+                new("read-text", 0, 0, new()), append,
+                .. (conditional ? new SavedNode[] { new("branch", 0, 0, new() { ["condition"] = "false" }) } : [])],
+                [new(0, 1, "files", "files"), new(1, 2, "files", "files"), new(2, 3, "text", "text")]);
+            var path = Path.Combine(folder.FullName, "recipe.ndir");
+            ProjectFile.Save(path, graph, new(), folder.FullName);
+            var loaded = ProjectFile.Load(path);
+            foreach (var result in new[] { WorkflowRunner.Preview(loaded.Graph, loaded.Folder, loaded.Folder)[3],
+                WorkflowRunner.Run(loaded.Graph, loaded.Folder, loaded.Folder)[3] })
+            {
+                Assert.Null(result.Error);
+                var rows = Assert.IsType<ValueSeries>(result.Ports["result"].Series).Rows;
+                Assert.Equal(new[] { "a.txt", "b.txt" }, rows.Select(row => Path.GetFileName(row.SourcePath)));
+                Assert.Equal(new object[] { first, second }, rows.Select(row => row.Value));
+            }
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReferencedNumberMatchesDuplicateByOccurrenceAndKeepsMissingRows(bool attachAttribute)
+    {
+        var folder = Directory.CreateTempSubdirectory("ndir-append-missing-");
+        try
+        {
+            var path = Path.Combine(folder.FullName, "a.txt");
+            File.WriteAllText(path, "alpha");
+            var append = SubnetTemplate.Instantiate("template:append-text") with
+            { Parameters = new() { ["text"] = "", ["extra"] = "{#}:{Other}", ["other"] = "" } };
+            append = append with { Network = append.Network! with { Nodes = [.. append.Network.Nodes,
+                new("input", 0, 0, new(), Port: new("other", "Other", PortType.Number,
+                    ValueOperation.Operand("other", "Other", PortType.Number)))] } };
+            var attach = new SavedNode("subnet", 0, 0, new() { ["extra"] = "{#}:{Other}", ["other"] = "" }, Name: "Annotate", Network: new([
+                new("input", 0, 0, new(), Port: new("files", "Files", PortType.Files)),
+                new("input", 0, 0, new(), Port: new("extra", "Value", PortType.String, new("extra", "Value", PortType.String, ""))),
+                append.Network!.Nodes[^1],
+                new("set-attribute", 0, 0, new() { ["attribute"] = "Test", ["type"] = "String", ["value"] = "" }),
+                new("output", 0, 0, new(), Port: new("result", "Result", PortType.Files))],
+                [new(0, 3, "port", "files"), new(1, 3, "port", "value"), new(3, 4, "files", "port")]));
+            var graph = new GraphData([
+                new("goto", 0, 0, new() { ["value"] = "." }), new("file-set-operations", 0, 0, new()),
+                new("read-text", 0, 0, new()),
+                new("select-range", 0, 0, new() { ["value"] = "1", ["end"] = "1" }),
+                new("read-property", 0, 0, new() { ["value"] = "System.Size", ["attribute"] = "Size" }), attachAttribute ? attach : append],
+                [new(0, 1, "files", "files"), new(0, 1, "files", "files-b"), new(1, 2, "files", "files"),
+                    new(1, 3, "files", "files"), new(3, 4, "files", "files"), new(4, 5, "attribute", "other"),
+                    attachAttribute ? new(1, 5, "files", "files") : new(2, 5, "text", "text")]);
+            foreach (var result in new[] { WorkflowRunner.Preview(graph, folder.FullName, folder.FullName)[5],
+                WorkflowRunner.Run(graph, folder.FullName, folder.FullName)[5] })
+            {
+                Assert.Null(result.Error);
+                var output = result.Ports["result"];
+                if (attachAttribute)
+                {
+                    Assert.Equal(new[] { path, path }, output.Files);
+                    Assert.Null(output.AttributeAt("Test", 0));
+                    Assert.Equal("1:5", output.AttributeAt("Test", 1));
+                }
+                else
+                {
+                    var rows = Assert.IsType<ValueSeries>(output.Series).Rows;
+                    Assert.Equal(new[] { path, path }, rows.Select(row => row.SourcePath));
+                    Assert.Equal(new object?[] { null, "alpha1:5" }, rows.Select(row => row.Value));
+                }
+            }
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false, "", "")]
+    [InlineData(true, ":{##}", ":00")]
+    public void MixedPromotedReplacementKeepsNamedCaptureSyntax(bool nested, string suffix, string expectedSuffix)
+    {
+        var shared = new SavedNode("input", 0, 0, new(), Port: new("shared", "Shared", PortType.String,
+            new("shared", "Shared", PortType.String, "")));
+        var regexOutput = new SavedNode("output", 0, 0, new(), Port: new("regex", "Regex", PortType.String));
+        var textOutput = new SavedNode("output", 0, 0, new(), Port: new("text", "Text", PortType.String));
+        var subnet = new SavedNode("subnet", 0, 0, new() { ["shared"] = "${Word}" + suffix }, Name: "Mixed",
+            Network: new([shared,
+                new("regex-replace", 0, 0, new() { ["value"] = "AA", ["pattern"] = "(?<Word>A{2})", ["replacement"] = "" }),
+                new("concat", 0, 0, new() { ["value"] = "", ["right"] = "" }), regexOutput, textOutput],
+                [new(0, 1, "port", "replacement"), new(0, 2, "port", "value"), new(1, 3, "value", "port"), new(2, 4, "value", "port")]));
+        if (nested)
+            subnet = subnet with { Network = new([shared, subnet, regexOutput, textOutput],
+                [new(0, 1, "port", "shared"), new(1, 2, "regex", "port"), new(1, 3, "text", "port")]) };
+        var graph = new GraphData([subnet], []);
+        var folder = Path.GetTempPath();
+        foreach (var result in new[] { WorkflowRunner.Preview(graph, folder, folder)[0], WorkflowRunner.Run(graph, folder, folder)[0] })
+        {
+            Assert.Null(result.Error);
+            Assert.Equal("${Word}" + expectedSuffix, result.Ports["text"].Scalar);
+            Assert.Equal("AA" + expectedSuffix, result.Ports["regex"].Scalar);
+        }
+    }
+
+    [Fact]
+    public void ParameterReferenceDiagnosesAmbiguousPromotedLabels()
+    {
+        var template = SubnetTemplate.Instantiate("template:prepend-text");
+        template.Parameters["text"] = "one";
+        template.Parameters["extra"] = "{Text}";
+        template.Parameters["other"] = "two";
+        template = template with { Network = template.Network! with { Nodes = [.. template.Network.Nodes,
+            new("input", 0, 0, new(), Port: new("other", "TEXT", PortType.String,
+                new("other", "TEXT", PortType.String, "")))] } };
+        var graph = new GraphData([template], []);
+        Assert.Contains("{Text} is ambiguous", WorkflowRunner.Preview(graph, Path.GetTempPath(), Path.GetTempPath())[0].Error);
+    }
+
+    [Theory]
     [InlineData("filter-by-name", "search", PortType.String, ".LOG", "a.log,c.LOG,a.log", "b.txt")]
     [InlineData("filter-by-size", "minimum-bytes", PortType.Number, "4", "b.txt,c.LOG", "a.log,a.log")]
     [InlineData("filter-by-text", "search", PortType.String, "F[OO]", "c.LOG", "a.log,b.txt,a.log")]

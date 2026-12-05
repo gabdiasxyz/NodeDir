@@ -9,12 +9,10 @@ internal static class RegexMatchNode
 
     private static NodeResult Evaluate(NodeContext context)
     {
-        Regex regex;
-        try { regex = new(context.Value("pattern"), RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(200)); }
-        catch (ArgumentException) { return new([], "Invalid regular expression."); }
-        return ValueOperation.Apply(context, ["value"], values =>
+        var pattern = RegexNode.ReadPattern(context);
+        return ValueOperation.Apply(context, ["value"], (values, number) =>
         {
-            try { return regex.IsMatch((string)values[0]); }
+            try { return pattern(number).IsMatch((string)values[0]); }
             catch (RegexMatchTimeoutException) { throw new FormatException("The regular expression took too long to match."); }
         }, placeholderErrorWarning: "The regular expression took too long to match some placeholder values.");
     }

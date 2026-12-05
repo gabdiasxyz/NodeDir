@@ -5,6 +5,67 @@ namespace NodeDir.Tests;
 
 public class FileWorkflowTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SavedOpenWithApprovesOnlyTheExpandedApplication(bool wired)
+    {
+        using var fixture = new FolderFixture();
+        var document = fixture.File("input", "document.txt");
+        var application = fixture.File("apps", "Viewer.exe");
+        var recipe = SubnetTemplate.Instantiate("template:open-first-file");
+        recipe.Parameters["application"] = Path.Combine(fixture.Root, "apps", "{ViewerName}.exe");
+        recipe.Parameters["viewer"] = wired ? "Dormant" : "Viewer";
+        recipe = recipe with { Network = recipe.Network! with { Nodes = [.. recipe.Network.Nodes,
+            new("input", 0, 0, new(), Port: new("viewer", "Viewer Name", PortType.String,
+                new("viewer", "Viewer Name", PortType.String, "")))] } };
+        var graph = new GraphData([Node("goto", "input"), Node("variable", "Viewer"), recipe],
+            [new(0, 2, "files", "source"), .. (wired ? new SavedLink[] { new(1, 2, "value", "viewer") } : [])]);
+        var project = Path.Combine(fixture.Root, "recipe.ndir");
+        ProjectFile.Save(project, graph, new(), fixture.Root);
+        graph = ProjectFile.Load(project).Graph;
+        var configured = OpenWithAuthorization.ConfiguredApplications(graph);
+        Assert.Equal(wired ? [] : new[] { application }, configured);
+        var approvals = new List<string>();
+        var launched = new List<string>();
+        var permission = new OpenWithAuthorization(configured, start => launched.Add(start.FileName), (path, _) =>
+        {
+            approvals.Add(path);
+            return path == application;
+        });
+        var preview = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root);
+        var openIndex = Array.FindIndex(recipe.Network!.Nodes, node => node.Kind == "open-with");
+        Assert.Contains(application, preview[2].Children![openIndex].Warning);
+        Assert.Empty(approvals);
+        Assert.Empty(launched);
+        Assert.Equal(document, Assert.Single(WorkflowRunner.Run(graph, fixture.Root, fixture.Root, openWith: permission)[2].Files));
+        Assert.Equal(wired ? [application] : Array.Empty<string>(), approvals);
+        Assert.Equal(application, Assert.Single(launched));
+    }
+
+    [Fact]
+    public void SavedSplitKeepsExpressionBracesAndReadTextSeriesOpaque()
+    {
+        using var fixture = new FolderFixture();
+        var file = fixture.File("input", "document.txt");
+        const string text = "{{Right}} {Right} {\"nested\":{\"data\":true}}";
+        File.WriteAllText(file, text);
+        var graph = new GraphData([Node("goto", "input"), new("read-text", 0, 0, new() { ["attribute"] = "Content" }),
+            new("split", 0, 0, new() { ["value"] = "Content == \"" + text + "\"" }),
+            new("concat", 0, 0, new() { ["value"] = "", ["right"] = "!" })],
+            [new(0, 1, "files", "files"), new(1, 2, "files", "files"), new(1, 3, "text", "value")]);
+        var project = Path.Combine(fixture.Root, "recipe.ndir");
+        ProjectFile.Save(project, graph, new(), fixture.Root);
+        graph = ProjectFile.Load(project).Graph;
+        foreach (var results in new[] { WorkflowRunner.Preview(graph, fixture.Root, fixture.Root),
+            WorkflowRunner.Run(graph, fixture.Root, fixture.Root) })
+        {
+            Assert.Equal(file, Assert.Single(results[2].Files));
+            Assert.Equal(text + "!", Assert.Single(results[3].Series!.Rows).Value);
+            Assert.Equal(text, File.ReadAllText(file));
+        }
+    }
+
     [Fact]
     public void FilterByExtensionUsesTheWiredExtensionAndPreservesWatchOccurrences()
     {

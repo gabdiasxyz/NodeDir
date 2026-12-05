@@ -18,7 +18,9 @@ internal static class ReplaceTextNode
         if (context.Input is not { } input)
             return new([], "Connect a file list to Replace Text.");
 
-        var attribute = FileAttributeValues.ReadName(context, AttributeName);
+        var initialAttribute = FileAttributeValues.ReadName(context, AttributeName);
+        var varies = context.HasSequence(AttributeName.Id);
+        var sequence = new ParameterReferences.Ordinals();
         var skipUnchanged = context.Value(SkipUnchanged) == "true";
         var preview = context.Preview;
         var token = context.CancellationToken;
@@ -32,12 +34,14 @@ internal static class ReplaceTextNode
         {
             token.ThrowIfCancellationRequested();
             var path = input.Files[row];
+            var number = sequence.Next(input.IsPlaceholderAt(row));
             if (input.IsPlaceholderAt(row))
             {
                 if (input.IsFileVisibleAt(row))
                     diagnostics.Add(new(path, "A Watch Folder placeholder cannot be overwritten.", Skipped: true));
                 continue;
             }
+            var attribute = varies && number != 0 ? FileAttributeValues.ReadName(context, AttributeName, number) : initialAttribute;
             if (input.AttributeAt(attribute, row) is not string text)
             {
                 diagnostics.Add(new(path, $"A String attribute named '{attribute}' is required.", Skipped: true));

@@ -23,7 +23,46 @@
             <SolidColorBrush x:Key="DebugStatusText" Color="#72AFF5" />
             <SolidColorBrush x:Key="DebugErrorText" Color="#F57878" />
 
-            <SolidColorBrush x:Key="RunMenuSurface" Color="#2B2B2B" />
+            <SolidColorBrush x:Key="CompactMenuSurface" Color="#2B2B2B" />
+            <CornerRadius x:Key="CompactMenuCornerRadius">8</CornerRadius>
+            <Style x:Key="CompactContextMenu" TargetType="ContextMenu">
+                <Setter Property="Background" Value="{StaticResource CompactMenuSurface}" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="Foreground" Value="#F0F0F0" />
+                <Setter Property="FontFamily" Value="Segoe UI" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ContextMenu">
+                            <Grid ClipToBounds="True">
+                                <Border x:Name="CompactMenuPlate" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                        BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{DynamicResource CompactMenuCornerRadius}" Padding="2">
+                                    <Border.RenderTransform><TranslateTransform /></Border.RenderTransform>
+                                    <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle" />
+                                </Border>
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <Style x:Key="CompactMenuItem" TargetType="MenuItem">
+                <Setter Property="FontSize" Value="14" />
+                <Setter Property="FontWeight" Value="Normal" />
+                <Setter Property="Height" Value="30" />
+                <Setter Property="Padding" Value="8,0" />
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="MenuItem">
+                            <Border Background="{TemplateBinding Background}" CornerRadius="3" Padding="{TemplateBinding Padding}">
+                                <ContentPresenter ContentSource="Header" RecognizesAccessKey="True" VerticalAlignment="Center" />
+                            </Border>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+                <Style.Triggers>
+                    <Trigger Property="IsHighlighted" Value="True"><Setter Property="Background" Value="#383838" /></Trigger>
+                </Style.Triggers>
+            </Style>
             <Geometry x:Key="RunDebugBugGeometry">M5,4 L4,2 M9,4 L10,2 M4,5.5 L1.5,4 M4,8 H1 M4.3,10 L2,12 M10,5.5 L12.5,4 M10,8 H13 M9.7,10 L12,12 M7,3.5 C4.8,3.5 4,5.2 4,8 C4,10.2 5,12 7,12 C9,12 10,10.2 10,8 C10,5.2 9.2,3.5 7,3.5 Z</Geometry>
             <Style x:Key="RunSegment" TargetType="Button">
                 <Setter Property="Background" Value="Transparent" />
@@ -55,10 +94,10 @@
                             <ControlTemplate.Triggers>
                                 <Trigger Property="Grid.Column" Value="1"><Setter TargetName="Segment" Property="CornerRadius" Value="0,4,4,0" /></Trigger>
                                 <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Segment" Property="Background" Value="{StaticResource SurfaceHover}" /></Trigger>
-                                <Trigger Property="IsPressed" Value="True"><Setter TargetName="Segment" Property="Background" Value="{StaticResource RunMenuSurface}" /></Trigger>
+                                <Trigger Property="IsPressed" Value="True"><Setter TargetName="Segment" Property="Background" Value="{StaticResource CompactMenuSurface}" /></Trigger>
 
                                 <Trigger Property="Tag" Value="RunOptionsOpen">
-                                    <Setter TargetName="Segment" Property="Background" Value="{StaticResource RunMenuSurface}" />
+                                    <Setter TargetName="Segment" Property="Background" Value="{StaticResource CompactMenuSurface}" />
                                     <Setter TargetName="Segment" Property="CornerRadius" Value="0,4,0,0" />
                                 </Trigger>
                                 <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Segment" Property="Opacity" Value="0.55" /></Trigger>
@@ -98,16 +137,23 @@
                 </Setter>
             </Style>
             <Style x:Key="ParameterTitle" TargetType="TextBlock" BasedOn="{StaticResource Eyebrow}">
+                <Style.Resources>
+                    <PopupAnimation x:Key="{x:Static SystemParameters.MenuPopupAnimationKey}">None</PopupAnimation>
+                </Style.Resources>
                 <Setter Property="VerticalAlignment" Value="Center" />
                 <Setter Property="HorizontalAlignment" Value="Left" />
                 <Setter Property="Background" Value="Transparent" />
+                <Setter Property="Focusable" Value="True" />
                 <EventSetter Event="ContextMenuOpening" Handler="ParameterMenuOpening" />
                 <EventSetter Event="PreviewMouseRightButtonDown" Handler="ParameterRightButtonDown" />
                 <EventSetter Event="MouseRightButtonUp" Handler="ParameterRightButtonUp" HandledEventsToo="True" />
             </Style>
-            <ContextMenu x:Key="ParameterTitleMenu" x:Shared="False">
-                <MenuItem Header="Promote Parameter" Click="PromoteParameter" />
-                <MenuItem Header="Promote Parameter As…" Click="PromoteParameterWithName" />
+            <ContextMenu x:Key="ParameterTitleMenu" x:Shared="False" Style="{StaticResource CompactContextMenu}" Opened="SlideOpenCompactMenu">
+                <MenuItem Header="Promote Parameter" Style="{StaticResource CompactMenuItem}" Click="PromoteParameter"
+                          Visibility="{Binding CanPromote, Converter={StaticResource ShowWhenTrue}, FallbackValue=Collapsed}" />
+                <MenuItem Header="Promote Parameter As…" Style="{StaticResource CompactMenuItem}" Click="PromoteParameterWithName"
+                          Visibility="{Binding CanPromote, Converter={StaticResource ShowWhenTrue}, FallbackValue=Collapsed}" />
+                <MenuItem Header="Copy Parameter Name" Style="{StaticResource CompactMenuItem}" Click="CopyParameterName" />
             </ContextMenu>
             <DataTemplate x:Key="GraphNode">
                 <Border Width="192" CornerRadius="6" Background="{StaticResource Surface}" BorderThickness="1.125"
@@ -184,18 +230,27 @@
                                                                   Style="{StaticResource FileConnector}" HorizontalAlignment="Left" Margin="-19.5625,0,0,0"
                                                                   ToolTip="Parameter input · Alt-click to disconnect" />
                                                 <Grid>
-                                                    <TextBlock x:Name="ParameterLabel" Text="{Binding DisplayLabel}" Style="{StaticResource ParameterTitle}"
-                                                               ContextMenu="{StaticResource ParameterTitleMenu}" />
-                                                    <CheckBox x:Name="BooleanParameter" Visibility="Collapsed" Content="{Binding}"
+                                                    <CheckBox x:Name="BooleanParameter" Visibility="Collapsed" Content="{Binding}" AutomationProperties.Name="{Binding DisplayLabel}"
                                                               IsEnabled="{Binding Port.IsEditable}" IsChecked="{Binding Checked, NotifyOnSourceUpdated=True}"
                                                               Style="{StaticResource NodeBooleanField}" VerticalAlignment="Center">
                                                         <CheckBox.ContentTemplate>
                                                             <DataTemplate>
-                                                                <TextBlock Text="{Binding DisplayLabel}" Style="{StaticResource ParameterTitle}"
-                                                                           ContextMenu="{StaticResource ParameterTitleMenu}" />
+                                                                <TextBlock Text="{Binding DisplayLabel}" ContextMenu="{StaticResource ParameterTitleMenu}">
+                                                                    <TextBlock.Style>
+                                                                        <Style TargetType="TextBlock" BasedOn="{StaticResource ParameterTitle}">
+                                                                            <Style.Triggers>
+                                                                                <DataTrigger Binding="{Binding Port.IsEditable}" Value="False">
+                                                                                    <Setter Property="Visibility" Value="Hidden" />
+                                                                                </DataTrigger>
+                                                                            </Style.Triggers>
+                                                                        </Style>
+                                                                    </TextBlock.Style>
+                                                                </TextBlock>
                                                             </DataTemplate>
                                                         </CheckBox.ContentTemplate>
                                                     </CheckBox>
+                                                    <TextBlock x:Name="ParameterLabel" Text="{Binding DisplayLabel}" Style="{StaticResource ParameterTitle}"
+                                                               ContextMenu="{StaticResource ParameterTitleMenu}" />
                                                 </Grid>
                                             </Grid>
                                             <StackPanel x:Name="TextParameter">
@@ -255,6 +310,16 @@
                                                 <Setter TargetName="ParameterRow" Property="Margin" Value="0,7,0,0" />
                                                 <Setter TargetName="BooleanParameter" Property="Visibility" Value="Visible" />
                                             </DataTrigger>
+                                            <!-- A disabled checkbox cannot receive mouse input, so use the independent title while wired. -->
+                                            <MultiDataTrigger>
+                                                <MultiDataTrigger.Conditions>
+                                                    <Condition Binding="{Binding IsBoolean}" Value="True" />
+                                                    <Condition Binding="{Binding Port.IsEditable}" Value="False" />
+                                                </MultiDataTrigger.Conditions>
+                                                <Setter TargetName="ParameterLabel" Property="Visibility" Value="Visible" />
+                                                <Setter TargetName="ParameterLabel" Property="Margin" Value="18,0,0,0" />
+                                                <Setter TargetName="ParameterLabel" Property="Opacity" Value="0.5" />
+                                            </MultiDataTrigger>
                                             <DataTrigger Binding="{Binding HasChoices}" Value="True">
                                                 <Setter TargetName="TextParameter" Property="Visibility" Value="Collapsed" />
                                                 <Setter TargetName="ChoiceParameter" Property="Visibility" Value="Visible" />
@@ -456,23 +521,14 @@
                                           Visibility="Collapsed" IsHitTestVisible="False" />
                                 </Grid>
                                 <Button.ContextMenu>
-                                    <ContextMenu Background="{StaticResource RunMenuSurface}" BorderThickness="0"
-                                                 Foreground="#F0F0F0" FontFamily="Segoe UI" Placement="Custom">
-                                        <ContextMenu.Template>
-                                            <ControlTemplate TargetType="ContextMenu">
-                                                <Grid ClipToBounds="True">
-                                                    <Border x:Name="RunMenuPlate" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                                                            BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="0,8,8,8" Padding="2">
-                                                        <Border.RenderTransform><TranslateTransform /></Border.RenderTransform>
-                                                        <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle" />
-                                                    </Border>
-                                                </Grid>
-                                            </ControlTemplate>
-                                        </ContextMenu.Template>
-                                        <MenuItem Header="Debug Mode" FontSize="14" FontWeight="Normal" IsCheckable="True" Click="DebugMenuClicked">
+                                    <ContextMenu Style="{StaticResource CompactContextMenu}" Placement="Custom" Opened="SlideOpenCompactMenu">
+                                        <ContextMenu.Resources>
+                                            <CornerRadius x:Key="CompactMenuCornerRadius">0,8,8,8</CornerRadius>
+                                        </ContextMenu.Resources>
+                                        <MenuItem Header="Debug Mode" Style="{StaticResource CompactMenuItem}" IsCheckable="True" Click="DebugMenuClicked">
                                             <MenuItem.Template>
                                                 <ControlTemplate TargetType="MenuItem">
-                                                    <Border x:Name="DebugMenuRow" Background="Transparent" CornerRadius="3" Padding="8,0" Height="30">
+                                                    <Border x:Name="DebugMenuRow" Background="{TemplateBinding Background}" CornerRadius="3" Padding="{TemplateBinding Padding}">
                                                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                                             <Path x:Name="DebugBugGlyph" Width="14" Height="14" Margin="0,0,7,0" VerticalAlignment="Center"
                                                                   Data="{StaticResource RunDebugBugGeometry}"
@@ -483,7 +539,6 @@
                                                         </StackPanel>
                                                     </Border>
                                                     <ControlTemplate.Triggers>
-                                                        <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="DebugMenuRow" Property="Background" Value="#383838" /></Trigger>
                                                         <Trigger Property="IsChecked" Value="True"><Setter TargetName="DebugBugGlyph" Property="Stroke" Value="{StaticResource DebugAccent}" /></Trigger>
                                                         <Trigger Property="InputGestureText" Value=""><Setter TargetName="DebugShortcutLabel" Property="Visibility" Value="Collapsed" /></Trigger>
                                                     </ControlTemplate.Triggers>

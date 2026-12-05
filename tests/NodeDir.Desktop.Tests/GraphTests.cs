@@ -13,7 +13,7 @@ public sealed class GraphTests : IDisposable
     {
         var real = Directory.CreateDirectory(Path.Combine(_folder, "real")).FullName;
         var alias = CreateJunction(real);
-        File.WriteAllText(Path.Combine(real, "002.txt"), "first");
+        File.WriteAllText(Path.Combine(real, "001.txt"), "first");
         File.WriteAllText(Path.Combine(real, "x.txt"), "second");
         var graph = new WorkflowGraph();
         var source = graph.Add(NodeKind.GoTo);
@@ -33,8 +33,8 @@ public sealed class GraphTests : IDisposable
         var run = graph.CaptureRun(_folder, default, _folder)();
         Assert.Empty(preview[stale].Files);
         Assert.Empty(run[stale].Files);
-        Assert.Equal("first", File.ReadAllText(Path.Combine(real, "001.txt")));
-        Assert.Equal("second", File.ReadAllText(Path.Combine(real, "002.txt")));
+        Assert.Equal("first", File.ReadAllText(Path.Combine(real, "000.txt")));
+        Assert.Equal("second", File.ReadAllText(Path.Combine(real, "001.txt")));
         Assert.Empty(Directory.GetFiles(real, "wrong_*.txt"));
     }
 
@@ -43,7 +43,7 @@ public sealed class GraphTests : IDisposable
     [InlineData("^no-match$")]
     public void ASecondBranchCannotUsePathsReplacedByAnEarlierRename(string pattern)
     {
-        File.WriteAllText(Path.Combine(_folder, "002.txt"), "first");
+        File.WriteAllText(Path.Combine(_folder, "001.txt"), "first");
         File.WriteAllText(Path.Combine(_folder, "x.txt"), "second");
         var graph = new WorkflowGraph();
         var source = graph.Add(NodeKind.GoTo);
@@ -65,8 +65,8 @@ public sealed class GraphTests : IDisposable
         var run = graph.CaptureRun(_folder, default, _folder)();
         Assert.Empty(run[stale].Files);
         Assert.Equal(2, run[stale].Effect!.Diagnostics.Count);
-        Assert.Equal("first", File.ReadAllText(Path.Combine(_folder, "001.txt")));
-        Assert.Equal("second", File.ReadAllText(Path.Combine(_folder, "002.txt")));
+        Assert.Equal("first", File.ReadAllText(Path.Combine(_folder, "000.txt")));
+        Assert.Equal("second", File.ReadAllText(Path.Combine(_folder, "001.txt")));
         Assert.False(File.Exists(Path.Combine(_folder, "x.txt")));
         Assert.Empty(Directory.EnumerateFiles(_folder, "wrong_*.txt"));
     }
@@ -180,7 +180,7 @@ public sealed class GraphTests : IDisposable
         var project = Path.Combine(_folder, "Rename Screenshots.ndir");
         ProjectFile.Save(project, graph, new(), _folder);
         graph = ProjectFile.Load(project).Graph;
-        var expected = Enumerable.Range(1, 10).Select(i => Path.Combine(destination, $"foto_{i:D3}.png")).ToArray();
+        var expected = Enumerable.Range(0, 10).Select(i => Path.Combine(destination, $"foto_{i:D3}.png")).ToArray();
 
         var preview = graph.Capture(_folder, pathBase: _folder)();
         Assert.Equal(expected, preview[graph.Nodes[6]].Files);
@@ -411,7 +411,7 @@ public sealed class GraphTests : IDisposable
     [InlineData(true)]
     public void CachedDriveAliasSelectionCannotRenameAReplacementFile(bool extendedMutation)
     {
-        File.WriteAllText(Path.Combine(_folder, "002.txt"), "first");
+        File.WriteAllText(Path.Combine(_folder, "001.txt"), "first");
         File.WriteAllText(Path.Combine(_folder, "x.txt"), "second");
         var graph = new WorkflowGraph();
         var source = graph.Add(NodeKind.GoTo);
@@ -426,19 +426,19 @@ public sealed class GraphTests : IDisposable
         Assert.True(graph.Connect(cached.Output, stale.Input));
 
         var preview = graph.Capture(_folder)();
-        Assert.Equal(new[] { Path.Combine(cached.Value, "002.txt"), Path.Combine(cached.Value, "x.txt") }, preview[cached].Files);
+        Assert.Equal(new[] { Path.Combine(cached.Value, "001.txt"), Path.Combine(cached.Value, "x.txt") }, preview[cached].Files);
         Assert.Empty(preview[stale].Files);
-        Assert.Equal("first", File.ReadAllText(Path.Combine(_folder, "002.txt")));
+        Assert.Equal("first", File.ReadAllText(Path.Combine(_folder, "001.txt")));
         Assert.Equal("second", File.ReadAllText(Path.Combine(_folder, "x.txt")));
-        Assert.False(File.Exists(Path.Combine(_folder, "001.txt")));
+        Assert.False(File.Exists(Path.Combine(_folder, "000.txt")));
 
         var run = graph.CaptureRun(_folder, default, _folder)();
-        Assert.Equal(new[] { Path.Combine(source.Value, "001.txt"), Path.Combine(source.Value, "002.txt") }, run[rename].Files);
+        Assert.Equal(new[] { Path.Combine(source.Value, "000.txt"), Path.Combine(source.Value, "001.txt") }, run[rename].Files);
         Assert.Empty(run[stale].Files);
         Assert.Equal(2, run[stale].Effect!.Diagnostics.Count);
         Assert.All(run[stale].Effect!.Diagnostics, diagnostic => Assert.Contains("already renamed", diagnostic.Reason));
-        Assert.Equal("first", File.ReadAllText(Path.Combine(_folder, "001.txt")));
-        Assert.Equal("second", File.ReadAllText(Path.Combine(_folder, "002.txt")));
+        Assert.Equal("first", File.ReadAllText(Path.Combine(_folder, "000.txt")));
+        Assert.Equal("second", File.ReadAllText(Path.Combine(_folder, "001.txt")));
         Assert.False(File.Exists(Path.Combine(_folder, "x.txt")));
         Assert.Empty(Directory.GetFiles(_folder, "wrong_*.txt"));
     }

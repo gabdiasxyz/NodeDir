@@ -200,7 +200,7 @@ public class PlaceholderParityTests
         var preview = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root, watchPlaceholders: "first.txt, second.txt")[3];
         var runGraph = graph with { Nodes = [Node("goto", "input"), .. graph.Nodes.Skip(1)] };
         var run = WorkflowRunner.Run(runGraph, fixture.Root, fixture.Root)[3];
-        Assert.Equal(new[] { "number-01.txt", "number-02.txt" }, run.Files.Select(Path.GetFileName));
+        Assert.Equal(new[] { "number-00.txt", "number-01.txt" }, run.Files.Select(Path.GetFileName));
         Assert.Equal(run.Files, preview.Files.Where((_, row) => !preview.IsPlaceholderAt(row)));
         Assert.Equal(run.Files, preview.Files.Where((_, row) => preview.IsPlaceholderAt(row)));
     }

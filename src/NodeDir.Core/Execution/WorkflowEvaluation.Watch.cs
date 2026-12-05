@@ -39,12 +39,16 @@ internal sealed partial class WorkflowEvaluation
                 try
                 {
                     var operand = scope.Source(index, WatchFolderNode.Folder) is { } source
-                        ? ResolveWatchOperand(source) : data.Node.Parameters[WatchFolderNode.Folder];
+                        ? ResolveWatchOperand(source) : ParameterReferences.Format(data.ParameterValues.Resolve(WatchFolderNode.Folder, _ => null));
                     data.WatchPath = new(WatchFolderNode.ResolveFolder(operand, pathBase, preview));
                 }
-                catch (Exception error) when (preview && IsFileError(error))
+                catch (Exception error) when (preview && (error is FormatException || IsFileError(error)))
                 {
                     data.WatchPath = new(null, error.Message, error is PreviewDeferredException);
+                }
+                catch (FormatException error)
+                {
+                    throw WatchOperandError($"could not be resolved: {error.Message}");
                 }
             }
         }

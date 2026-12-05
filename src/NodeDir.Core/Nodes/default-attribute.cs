@@ -18,6 +18,7 @@ internal static class DefaultAttributeNode
         var fallback = TypedValue.Parse(context.Value(Fallback), type);
         var rows = context.ReadFileRows();
         var result = context.SelectionRows(rows, rows);
+        var numbers = context.HasSequence(Fallback) ? context.SequenceNumbers(result) : null;
         var attributes = result.RowAttributes;
         Dictionary<int, IComparable>? values = null;
         var incompatibleSample = false;
@@ -39,7 +40,7 @@ internal static class DefaultAttributeNode
             attributes ??= new();
             if (values is null && !attributes.TryGetValue(name, out values))
                 attributes.Add(name, values = [], syntheticOnly: sample);
-            values.Add(row, fallback);
+            values.Add(row, numbers is null ? fallback : TypedValue.Parse(context.Value(Fallback, numbers[row]), type));
             if (!sample)
                 attributes.DeclareReal(name);
         }

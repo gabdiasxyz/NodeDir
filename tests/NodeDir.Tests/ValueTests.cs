@@ -8,6 +8,110 @@ public sealed class ValueTests
 {
     private static string Folder => Path.GetTempPath();
 
+    [Theory]
+    [InlineData("TEXT", "Text")]
+    [InlineData("JSON SCHEMA (DRAFT 2020-12)", "JsonSchemaDraft202012")]
+    [InlineData("fileURLValue_name À", "FileUrlValueName")]
+    public void ParameterReferenceNamesUseAsciiWordBoundaries(string label, string expected) =>
+        Assert.Equal(expected, ParameterReferences.Name(label));
+
+    [Fact]
+    public void SavedCompareUsesOnlyConditionOperandsAndTheirTemplateDependencies()
+    {
+        using var folder = new PredicateFixture();
+        var graph = new GraphData([new("variable", 0, 0, new() { ["value"] = "{{InputB}}" }),
+            new("compare", 0, 0, new() { ["value"] = "{InputB}", ["right"] = "dormant", ["type"] = "String",
+                ["condition"] = "InputA == '{InputB}'" })], [new(0, 1, "value", "right")]);
+        var path = Path.Combine(folder.Path, "recipe.ndir");
+        ProjectFile.Save(path, graph, new(), folder.Path);
+        var saved = ProjectFile.Load(path);
+        Assert.Equal("true", WorkflowRunner.Preview(saved.Graph, saved.Folder, saved.Folder)[1].Scalar);
+        Assert.Equal("true", WorkflowRunner.Run(saved.Graph, saved.Folder, saved.Folder)[1].Scalar);
+    }
+
+    [Theory]
+    [InlineData("{Left}", "b", "cannot reference itself")]
+    [InlineData("{Right}", "{Left}", "Circular parameter reference")]
+    public void StringParametersDiagnoseReferenceLoops(string left, string right, string diagnostic)
+    {
+        var graph = new GraphData([new("concat", 0, 0, new() { ["value"] = left, ["right"] = right })], []);
+        Assert.Contains(diagnostic, WorkflowRunner.Preview(graph, Folder, Folder)[0].Error);
+        Assert.Contains(diagnostic, WorkflowRunner.Run(graph, Folder, Folder)[0].Error);
+    }
+
+    [Fact]
+    public void ScalarVariableFormatsSequenceMasksWithoutInterpretingEscapes()
+    {
+        var graph = new GraphData([new("variable", 0, 0, new() { ["value"] = "{#}/{###}/{{###}}" })], []);
+        Assert.Equal("0/000/{###}", WorkflowRunner.Preview(graph, Folder, Folder)[0].Scalar);
+        Assert.Equal("0/000/{###}", WorkflowRunner.Run(graph, Folder, Folder)[0].Scalar);
+    }
+
+    [Fact]
+    public void StringParametersPreserveNestedJsonAndAllowReferencesInsideStrings()
+    {
+        const string json = "{\"outer\":{\"text\":\"{Right} {{literal}} {Unknown} {###}\"}}";
+        var graph = new GraphData([new("concat", 0, 0, new() { ["value"] = json, ["right"] = "hello" })], []);
+        const string expected = "{\"outer\":{\"text\":\"hello {literal} {Unknown} 000\"}}hello";
+        Assert.Equal(expected, WorkflowRunner.Preview(graph, Folder, Folder)[0].Scalar);
+        Assert.Equal(expected, WorkflowRunner.Run(graph, Folder, Folder)[0].Scalar);
+    }
+
+    [Fact]
+    public void EditJsonPreservesNestedClosingsAfterUnquotedParameterReference()
+    {
+        using var folder = new PredicateFixture();
+        File.WriteAllText(Path.Combine(folder.Path, "input.json"), "{\"123\":null}");
+        var graph = new GraphData([
+            new("goto", 0, 0, new() { ["value"] = "." }),
+            new("edit-json", 0, 0, new() { ["field"] = "123", ["value"] = "{\"outer\":{\"x\":{FieldRootKeyOrJsonPointer}}}" })],
+            [new(0, 1, "files", "files")]);
+        foreach (var result in new[] { WorkflowRunner.Preview(graph, folder.Path, folder.Path)[1],
+            WorkflowRunner.Run(graph, folder.Path, folder.Path)[1] })
+        {
+            Assert.Null(result.Error);
+            Assert.Equal("{\"123\":{\"outer\":{\"x\":123}}}", Assert.Single(result.Ports["text"].Series!.Rows).Value);
+        }
+    }
+
+    [Fact]
+    public void RegexReplacementKeepsNativeCapturesQuantifiersAndInsertedTextLiteral()
+    {
+        var graph = new GraphData([new("regex-replace", 0, 0, new() { ["value"] = "AA", ["pattern"] = "(?<Text>A{2})",
+            ["replacement"] = "${Text}:{Pattern}:{{###}}" })], []);
+        const string expected = "AA:(?<Text>A{2}):{###}";
+        Assert.Equal(expected, WorkflowRunner.Preview(graph, Folder, Folder)[0].Scalar);
+        Assert.Equal(expected, WorkflowRunner.Run(graph, Folder, Folder)[0].Scalar);
+    }
+
+    [Fact]
+    public void RegexQuantifierAndCaptureClosingsAreNotBraceEscapes()
+    {
+        var graph = new GraphData([new("regex-replace", 0, 0, new() { ["value"] = "AA}", ["pattern"] = "(?<A_Name>A{2,3}})",
+            ["replacement"] = "${A_Name}}" })], []);
+        Assert.Equal("AA}}", WorkflowRunner.Preview(graph, Folder, Folder)[0].Scalar);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("1")]
+    public void ForLoopOnlyResolvesSavedValueWhenItHasIterations(string count)
+    {
+        var loop = Guid.NewGuid();
+        var graph = new GraphData([
+            new("for-loop-in", 0, 0, new() { ["value"] = "{Value}", ["iterations"] = count }, LoopId: loop),
+            new("for-loop-metadata", 0, 0, new(), LoopId: loop),
+            new("for-loop-out", 0, 0, new(), LoopId: loop)], [new(0, 2, "item", "result")]);
+        foreach (var result in new[] { WorkflowRunner.Preview(graph, Folder, Folder)[2], WorkflowRunner.Run(graph, Folder, Folder)[2] })
+        {
+            if (count == "0")
+                Assert.Null(result.Error);
+            else
+                Assert.Contains("cannot reference itself", result.Error);
+            Assert.Empty(result.Iterations);
+        }
+    }
+
     private sealed class PredicateFixture : IDisposable
     {
         private readonly DirectoryInfo _folder = Directory.CreateTempSubdirectory();

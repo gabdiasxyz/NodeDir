@@ -6,6 +6,8 @@ using System.Windows.Automation;
 using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using Microsoft.Win32;
 
@@ -28,6 +30,7 @@ public partial class MainWindow : Window
     private string? _runSummary;
     private bool _switching;
     private bool _running;
+    private readonly Action<string> _copyParameterName;
 
     public ICommand ConnectCommand { get; }
     public ICommand DisconnectCommand { get; }
@@ -36,10 +39,11 @@ public partial class MainWindow : Window
     public MainWindow() : this(WatchFolderPlaceholderPreferences.Load()) { }
 
     internal MainWindow(WatchFolderPlaceholderPreferences preferences, string? shortcutPath = null,
-        Action<ProcessStartInfo>? openWithStart = null)
+        Action<ProcessStartInfo>? openWithStart = null, Action<string>? copyParameterName = null)
     {
         _watchFolderPlaceholderPreferences = preferences;
         _openWithStart = openWithStart;
+        _copyParameterName = copyParameterName ?? Clipboard.SetText;
         _shortcutPath = shortcutPath ?? DefaultShortcutPath;
         _shortcuts = LoadShortcuts(_shortcutPath);
         ConnectCommand = new EditorCommand(ConnectPorts, parameter =>
@@ -84,6 +88,19 @@ public partial class MainWindow : Window
 
         AddProject(new ProjectTab("Untitled", new WorkflowGraph()));
         ShowPreview();
+    }
+
+    private void SlideOpenCompactMenu(object sender, RoutedEventArgs e)
+    {
+        if (sender is not ContextMenu menu || menu.Template.FindName("CompactMenuPlate", menu) is not Border plate)
+            return;
+
+        // Template transforms may be frozen; each opening gets a fresh one.
+        var slide = new TranslateTransform();
+        plate.RenderTransform = slide;
+        if (SystemParameters.ClientAreaAnimation)
+            slide.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(-plate.ActualHeight, 0,
+                TimeSpan.FromMilliseconds(190)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }, FillBehavior = FillBehavior.Stop });
     }
 
     private void WindowLoaded(object sender, RoutedEventArgs e)

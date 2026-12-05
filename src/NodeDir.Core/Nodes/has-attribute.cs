@@ -15,7 +15,8 @@ internal static class HasAttributeNode
         var name = FileAttributeValues.ReadName(context);
         var rows = context.ReadFileRows();
         var result = context.SelectionRows(rows, rows);
+        var numbers = context.HasSequence(FileAttributeValues.NameId) ? context.SequenceNumbers(result) : null;
         return FileAttributeValues.WithSeries(result, context, name,
-            (row, _) => result.AttributeAt(name, row) is not null, Present);
+            (row, _) => result.AttributeAt(numbers is null ? name : FileAttributeValues.ReadName(context, number: numbers[row]), row) is not null, Present);
     }
 }

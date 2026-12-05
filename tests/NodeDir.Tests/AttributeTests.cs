@@ -934,7 +934,7 @@ public sealed class AttributeTests : IDisposable
         byte[] bytes = [0, 42, 255, 10];
         File.WriteAllBytes(original, bytes);
         var moved = Path.Combine(Folder, "output", "original.txt");
-        var renamed = Path.Combine(Folder, "output", "foto_001.txt");
+        var renamed = Path.Combine(Folder, "output", "foto_000.txt");
         var move = SubnetTemplate.Move();
         move.Parameters["destination"] = "output";
         var graph = new GraphData([Source("input"), move, Rename("^.+$", "foto_{###}"),

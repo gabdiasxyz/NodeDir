@@ -1065,7 +1065,7 @@ public sealed class FileGroupsTests : IDisposable
     [InlineData(true)]
     public void GroupSelectionPreservesTheEpochOfCachedFiles(bool combineNames)
     {
-        var first = Write("002.txt", "first");
+        var first = Write("001.txt", "first");
         var second = Write("x.txt", "second");
         var third = Write("sub/keep.txt", "third");
         var graph = new GraphData([
@@ -1086,7 +1086,7 @@ public sealed class FileGroupsTests : IDisposable
         Assert.Null(preview[7].Effect);
         Assert.Empty(preview[7].Files);
         Assert.Equal("second", File.ReadAllText(first));
-        Assert.Equal("first", File.ReadAllText(Path.Combine(_folder.FullName, "001.txt")));
+        Assert.Equal("first", File.ReadAllText(Path.Combine(_folder.FullName, "000.txt")));
         Assert.False(File.Exists(Path.Combine(_folder.FullName, "moved.txt")));
         if (combineNames)
         {

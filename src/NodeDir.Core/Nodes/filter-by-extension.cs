@@ -10,8 +10,18 @@ internal static class FilterByExtensionNode
         var extension = context.Value("value").Trim();
         if (!IsExtension(extension))
             return new([], "Enter a file extension such as .jpg.");
-        var files = context.ReadFiles();
-        return context.Selection(files, FilterExtension(files, extension));
+        if (context.Input is not { } input)
+        {
+            var files = context.ReadFiles();
+            var sequence = new ParameterReferences.Ordinals();
+            return context.Selection(files, files.Where(path => Matches(path, sequence.Next(false))).ToArray());
+        }
+        var rows = context.ReadFileRows();
+        var numbers = context.SequenceNumbers(input, rows);
+        return context.SelectionRows(rows, rows.Where((row, index) => Matches(input.Files[row], numbers[index])).ToArray());
+
+        bool Matches(string path, int number) => string.Equals(Path.GetExtension(path),
+            number == 0 ? extension : context.Value("value", number).Trim(), StringComparison.OrdinalIgnoreCase);
     }
 
     public static bool IsExtension(string value) => value.Length >= 2 && value[0] == '.' && value.LastIndexOf('.') == 0

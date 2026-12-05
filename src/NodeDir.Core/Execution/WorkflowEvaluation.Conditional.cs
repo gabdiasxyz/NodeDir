@@ -294,13 +294,15 @@ internal sealed partial class WorkflowEvaluation
             active = true;
         else if (data.Node.Kind == GraphPorts.Input)
         {
-            if (scope.ParentSource(data.Node.Port!.Id) is { } source)
+            var sources = scope.ParentParameterSources(data.Node.Port!.Id).Select(binding => binding.Source with { Kind = kind });
+            foreach (var source in probeOnly ? sources : sources.OrderBy(GateMayExecuteEffect))
             {
-                source = source with { Kind = kind };
                 yield return source;
                 dependencies?.Add(source.ObservedGate);
-                active = source.Activation;
-                uncertain = source.Uncertain;
+                active &= source.Activation;
+                uncertain |= source.Uncertain;
+                if (active == false)
+                    break;
             }
         }
         else
@@ -494,8 +496,9 @@ internal sealed partial class WorkflowEvaluation
             yield break;
         }
 
-        if (data.Node.Kind == GraphPorts.Input && scope.ParentSource(data.Node.Port!.Id) is { } external)
-            yield return external with { Kind = kind };
+        if (data.Node.Kind == GraphPorts.Input)
+            foreach (var (_, external) in scope.ParentParameterSources(data.Node.Port!.Id))
+                yield return external with { Kind = kind };
         if (scope.OwnsLoopOut(index) is { } loop)
         {
             if (loop.RepeatCount != 0 && scope.Source(loop.In, loop.InputId) is { } source)
@@ -575,8 +578,13 @@ internal sealed partial class WorkflowEvaluation
             {
                 var parent = scope.Parent!.Plan.Nodes[scope.ParentIndex];
                 var port = parent.Inputs.Single(port => port.Id == id);
-                Complete(new(port.Parameter is null ? new([], $"Connect {port.Label} to {parent.Definition.Name}.")
-                    : new([], Scalar: parent.Node.Parameters[id]), _epoch));
+                var bindings = new Dictionary<string, Signal>();
+                foreach (var (parameter, source) in scope.ParentParameterSources(id))
+                {
+                    yield return source;
+                    bindings.Add(parameter, source.Signal);
+                }
+                Complete(ResolveBinding(parent, port, bindings));
             }
             yield break;
         }
@@ -717,7 +725,8 @@ internal sealed partial class WorkflowEvaluation
                     { PreviewDeferred = result.PreviewDeferred, IsInactive = result.IsInactive };
                 if (scope.OwnsLoopOut(index) is not null && i == 0)
                     value = value.AsSelection();
-                scope.Values.Add((index, id), new(value.WithoutNotice().WithoutPreviewEffects(), value.SelectionEpoch ?? signal.Epoch, signal.Ancestry));
+                scope.Values.Add((index, id), signal with { Result = value.WithoutNotice().WithoutPreviewEffects(),
+                    Epoch = value.SelectionEpoch ?? signal.Epoch, Template = i == 0 ? signal.Template : null });
             }
         }
     }
@@ -804,7 +813,7 @@ internal sealed partial class WorkflowEvaluation
         private static IEnumerable<int> BoundarySeeds(Plan plan, Scope parent, int parentIndex, HashSet<int> nodes) =>
             Enumerable.Range(0, plan.Nodes.Length).Where(index =>
                 plan.Nodes[index].Node is { Kind: GraphPorts.Input, Port: { } port } &&
-                parent.Source(parentIndex, port.Id) is { } source && nodes.Contains(source.Node));
+                ParameterSources(parent, parentIndex, port.Id).Any(binding => nodes.Contains(binding.Source.Node)));
 
         private static HashSet<int> EventReach(Plan plan, IEnumerable<int> seeds)
         {
@@ -878,6 +887,11 @@ internal sealed partial class WorkflowEvaluation
         public Request? Source(int index, string port) => Plan.Links.TryGetValue((index, port), out var link)
             ? new(Iteration is null || Iteration.Members.Contains(link.From) ? this : outer!, link.From, link.Source) : null;
         public Request? ParentSource(string port) => Parent?.Source(ParentIndex, port);
+        public IEnumerable<(string Id, Request Source)> ParentParameterSources(string port) => Parent is { } enclosing
+            ? ParameterSources(enclosing, ParentIndex, port) : [];
+        private static IEnumerable<(string Id, Request Source)> ParameterSources(Scope enclosing, int index, string port) =>
+            enclosing.Plan.Nodes[index].ParameterValues.WiredDependencies(port, id => enclosing.Source(index, id) is not null)
+                .Select(id => (id, enclosing.Source(index, id)!.Value));
         public bool IsActive(int index, string port) => Gates[(index, port)];
         public bool HasValue(int node, string? port) => port is null ? Results.ContainsKey(node) : Values.ContainsKey((node, port));
         public bool IsPreviewSupplier(int node) => Plan.PreviewSuppliers.Contains(node) || Parent?.IsPreviewSupplier(ParentIndex) == true;

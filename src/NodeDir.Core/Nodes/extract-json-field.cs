@@ -20,11 +20,16 @@ internal static class ExtractJsonFieldNode
             return new([], "Connect a file list to Extract JSON Field.");
         var field = context.Value(JsonFiles.Field);
         var segments = JsonFiles.ParseField(field);
-        var source = JsonFiles.ReadSource(context);
+        var numbers = context.SequenceNumbers(input);
+        var source = JsonFiles.ReadSource(context, numbers);
         var attribute = FileAttributeValues.ReadName(context, Attribute);
         var type = context.SelectedType(Type.Id);
         var result = JsonFiles.Transform(context, input, Name, "extracted", source, attribute,
-            (_, document, _) => Extract(JsonFiles.SelectField(document, field, segments), field, type));
+            (row, document, _) =>
+            {
+                var current = context.Value(JsonFiles.Field, numbers[row]);
+                return Extract(JsonFiles.SelectField(document, current, current == field ? segments : JsonFiles.ParseField(current)), current, type);
+            });
         return FileAttributeValues.WithSeries(result, context, attribute, (row, _) => result.AttributeAt(attribute, row));
     }
 
