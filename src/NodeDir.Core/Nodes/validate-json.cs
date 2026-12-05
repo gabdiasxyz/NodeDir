@@ -144,7 +144,7 @@ internal static class ValidateJsonNode
             }
         }
 
-        NodeResult Select(List<int> rows, Dictionary<int, IComparable> values) => JsonFiles.Attach(
+        NodeResult Select(List<int> rows, Dictionary<int, IComparable> values) => FileAttributeValues.WithRowAttribute(
             input.SelectRows(rows).AsSelection().WithoutNotice() with { Error = null, Warning = null, SelectionEpoch = context.FileSelectionEpoch },
             ErrorAttribute, values);
 

@@ -23,6 +23,16 @@ internal static class FileAttributeValues
     public static Dictionary<string, IReadOnlyDictionary<string, IComparable>> Copy(NodeResult input) =>
         input.Attributes is { } attributes ? new(attributes, StringComparer.OrdinalIgnoreCase) : new(StringComparer.OrdinalIgnoreCase);
 
+    public static NodeResult WithRowAttribute(NodeResult selection, string name, Dictionary<int, IComparable> values)
+    {
+        var attributes = Copy(selection);
+        attributes.Remove(name);
+        // Copy before removing the old attribute: Without can return the same overlay.
+        var rows = selection.RowAttributes?.Select(Enumerable.Range(0, selection.Files.Count).ToArray()).Without(name) ?? new();
+        rows.Add(name, values);
+        return selection with { Attributes = attributes, RowAttributes = rows };
+    }
+
     public static NodeResult WithSeries(NodeResult result, NodeContext context, string name,
         Func<int, string, IComparable?> get, string outputId = OutputId)
     {

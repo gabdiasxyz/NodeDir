@@ -111,7 +111,7 @@ internal static class JsonFiles
             catch (JsonException error) { diagnostics.Add(new(input.Files[row], $"Malformed JSON: {error.Message}", Skipped: false)); }
             catch (Exception error) when (IsRowError(error)) { diagnostics.Add(new(input.Files[row], error.Message, Skipped: false)); }
         }
-        return Attach(input.AsSelection().WithoutNotice(), attribute, values) with
+        return FileAttributeValues.WithRowAttribute(input.AsSelection().WithoutNotice(), attribute, values) with
         {
             Error = null, Warning = null, Effect = new(action, verb, succeeded, diagnostics), SelectionEpoch = context.FileSelectionEpoch
         };
@@ -119,15 +119,6 @@ internal static class JsonFiles
 
     public static bool IsRowError(Exception error) => error is not PreviewDeferredException &&
         (error is FormatException or DecoderFallbackException || FileSafety.IsFileError(error));
-
-    public static NodeResult Attach(NodeResult selection, string name, Dictionary<int, IComparable> values)
-    {
-        var attributes = FileAttributeValues.Copy(selection);
-        attributes.Remove(name);
-        var rows = selection.RowAttributes?.Select(Enumerable.Range(0, selection.Files.Count).ToArray()).Without(name) ?? new();
-        rows.Add(name, values);
-        return selection with { Attributes = attributes, RowAttributes = rows };
-    }
 
     public static string[] ParseField(string field)
     {

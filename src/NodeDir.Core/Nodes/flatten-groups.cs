@@ -13,18 +13,10 @@ internal static class FlattenGroupsNode
             return new([], "Connect File Groups to Flatten Groups.");
 
         var stale = false;
-        var isVisible = context.IsVisibleAtEpoch ?? context.IsCurrentAtEpoch;
         var selections = input.Groups.Select(group =>
         {
-            context.CheckPreviewMembers(group.Selection);
-            var files = group.Selection.Files;
-            var current = Enumerable.Range(0, files.Count).Where(row =>
-            {
-                context.CancellationToken.ThrowIfCancellationRequested();
-                return group.Selection.IsPlaceholderAt(row) || isVisible?.Invoke(files[row], group.Selection.FileEpochAt(row, group.Epoch)) != false;
-            }).ToArray();
-            stale |= current.Length != files.Count;
-            var selection = group.Selection.SelectRows(current);
+            var selection = context.FilterGroupMembers(group, out var hasStaleMembers);
+            stale |= hasStaleMembers;
             return context.ObservesPreviewSelection ? selection with { SelectionEpoch = group.Epoch } : selection;
         });
         var result = FileSelectionCombiner.CombineRows(selections, context.CancellationToken, context.ObservesPreviewSelection);

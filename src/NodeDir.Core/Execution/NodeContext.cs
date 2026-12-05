@@ -30,6 +30,22 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
         if (PreviewMembersUncertain?.Invoke(selection) == true)
             throw new PreviewDeferredException(WorkflowEvaluation.AfterDeferred);
     }
+
+    internal NodeResult FilterGroupMembers(FileGroup group, out bool hasStaleMembers)
+    {
+        var selection = group.Selection;
+        CheckPreviewMembers(selection);
+        var isVisible = IsVisibleAtEpoch ?? IsCurrentAtEpoch;
+        var rows = Enumerable.Range(0, selection.Files.Count).Where(row =>
+        {
+            CancellationToken.ThrowIfCancellationRequested();
+            return selection.IsPlaceholderAt(row) ||
+                isVisible?.Invoke(selection.Files[row], selection.FileEpochAt(row, group.Epoch)) != false;
+        }).ToArray();
+        hasStaleMembers = rows.Length != selection.Files.Count;
+        return selection.SelectRows(rows);
+    }
+
     internal Func<string, int, int, bool>? ChangedBetweenEpochs { get; init; }
 
     internal bool IsCurrentAssociation(string path, int valueEpoch, int selectionEpoch) =>

@@ -42,13 +42,9 @@ internal static class ReadTextNode
             }
         }
 
-        var attributes = FileAttributeValues.Copy(input);
-        attributes.Remove(name);
-        var rowAttributes = input.RowAttributes?.Select(Enumerable.Range(0, input.Files.Count).ToArray()).Without(name) ?? new();
-        rowAttributes.Add(name, contents);
-        var result = input.AsSelection() with
+        var result = FileAttributeValues.WithRowAttribute(input.AsSelection(), name, contents) with
         {
-            Error = null, Warning = null, Attributes = attributes, RowAttributes = rowAttributes,
+            Error = null, Warning = null,
             Effect = new(Name, "read", contents.Count, diagnostics), SelectionEpoch = context.FileSelectionEpoch
         };
         return FileAttributeValues.WithSeries(result, context, name, (row, _) => contents.GetValueOrDefault(row), TextOutput);

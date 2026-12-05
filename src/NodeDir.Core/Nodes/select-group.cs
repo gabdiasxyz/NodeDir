@@ -14,18 +14,11 @@ internal static class SelectGroupNode
         if (group is null)
             return new([], $"Unknown group: {name}.");
 
-        context.CheckPreviewMembers(group.Selection);
-        var isVisible = context.IsVisibleAtEpoch ?? context.IsCurrentAtEpoch;
-        var rows = Enumerable.Range(0, group.Selection.Files.Count).Where(row =>
-        {
-            context.CancellationToken.ThrowIfCancellationRequested();
-            return group.Selection.IsPlaceholderAt(row) || isVisible?.Invoke(group.Selection.Files[row], group.Selection.FileEpochAt(row, group.Epoch)) != false;
-        }).ToArray();
-        return group.Selection.SelectRows(rows) with
+        var selection = context.FilterGroupMembers(group, out var stale);
+        return selection with
         {
             SelectionEpoch = group.Epoch,
-            Warning = rows.Length == group.Selection.Files.Count ? group.Selection.Warning
-                : "Some selected files were already renamed by an earlier node."
+            Warning = stale ? "Some selected files were already renamed by an earlier node." : selection.Warning
         };
     }
 }
