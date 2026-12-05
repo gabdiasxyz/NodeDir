@@ -25,11 +25,11 @@ public partial class MainWindow : Window
     private NodeCard? _displayedNode;
     private readonly List<NodeCard> _selectionOrder = [];
     private NodeCard? LastSelectedNode => _selectionOrder.LastOrDefault() ?? Editor.SelectedItem as NodeCard;
-    private CancellationTokenSource? _currentPreview;
+    // The current evaluation owns the output pane until replaced or invalidated.
+    private CancellationTokenSource? _evaluationRequest;
     private string? _previewError;
     private string? _runSummary;
     private bool _switching;
-    private bool _running;
     private readonly Action<string> _copyParameterName;
 
     public ICommand ConnectCommand { get; }
@@ -83,7 +83,7 @@ public partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _refresh.Stop();
-            CancelPreview();
+            CancelEvaluation();
         };
 
         AddProject(new ProjectTab("Untitled", new WorkflowGraph()));
@@ -197,53 +197,28 @@ public partial class MainWindow : Window
         if (enabled)
             tab.PreviewAuthorized = true;
         else
-            CancelPreview();
+            CancelEvaluation();
         QueueAutomaticPreview();
         ShowPreview();
     }
 
-    private async void RunProjectClicked(object sender, RoutedEventArgs e)
+    private async Task RefreshPreview(bool explicitlyRequested = false)
     {
-        if (!_running && _active is { } tab)
-            await RunOrKill(tab);
-    }
-
-    private async Task RefreshPreview(bool explicitlyRequested = false, (GraphData Snapshot, OpenWithAuthorization? Permission)? run = null)
-    {
-        var runProject = run.HasValue;
         _refresh.Stop();
         if (_running || _closingDebug || _active is not { Closing: false, DebugRestoring: false } tab ||
-            (!runProject && !explicitlyRequested && (!tab.PreviewAuthorized || !tab.Options.AutomaticPreview)))
+            (!explicitlyRequested && (!tab.PreviewAuthorized || !tab.Options.AutomaticPreview)))
             return;
         if (explicitlyRequested)
             tab.PreviewAuthorized = true;
 
-        InvalidatePreview();
-        using var request = new CancellationTokenSource();
-        _currentPreview = request;
-        if (runProject)
-            _running = true;
+        using var request = BeginEvaluation();
         ShowPreview();
         try
         {
-            var folder = ProjectFolder(tab);
-            var notices = new List<WorkflowNotice>();
-            var evaluate = run is { } start ? tab.Graph.CaptureRun(_defaultFolder, request.Token, folder, notices.Add,
-                tab.Journal, start.Snapshot, start.Permission)
-                : tab.Graph.Capture(_defaultFolder, request.Token, folder, _watchFolderPlaceholderPreferences.WatchFolderPlaceholders);
-            var results = runProject ? await Task.Run(evaluate, request.Token)
-                : await _previewRunner.RunAsync(_ => evaluate(), request.Token);
-            if (_currentPreview == request)
-            {
-                _results = MapResults(results);
-                if (runProject)
-                {
-                    _runSummary = SummarizeRun(results.Values);
-                    if (tab.Journal is { Failure: null } && FirstRunIssue(results.Values) is { } issue)
-                        _runSummary += "\n" + issue;
-                    ReportNotices("Throw Message", notices);
-                }
-            }
+            var evaluate = tab.Graph.Capture(_defaultFolder, request.Token, ProjectFolder(tab),
+                _watchFolderPlaceholderPreferences.WatchFolderPlaceholders);
+            var results = await _previewRunner.RunAsync(_ => evaluate(), request.Token);
+            TryPublishResults(request, results);
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested)
         {
@@ -251,29 +226,46 @@ public partial class MainWindow : Window
         }
         catch (Exception error)
         {
-            Trace.TraceError("NodeDir {0} failed: {1}", runProject ? "run" : "preview", error);
-            if (_currentPreview == request)
-                _previewError = error.GetBaseException().Message;
+            ReportEvaluationError(request, "preview", error);
         }
         finally
         {
-            if (runProject)
-            {
-                _running = false;
-                UpdateEditingAvailability();
-                await CompleteDebugRun(tab);
-            }
-            if (_currentPreview == request)
-            {
-                _currentPreview = null;
-                ShowPreview();
-            }
+            FinishEvaluation(request);
         }
+    }
+
+    private CancellationTokenSource BeginEvaluation()
+    {
+        InvalidatePreview();
+        return _evaluationRequest = new CancellationTokenSource();
+    }
+
+    private bool TryPublishResults(CancellationTokenSource request, IReadOnlyDictionary<NodeCard, NodeResult> results)
+    {
+        if (_evaluationRequest != request)
+            return false;
+        _results = MapResults(results);
+        return true;
+    }
+
+    private void ReportEvaluationError(CancellationTokenSource request, string operation, Exception error)
+    {
+        Trace.TraceError("NodeDir {0} failed: {1}", operation, error);
+        if (_evaluationRequest == request)
+            _previewError = error.GetBaseException().Message;
+    }
+
+    private void FinishEvaluation(CancellationTokenSource request)
+    {
+        if (_evaluationRequest != request)
+            return;
+        _evaluationRequest = null;
+        ShowPreview();
     }
 
     private void InvalidatePreview()
     {
-        CancelPreview();
+        CancelEvaluation();
         _results = new Dictionary<NodeCard, NodeResult>();
         _previewError = null;
         _runSummary = null;
@@ -295,10 +287,10 @@ public partial class MainWindow : Window
         }
     }
 
-    private void CancelPreview()
+    private void CancelEvaluation()
     {
-        var request = _currentPreview;
-        _currentPreview = null;
+        var request = _evaluationRequest;
+        _evaluationRequest = null;
         request?.Cancel();
     }
 
@@ -380,7 +372,7 @@ public partial class MainWindow : Window
         }
         if (result is null)
         {
-            PreviewStatus.Text = _currentPreview is not null || _refresh.IsEnabled ? "Recalculating…"
+            PreviewStatus.Text = _evaluationRequest is not null || _refresh.IsEnabled ? "Recalculating…"
                 : _results.Count > 0 ? "Not evaluated" : "Choose Project → Run Preview. No files will be changed.";
             return;
         }

@@ -103,7 +103,7 @@ public partial class MainWindow
         tab.DebugPending = tab.Journal is not null;
         if (!watching)
         {
-            var run = RefreshPreview(run: (snapshot, openWith));
+            var run = RunOnceAsync(tab, snapshot, openWith);
             _oneShotRun = run;
             try { await run; }
             finally { if (_oneShotRun == run) _oneShotRun = null; }

@@ -5506,7 +5506,7 @@ public sealed class EditorTests
                     Assert.NotNull(Assert.IsType<Image>(caption.FindName("ApplicationIcon")).Source);
                     Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(caption.FindName("TitleText")).FontWeight);
                     var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
-                    Assert.Equal("NodeDir version 0.0.035", message.Text);
+                    Assert.Equal("NodeDir version 0.0.036", message.Text);
                     Assert.Equal(FontWeights.Normal, message.FontWeight);
                     var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
                     Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);
@@ -6152,9 +6152,10 @@ public sealed class EditorTests
     });
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public Task OpenWithUnwiredRecipeRequiresUpfrontConsentBeforeCopyOrWatch(bool watch) => RunOnSta(() =>
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public Task OpenWithUnwiredRecipeRequiresUpfrontConsentBeforeCopyOrWatch(bool watch, bool changeSettingsDuringConsent) => RunOnSta(() =>
     {
         var folder = Directory.CreateTempSubdirectory("nodedir-open-recipe-");
         var launches = new ConcurrentQueue<ProcessStartInfo>();
@@ -6185,12 +6186,14 @@ public sealed class EditorTests
                 var recipe = Assert.Single(graph.Nodes, node => node.TemplateId == "open-first-file");
                 Assert.Single(recipe.Fields, field => field.Definition.Id == "application").Value = application;
                 Assert.True(graph.Connect(source.Output, recipe.Input));
-                ProjectFile.Save(project, graph, new(AutomaticPreview: false), folder.FullName);
+                ProjectFile.Save(project, graph, new(AutomaticPreview: changeSettingsDuringConsent), folder.FullName);
             }
             finally { builder.Close(); }
 
             window.Show();
             window.OpenProject(project);
+            var active = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var automatic = Assert.IsType<ToggleButton>(window.FindName("AutomaticPreviewToggle"));
             var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
             var label = Assert.IsType<TextBlock>(window.FindName("RunProjectLabel"));
             var title = Assert.IsType<TextBlock>(window.FindName("PreviewTitle"));
@@ -6199,12 +6202,18 @@ public sealed class EditorTests
             Assert.Equal("Run", label.Text);
             Assert.False(File.Exists(copied));
             Assert.Empty(launches);
+            Assert.False(automatic.IsChecked);
 
             Decide(allow: true);
             PumpUntil(window.Dispatcher, () => File.Exists(copied) && !launches.IsEmpty &&
                 (watch ? title.Text.StartsWith("Watching", StringComparison.Ordinal) : label.Text == "Run"));
             Assert.Equal("original", File.ReadAllText(copied));
-            Assert.Equal(document, Assert.Single(Assert.Single(launches).ArgumentList));
+            var launch = Assert.Single(launches);
+            Assert.Equal(application, launch.FileName);
+            Assert.Equal(document, Assert.Single(launch.ArgumentList));
+            Assert.False(automatic.IsChecked);
+            if (changeSettingsDuringConsent)
+                Assert.False(Directory.Exists(Path.Combine(folder.FullName, "unapproved-output")));
             Assert.Empty(window.OwnedWindows.OfType<MessageDialog>());
             if (watch)
             {
@@ -6226,6 +6235,15 @@ public sealed class EditorTests
                         Assert.Contains(application, Assert.IsType<TextBlock>(dialog.FindName("MessageText")).Text);
                         Assert.False(File.Exists(copied));
                         Assert.Empty(launches);
+                        if (allow && changeSettingsDuringConsent)
+                        {
+                            // Model changes during the modal dispatcher loop must not replace the consented snapshot.
+                            active.Nodes.Single(node => node.Definition.Id == "copy").Value = Path.Combine(folder.FullName, "unapproved-output");
+                            var replacement = Path.Combine(folder.FullName, "Unapproved Viewer.exe");
+                            File.WriteAllText(replacement, "test double");
+                            Assert.Single(active.Nodes.Single(node => node.TemplateId == "open-first-file").Fields,
+                                field => field.Definition.Id == "application").Value = replacement;
+                        }
                         InvokeButton(Assert.IsType<Button>(dialog.FindName(allow ? "PrimaryAction" : "CancelAction")));
                     }
                     catch { dialog.Close(); throw; }

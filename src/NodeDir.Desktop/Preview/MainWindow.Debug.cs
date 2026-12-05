@@ -189,7 +189,7 @@ public partial class MainWindow
             {
                 // Abandon consent before the unsaved-changes modal can pump messages. Even if Quit is
                 // canceled, this run stays canceled and the user can explicitly start it again.
-                CancelPreview();
+                CancelEvaluation();
                 await consentRun;
             }
             foreach (var tab in pending)
