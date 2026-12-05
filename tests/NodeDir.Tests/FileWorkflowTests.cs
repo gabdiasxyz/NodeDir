@@ -1097,28 +1097,55 @@ public class FileWorkflowTests
         finally { Directory.Delete(linkFolder); }
     }
 
-    [Fact]
-    public void CopyWithPreserveRelativePathsCanCopyTheSameFileFromDifferentRoots()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CopyWithPreserveRelativePathsCanCopyTheSameFileFromDifferentRoots(bool firstDestinationOccupied)
     {
         using var fixture = new FolderFixture();
         var original = fixture.File("a/nested/deep", "notes.txt");
         Directory.CreateDirectory(Path.Combine(fixture.Root, "empty"));
+        var root = Path.Combine(fixture.Root, "out");
+        var direct = Path.Combine(root, "notes.txt");
+        var nested = Path.Combine(root, "nested", "deep", "notes.txt");
+        if (firstDestinationOccupied)
+            File.WriteAllText(fixture.File("out", "notes.txt"), "keep existing");
         var graph = new GraphData([Node("goto", "a/nested/deep"),
             new("compare-folders", 0, 0, new() { ["folder-a"] = "a", ["folder-b"] = "empty" }),
             new("file-set-operations", 0, 0, new()),
             new("copy", 0, 0, new() { ["value"] = "out", ["preserve-relative-paths"] = "true" })],
             [new(0, 2, "files", "files"), new(1, 2, "only-a", "files-b"), new(2, 3, "files", "files")]);
 
-        Check(WorkflowRunner.Preview(graph, fixture.Root, fixture.Root)[3]);
-        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "out")));
-        Check(WorkflowRunner.Run(graph, fixture.Root, fixture.Root)[3]);
+        Check(WorkflowRunner.Preview(graph, fixture.Root, fixture.Root)[3], preview: true);
+        Assert.False(File.Exists(nested));
+        Assert.Equal(firstDestinationOccupied, File.Exists(direct));
+        Check(WorkflowRunner.Run(graph, fixture.Root, fixture.Root)[3], preview: false);
+        Assert.Equal("notes.txt", File.ReadAllText(nested));
+        Assert.Equal(firstDestinationOccupied ? "keep existing" : "notes.txt", File.ReadAllText(direct));
 
-        void Check(NodeResult result)
+        void Check(NodeResult result, bool preview)
         {
-            Assert.Equal([Path.Combine(fixture.Root, "out", "notes.txt"),
-                Path.Combine(fixture.Root, "out", "nested", "deep", "notes.txt")], result.Files);
-            Assert.Equal([original], result.Ports["copied-sources"].Files);
-            Assert.Contains(result.AttributesAt(1), entry => entry.Key == "Duplicate" && entry.Value == "true");
+            Assert.Equal(firstDestinationOccupied ? [nested] : [direct, nested], result.Files);
+            Assert.All(result.FileRoots!, actual => Assert.Equal(root, actual));
+            Assert.Contains(result.AttributesAt(result.Files.Count - 1), entry => entry.Key == "Duplicate" && entry.Value == "true");
+            var sources = result.Ports["copied-sources"];
+            Assert.Equal([original], sources.Files);
+            Assert.Equal(result.Files[0], sources.RelatedFiles![original]);
+            Assert.Equal(root, sources.RelatedFileRoots![original]);
+            Assert.Equal(firstDestinationOccupied, sources.AttributesAt(0).Any(entry => entry.Key == "Duplicate" && entry.Value == "true"));
+            if (preview)
+            {
+                Assert.NotNull(result.PreviewOccurrenceAt(0));
+                Assert.Same(result.PreviewOccurrenceAt(0), sources.RelatedPreviewOccurrences![original]);
+                Assert.Equal(PreviewFileEffect.Destination, result.PreviewEffectAt(0));
+                Assert.Equal(PreviewFileEffect.None, sources.PreviewEffectAt(0));
+            }
+            else if (OperatingSystem.IsWindows())
+            {
+                using var source = FileIdentity.OpenStable(original);
+                using var copy = FileIdentity.OpenStable(result.Files[0]);
+                Assert.Equal(new FileIdentity.CopyWitness(FileIdentity.Read(source), FileIdentity.Read(copy)), sources.CopyWitnesses![original]);
+            }
         }
     }
 
