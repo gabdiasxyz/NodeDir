@@ -5,6 +5,315 @@ namespace NodeDir.Tests;
 
 public class FileWorkflowTests
 {
+    [Fact]
+    public void FilterByExtensionUsesTheWiredExtensionAndPreservesWatchOccurrences()
+    {
+        using var fixture = new FolderFixture();
+        var first = fixture.File("input", "a.PDF");
+        fixture.File("input", "b.txt");
+        var second = fixture.File("input", "c.PdF");
+        fixture.File("input", "d");
+        var filter = Node("filter-by-extension", ".txt");
+        var graph = new GraphData([Node("watch-folder", "input"),
+            new("set-placeholder-attribute", 0, 0, new() { ["attribute"] = "Tag", ["type"] = "String", ["value"] = "sample" }),
+            Node("placeholder-visibility", "false"), Node("variable", " .pdf "), filter],
+            [new(0, 1, "files", "files"), new(1, 2, "files", "files"), new(2, 4, "files", "files"), new(3, 4, "value", "value")]);
+
+        var preview = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root, watchPlaceholders: "a.PDF, sample.bin");
+        var input = preview[2];
+        var matched = preview[4];
+        Assert.Equal(new[] { first, second }, matched.Files.Where((_, row) => !matched.IsPlaceholderAt(row)));
+        var row = Assert.Single(Enumerable.Range(0, matched.Files.Count), matched.IsPlaceholderAt);
+        var original = Assert.Single(Enumerable.Range(0, input.Files.Count), i => input.IsPlaceholderAt(i) && input.Files[i] == first);
+        Assert.Equal(first, matched.Files[row]);
+        Assert.Same(input.PlaceholderAt(original), matched.PlaceholderAt(row));
+        Assert.False(matched.IsFileVisibleAt(row));
+        Assert.Equal("sample", matched.AttributeAt("Tag", row));
+        foreach (var real in Enumerable.Range(0, matched.Files.Count).Where(i => !matched.IsPlaceholderAt(i)))
+        {
+            Assert.Equal(Path.GetDirectoryName(first), matched.FileRootAt(real));
+            Assert.Null(matched.AttributeAt("Tag", real));
+        }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("pdf")]
+    [InlineData(".pdf, .txt")]
+    public void FilterByExtensionRejectsInvalidConfigurations(string extension)
+    {
+        using var fixture = new FolderFixture();
+        fixture.File("input", "a.pdf");
+        var filter = Node("filter-by-extension", extension);
+        var graph = new GraphData([Node("goto", "input"), filter,
+            new("null", 0, 0, new())], [new(0, 1, "files", "files"), new(1, 2, "files", "input")]);
+        var results = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root);
+        Assert.Contains("Enter a file extension", results[1].Error);
+        Assert.Empty(results[1].Files);
+        Assert.Empty(results[2].Files);
+    }
+
+    [Theory]
+    [InlineData("available", null)]
+    [InlineData("missing", "does not exist")]
+    [InlineData("directory", "ordinary file")]
+    [InlineData("relative", "absolute local")]
+    [InlineData("blank", "absolute local")]
+    [InlineData("host", "command or script host")]
+    public void CheckApplicationReturnsABooleanBranchCanUseWithoutAuthorization(string kind, string? reason)
+    {
+        using var fixture = new FolderFixture();
+        var input = fixture.File("input", "document.txt");
+        var app = fixture.File("apps", "Viewer.exe");
+        var configured = kind switch
+        {
+            "available" => app,
+            "missing" => Path.Combine(fixture.Root, "apps", "missing.exe"),
+            "directory" => Directory.CreateDirectory(Path.Combine(fixture.Root, "apps", "directory.exe")).FullName,
+            "relative" => "apps/Viewer.exe",
+            "host" => Path.Combine(fixture.Root, "apps", "cmd.exe"),
+            _ => ""
+        };
+        var graph = new GraphData([Node("goto", "input"), Node("variable", configured),
+            new("check-application", 0, 0, new() { ["application"] = app }),
+            new("branch", 0, 0, new() { ["condition"] = "false" })],
+            [new(1, 2, "value", "application"), new(2, 3, "value", "condition"), new(0, 3, "files", "files")]);
+        var permission = new OpenWithAuthorization([], _ => throw new InvalidOperationException("Unexpected launch"),
+            (_, _) => throw new InvalidOperationException("Unexpected authorization request"));
+        Assert.False(OpenWithAuthorization.ContainsOpenWith(graph));
+        Assert.Empty(OpenWithAuthorization.ConfiguredApplications(graph));
+
+        foreach (var results in new[] { WorkflowRunner.Preview(graph, fixture.Root, fixture.Root),
+            WorkflowRunner.Run(graph, fixture.Root, fixture.Root, openWith: permission) })
+        {
+            var available = reason is null;
+            Assert.Null(results[2].Error);
+            Assert.Equal(available, bool.Parse(results[2].Scalar!));
+            if (reason is null)
+                Assert.Null(results[2].Warning);
+            else
+                Assert.Contains(reason, results[2].Warning);
+            Assert.Equal(input, Assert.Single((available ? results[3] : results[3].Ports["false"]).Files));
+            Assert.True((available ? results[3].Ports["false"] : results[3]).IsInactive);
+        }
+    }
+
+    [Theory]
+    [InlineData("open-files-by-extension", true)]
+    [InlineData("open-first-file", false)]
+    public void OpenWithTemplatesRoundTripAndHandOffOnlySuccessfulFiles(string templateId, bool filter)
+    {
+        using var fixture = new FolderFixture();
+        var first = fixture.File("input", "a.bin");
+        var pdf = fixture.File("input", "b.pdf");
+        var text = fixture.File("input", "c.PDF");
+        var app = fixture.File("apps", "Viewer.exe");
+        var recipe = SubnetTemplate.Instantiate("template:" + templateId);
+        recipe.Parameters["application"] = "dormant.exe";
+        var nodes = new List<SavedNode> { Node("goto", "input"), Node("variable", app), recipe, new("null", 0, 0, new()) };
+        var links = new List<SavedLink> { new(0, 2, "files", "source"), new(1, 2, "value", "application"), new(2, 3, "opened", "input") };
+        if (filter)
+        {
+            recipe.Parameters["extension"] = ".bin";
+            nodes.Add(Node("variable", ".pdf"));
+            links.Add(new(4, 2, "value", "extension"));
+        }
+        var project = Path.Combine(fixture.Root, "recipe.ndir");
+        ProjectFile.Save(project, new(nodes.ToArray(), links.ToArray()), new(), fixture.Root);
+        var (graph, _, _) = ProjectFile.Load(project);
+        Assert.Equal(templateId, graph.Nodes[2].TemplateId);
+        Assert.True(OpenWithAuthorization.ContainsOpenWith(graph));
+        Assert.Empty(OpenWithAuthorization.ConfiguredApplications(graph));
+        Assert.NotSame(recipe.Network, SubnetTemplate.Instantiate("template:" + templateId).Network);
+
+        var expected = filter ? new[] { pdf, text } : [first];
+        Assert.Equal(expected, WorkflowRunner.Preview(graph, fixture.Root, fixture.Root)[3].Files);
+        Assert.Contains("explicit approval", WorkflowRunner.Run(graph, fixture.Root, fixture.Root)[2].Error);
+        var approvals = new List<string>();
+        var attempts = new List<string>();
+        var permission = new OpenWithAuthorization([], start =>
+        {
+            Assert.Equal(app, start.FileName);
+            Assert.False(start.UseShellExecute);
+            var path = Assert.Single(start.ArgumentList);
+            attempts.Add(path);
+            if (path == pdf)
+                throw new System.ComponentModel.Win32Exception("Fixture launch failed.");
+        }, (path, _) => { approvals.Add(path); return path == app; });
+        var journal = new DebugFileJournal(1024 * 1024);
+        Assert.Contains("not reversible", WorkflowRunner.Run(graph, fixture.Root, fixture.Root, journal: journal, openWith: permission)[2].Error);
+        Assert.Empty(attempts);
+        Assert.Empty(approvals);
+
+        var run = WorkflowRunner.Run(graph, fixture.Root, fixture.Root, openWith: permission);
+        Assert.Equal(app, Assert.Single(approvals));
+        Assert.Equal(expected, attempts);
+        Assert.Equal(filter ? text : first, Assert.Single(run[3].Files));
+    }
+
+    [Theory]
+    [InlineData("open-first-file", false)]
+    [InlineData("open-files-by-extension", false)]
+    [InlineData("open-first-file", true)]
+    [InlineData("open-files-by-extension", true)]
+    public void OpenWithPreflightsOnlyEffectivePromotedApplication(string templateId, bool nested)
+    {
+        using var fixture = new FolderFixture();
+        var literal = fixture.File("apps", "Preflight Viewer.exe");
+        var wired = fixture.File("apps", "Dynamic Viewer.exe");
+        var recipe = SubnetTemplate.Instantiate("template:" + templateId);
+        recipe.Network!.Nodes.Single(node => node.Kind == "open-with").Parameters["application"] = "dormant internal literal";
+        recipe.Parameters["application"] = nested ? "dormant nested literal" : literal;
+        const string outerPort = "viewer";
+        var node = nested
+            ? new SavedNode("subnet", 0, 0, new() { [outerPort] = literal }, Name: "Nested recipe", Network: new([
+                new("input", 0, 0, new(), Port: new(outerPort, "Viewer", PortType.String,
+                    new(outerPort, "Viewer", PortType.String, "", IsExecutable: true))), recipe],
+                [new(0, 1, "port", "application")]))
+            : recipe;
+        var graph = new GraphData([Node("variable", wired), node], []);
+        graph.Validate();
+
+        Assert.Equal([literal], OpenWithAuthorization.ConfiguredApplications(graph));
+
+        var connected = graph with { Links = [new(0, 1, "value", nested ? outerPort : "application")] };
+        connected.Validate();
+        Assert.Empty(OpenWithAuthorization.ConfiguredApplications(connected));
+    }
+
+    [Fact]
+    public void OpenWithUsesTheWiredApplicationAndRestoresTheLiteralOnDisconnect()
+    {
+        using var fixture = new FolderFixture();
+        var document = fixture.File("input", "document.txt");
+        var literal = fixture.File("apps", "Literal Viewer.exe");
+        var wired = fixture.File("apps", "Wired Viewer.exe");
+        var graph = new GraphData([Node("goto", "input"), Node("variable", wired),
+            new("open-with", 0, 0, new() { ["application"] = literal })],
+            [new(0, 2, "files", "files"), new(1, 2, "value", "application")]);
+        var attempts = new List<string>();
+        var literalOnly = new OpenWithAuthorization([literal], _ => throw new InvalidOperationException("Unexpected launch"));
+        var permission = new OpenWithAuthorization([wired, literal], start =>
+        {
+            Assert.Equal(document, Assert.Single(start.ArgumentList));
+            attempts.Add(start.FileName);
+        });
+
+        Assert.Contains(wired, WorkflowRunner.Preview(graph, fixture.Root, fixture.Root)[2].Warning);
+        Assert.Empty(OpenWithAuthorization.ConfiguredApplications(graph));
+        Assert.Contains(wired, WorkflowRunner.Run(graph, fixture.Root, fixture.Root, openWith: literalOnly)[2].Error);
+        Assert.Empty(attempts);
+        Assert.Equal([document], WorkflowRunner.Run(graph, fixture.Root, fixture.Root, openWith: permission)[2].Files);
+        var disconnected = graph with { Links = [graph.Links[0]] };
+        Assert.Equal([literal], OpenWithAuthorization.ConfiguredApplications(disconnected));
+        Assert.Equal([document], WorkflowRunner.Run(disconnected, fixture.Root, fixture.Root, openWith: permission)[2].Files);
+        Assert.Equal([wired, literal], attempts);
+    }
+
+    [Fact]
+    public void OpenWithRunPassesOnlySuccessfulRowsToTheNextNode()
+    {
+        using var fixture = new FolderFixture();
+        var first = fixture.File("input", "a & b.txt");
+        var rejected = fixture.File("input", "b.exe");
+        var failed = fixture.File("input", "c.txt");
+        var last = fixture.File("input", "d.txt");
+        var app = fixture.File("apps", "Document Viewer.exe");
+        var alternate = fixture.File("apps", "Other Viewer.exe");
+        var node = new SavedNode("open-with", 0, 0, new() { ["application"] = app });
+        var graph = new GraphData([Node("goto", "input"),
+            new("set-attribute", 0, 0, new() { ["attribute"] = "Tag", ["type"] = "String", ["value"] = "kept" }),
+            node, new("read-attribute", 0, 0, new() { ["attribute"] = "Tag", ["type"] = "String" })],
+            [new(0, 1, "files", "files"), new(1, 2, "files", "files"), new(2, 3, "files", "files")]);
+        var attempts = new List<string>();
+        var permission = new OpenWithAuthorization([app], start =>
+        {
+            Assert.Equal(app, start.FileName);
+            Assert.Equal(Path.GetDirectoryName(app), start.WorkingDirectory);
+            Assert.False(start.UseShellExecute);
+            Assert.Empty(start.Arguments);
+            var document = Assert.Single(start.ArgumentList);
+            Assert.True(Path.IsPathFullyQualified(document));
+            attempts.Add(document);
+            if (document == failed)
+                throw new System.ComponentModel.Win32Exception("Fixture launch failed.");
+        });
+
+        Assert.Contains("explicit approval", WorkflowRunner.Run(graph, fixture.Root, fixture.Root)[2].Error);
+        var changed = graph with { Nodes = [graph.Nodes[0], graph.Nodes[1], node with { Parameters = new() { ["application"] = alternate } }, graph.Nodes[3]] };
+        Assert.Contains(alternate, WorkflowRunner.Run(changed, fixture.Root, fixture.Root, openWith: permission)[2].Error);
+        var journal = new DebugFileJournal(1024 * 1024);
+        Assert.Contains("not reversible", WorkflowRunner.Run(graph, fixture.Root, fixture.Root, journal: journal, openWith: permission)[2].Error);
+        Assert.Empty(attempts);
+
+        var run = WorkflowRunner.Run(graph, fixture.Root, fixture.Root, openWith: permission);
+        Assert.Equal([first, failed, last], attempts);
+        Assert.Equal([first, last], run[2].Files);
+        Assert.Collection(run[2].Effect!.Diagnostics,
+            skip => { Assert.Equal(rejected, skip.Path); Assert.True(skip.Skipped); },
+            failure => { Assert.Equal(failed, failure.Path); Assert.False(failure.Skipped); });
+        var series = run[3].Ports["attribute"].Series!;
+        Assert.Equal([first, last], series.Rows.Select(row => row.SourcePath));
+        Assert.All(series.Rows, row => Assert.Equal("kept", row.Value));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OpenWithSkipsDocumentChangedDuringApproval(bool replaceWithDirectory)
+    {
+        using var fixture = new FolderFixture();
+        var pending = fixture.File("input", "a.txt");
+        var remaining = fixture.File("input", "b.txt");
+        var app = fixture.File("apps", "Viewer.exe");
+        var graph = new GraphData([Node("goto", "input"), Node("variable", app),
+            new("open-with", 0, 0, new() { ["application"] = "" })],
+            [new(0, 2, "files", "files"), new(1, 2, "value", "application")]);
+        var approvals = new List<string>();
+        var attempts = new List<string>();
+        var permission = new OpenWithAuthorization([], start => attempts.Add(Assert.Single(start.ArgumentList)), (path, _) =>
+        {
+            approvals.Add(path);
+            File.Delete(pending);
+            if (replaceWithDirectory)
+                Directory.CreateDirectory(pending);
+            return true;
+        });
+
+        var result = WorkflowRunner.Run(graph, fixture.Root, fixture.Root, openWith: permission)[2];
+
+        Assert.Null(result.Error);
+        Assert.Equal([app], approvals);
+        Assert.Equal([remaining], attempts);
+        Assert.Equal([remaining], result.Files);
+        var skip = Assert.Single(result.Effect!.Diagnostics);
+        Assert.Equal(pending, skip.Path);
+        Assert.True(skip.Skipped);
+    }
+
+    [Fact]
+    public void OpenWithPreviewPlansDocumentsAndExcludesExecutableAndSampleRows()
+    {
+        using var fixture = new FolderFixture();
+        var document = fixture.File("input", "A & B.txt");
+        var script = fixture.File("input", "script.ps1");
+        var app = fixture.File("apps", "Document Viewer.exe");
+        var graph = new GraphData([Node("watch-folder", "input"),
+            new("open-with", 0, 0, new() { ["application"] = app }), new("null", 0, 0, new())],
+            [new(0, 1, "files", "files"), new(1, 2, "files", "input")]);
+
+        var results = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root, watchPlaceholders: "sample.txt");
+        Assert.Null(results[1].Error);
+        Assert.Equal([document], results[2].Files);
+        Assert.Contains(app, results[1].Warning);
+        Assert.Equal("would open", results[1].Effect!.Verb);
+        Assert.Equal(1, results[1].Effect!.Succeeded);
+        Assert.Equal(2, results[1].Effect!.Diagnostics.Count);
+        Assert.Contains(results[1].Effect!.Diagnostics, item => item.Path == script);
+        Assert.Contains(results[1].Effect!.Diagnostics, item => Path.GetFileName(item.Path) == "sample.txt");
+        Assert.All(results[1].Effect!.Diagnostics, item => Assert.True(item.Skipped));
+    }
+
     [Theory]
     [InlineData(true, 1)]
     [InlineData(true, 2)]
@@ -145,7 +454,7 @@ public class FileWorkflowTests
     {
         using var fixture = new FolderFixture();
         var original = fixture.File("input", "NEW_FILE.txt", "real file");
-        var graph = new GraphData([Node("watch-folder", "input"), Node("scan", ".txt"), Node("copy", "output"),
+        var graph = new GraphData([Node("watch-folder", "input"), Node("filter-by-extension", ".txt"), Node("copy", "output"),
             new("rename", 0, 0, new() { ["value"] = "^.+$", ["replacement"] = "renamed" })],
             [new(0, 1, "files", "files"), new(1, 2, "files", "files"), new(2, 3, "files", "files")]);
         var results = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root);
@@ -958,7 +1267,7 @@ public class FileWorkflowTests
         var source = fixture.File("source", "notes.txt");
         var destination = Path.Combine(fixture.Root, "out", "notes.txt");
         var graph = new GraphData([Node("goto", "source"), Node("copy", "out"), new("distinct-files", 0, 0, new()),
-            new("remove", 0, 0, new()), Node("scan", ".csv"), new("branch", 0, 0, new() { ["condition"] = "true" }),
+            new("remove", 0, 0, new()), Node("filter-by-extension", ".csv"), new("branch", 0, 0, new() { ["condition"] = "true" }),
             new("distinct-files", 0, 0, new()), new("distinct-files", 0, 0, new())], [new(0, 1, "files", "files"),
                 new(1, 2, "copied-sources", "files"), new(2, 3, "files", "files"), new(0, 4, "files", "files"),
                 new(4, 5, "files", "files"), new(5, 6, "true", "files"), new(5, 7, "false", "files")]);
@@ -1193,7 +1502,7 @@ public class FileWorkflowTests
                 new("count-files", 0, 0, new()),
                 new("compare", 0, 0, new() { ["value"] = "0", ["right"] = "0", ["condition"] = "InputA > 0" }),
                 new("goto", 0, 0, new() { ["value"] = "source" }),
-                new("scan", 0, 0, new() { ["value"] = extension }),
+                new("filter-by-extension", 0, 0, new() { ["value"] = extension }),
                 new("file-set-operations", 0, 0, new() { ["operation"] = "2" }),
                 new("count-files", 0, 0, new()),
                 new("goto", 0, 0, new() { ["value"] = "missing" }),
@@ -1321,7 +1630,7 @@ public class FileWorkflowTests
     public void CompareIgnoresAnUnusedWireFromAnInactiveOrFailedArm(string condition)
     {
         var graph = new GraphData([
-            new("scan", 0, 0, new() { ["value"] = ".txt" }),
+            new("filter-by-extension", 0, 0, new() { ["value"] = ".txt" }),
             new("branch", 0, 0, new() { ["condition"] = condition }),
             new("read-property", 0, 0, new() { ["value"] = "not-a-property", ["attribute"] = "Bytes", ["type"] = "Number" }),
             new("compare", 0, 0, new() { ["value"] = "2", ["right"] = "0", ["condition"] = "InputA != 1" })
@@ -1394,10 +1703,10 @@ public class FileWorkflowTests
         {
             File.WriteAllText(Path.Combine(folder.FullName, "notes.txt"), "notes");
             var graph = new GraphData([
-                new("scan", 0, 0, new() { ["value"] = ".txt" }),
+                new("filter-by-extension", 0, 0, new() { ["value"] = ".txt" }),
                 new("file-set-operations", 0, 0, new() { ["operation"] = "0" }),
                 new("count-files", 0, 0, new()),
-                new("scan", 0, 0, new() { ["value"] = ".png" }),
+                new("filter-by-extension", 0, 0, new() { ["value"] = ".png" }),
                 new("count-files", 0, 0, new()),
                 new("count-files", 0, 0, new())
             ], [new(0, 1, "files", "files"), new(0, 1, "files", "files-b"),
@@ -1422,7 +1731,7 @@ public class FileWorkflowTests
             var workflow = new FileWorkflow(folder.FullName);
             Assert.Equal(new[] { file }, workflow.Files);
 
-            workflow.Scan(".png");
+            workflow.FilterByExtension(".png");
             workflow.SelectRange(0, 10);
             Assert.Empty(workflow.Files);
         }

@@ -29,12 +29,14 @@ internal static class NodePaletteCatalog
 
     public static IReadOnlyList<PaletteFolder> Folders { get; } =
     [
-        Folder("Files", "goto", NodeKind.WatchFolder, "placeholder-visibility", SubnetTemplate.GoRecursivePaletteId, "scan", "sort", "select-range", "count-files", "distinct-files", "file-set-operations", "compare-folders", SubnetTemplate.FindDuplicatesPaletteId),
-        Folder("File Operations", "build-path", "create-folder", "copy", "rename", "replace-text", "remove", SubnetTemplate.MovePaletteId),
+        Folder("Files", "goto", NodeKind.WatchFolder, "placeholder-visibility", SubnetTemplate.GoRecursivePaletteId, "filter-by-extension",
+            SubnetTemplate.FilterByNamePaletteId, SubnetTemplate.FilterBySizePaletteId, SubnetTemplate.FilterByTextPaletteId,
+            "sort", "select-range", "count-files", "distinct-files", "file-set-operations", "compare-folders", SubnetTemplate.FindDuplicatesPaletteId),
+        Folder("File Operations", "build-path", "create-folder", "copy", "rename", "replace-text", "open-with", SubnetTemplate.OpenFilesByExtensionPaletteId, SubnetTemplate.OpenFirstFilePaletteId, "remove", SubnetTemplate.MovePaletteId),
         Folder("File Groups", "group", "select-group", "group-by-attribute", "rename-group", "group-set-operations", "flatten-groups"),
         Folder("Attributes", "read-property", "read-text", "read-attribute", "has-attribute", "attribute-to-value", "rename-attribute", "set-attribute", "default-attribute", "set-placeholder-attribute", "remove-attribute", "hash-files"),
         Folder("Logic", "add", "subtract", "multiply", "divide", "modulo", "min", "max", "abs", "floor", "aggregate"),
-        Folder("Conditional", "compare", "split", SubnetTemplate.SplitByAttributePresencePaletteId, "branch", "contains", "starts-with", "ends-with", "regex-match",
+        Folder("Conditional", "compare", "split", CheckApplicationNode.Id, SubnetTemplate.SplitByAttributePresencePaletteId, "branch", "contains", "starts-with", "ends-with", "regex-match",
             "template:is-blank", "is-string", "is-number", "is-bool", "and", "or", "not",
             "any-true", "template:all-true", SubnetTemplate.HasFilesPaletteId),
         Folder("String", "concat", "regex", "replace-match", "regex-replace", "format-string", "trim-string",

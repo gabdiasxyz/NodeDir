@@ -9,6 +9,7 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
     internal NodeResult? WatchSelection { get; init; }
     internal (string Folder, string Key)? WatchPreviewFolder { get; init; }
     internal DebugFileJournal? Journal { get; init; }
+    internal OpenWithAuthorization? OpenWith { get; init; }
     internal Action<string>? CheckWatchDestination { get; init; }
     public string DefaultFolder { get; } = defaultFolder;
     public string PathBase { get; } = pathBase;

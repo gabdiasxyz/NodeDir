@@ -7,6 +7,117 @@ public sealed class WatchWorkflowTests : IDisposable
 {
     private readonly string _root = Directory.CreateTempSubdirectory("nodedir-watch-").FullName;
 
+    [Fact]
+    public async Task OpenWithWatchUsesTheApprovedApplicationForStartupAndArrivals()
+    {
+        Directory.CreateDirectory(PathFor("input"));
+        var initial = PathFor("input/a.txt");
+        var arrival = PathFor("input/b.txt");
+        var application = PathFor("Viewer.exe");
+        File.WriteAllText(initial, "initial");
+        File.WriteAllText(application, "fixture, not executable");
+        var graph = new GraphData([Node("watch-folder", "input"),
+            new("open-with", 0, 0, new() { ["application"] = application })], [new(0, 1, "files", "files")]);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var armed = false;
+        var denial = await Assert.ThrowsAsync<InvalidOperationException>(() => WatchWorkflow.RunAsync(graph, _root, _root,
+            () => armed = true, (_, _) => { }, stop.Token));
+        Assert.Contains(application, denial.Message);
+        Assert.False(armed);
+
+        var batches = Channel.CreateUnbounded<NodeResult>();
+        var launch = Channel.CreateUnbounded<string>();
+        var permission = new OpenWithAuthorization([application], start =>
+        {
+            Assert.Equal(application, start.FileName);
+            launch.Writer.TryWrite(Assert.Single(start.ArgumentList));
+        });
+        var watch = WatchWorkflow.RunAsync(graph, _root, _root, () => armed = true,
+            (results, _) => batches.Writer.TryWrite(results[1]), stop.Token, openWith: permission);
+        try
+        {
+            Assert.Equal([initial], (await batches.Reader.ReadAsync(stop.Token)).Files);
+            Assert.True(armed);
+            Assert.Equal(initial, await launch.Reader.ReadAsync(stop.Token));
+            File.WriteAllText(arrival, "arrival");
+            Assert.Equal([initial, arrival], (await batches.Reader.ReadAsync(stop.Token)).Files);
+            Assert.Equal(initial, await launch.Reader.ReadAsync(stop.Token));
+            Assert.Equal(arrival, await launch.Reader.ReadAsync(stop.Token));
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => watch);
+        }
+    }
+
+    [Fact]
+    public async Task OpenWithWatchCachesEachResolvedApplicationDecisionAcrossBatches()
+    {
+        Directory.CreateDirectory(PathFor("input"));
+        var initial = PathFor("input/a.txt");
+        var arrival = PathFor("input/b.txt");
+        var approved = PathFor("Approved Viewer.exe");
+        var denied = PathFor("Denied Viewer.exe");
+        foreach (var path in new[] { initial, approved, denied })
+            File.WriteAllText(path, "fixture");
+        var open = new SavedNode("open-with", 0, 0, new() { ["application"] = "invalid stale literal" });
+        var graph = new GraphData([Node("watch-folder", "input"), Node("variable", approved), Node("variable", denied), open, open],
+            [new(0, 3, "files", "files"), new(0, 4, "files", "files"), new(1, 3, "value", "application"), new(2, 4, "value", "application")]);
+        var decisions = new List<string>();
+        var launches = new List<(string Application, string Document)>();
+        var permission = new OpenWithAuthorization([], start => launches.Add((start.FileName, Assert.Single(start.ArgumentList))),
+            (application, _) => { decisions.Add(application); return application == approved; });
+        var batches = Channel.CreateUnbounded<IReadOnlyDictionary<int, NodeResult>>();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var watch = WatchWorkflow.RunAsync(graph, _root, _root, () => { }, (results, _) => batches.Writer.TryWrite(results),
+            stop.Token, openWith: permission);
+        try
+        {
+            var startup = await batches.Reader.ReadAsync(stop.Token);
+            Assert.Equal([initial], startup[3].Files);
+            Assert.Contains(denied, startup[4].Error);
+            File.WriteAllText(arrival, "arrival");
+            var next = await batches.Reader.ReadAsync(stop.Token);
+            Assert.Equal([initial, arrival], next[3].Files);
+            Assert.Contains(denied, next[4].Error);
+            Assert.Equal(new[] { approved, denied }, decisions.Order());
+            Assert.Equal([(approved, initial), (approved, initial), (approved, arrival)], launches);
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => watch);
+        }
+    }
+
+    [Fact]
+    public void OpenWithWatchRetriesUnavailableConsentInTheNextBatch()
+    {
+        var input = Directory.CreateDirectory(PathFor("input")).FullName;
+        var first = PathFor("input/first.txt");
+        var second = PathFor("input/second.txt");
+        var application = PathFor("Viewer.exe");
+        foreach (var path in new[] { first, second, application })
+            File.WriteAllText(path, "fixture");
+        var graph = new GraphData([Node("watch-folder", "input"), Node("variable", application),
+            new("open-with", 0, 0, new() { ["application"] = "" })],
+            [new(0, 2, "files", "files"), new(1, 2, "value", "application")]);
+        var launches = new List<string>();
+        var requests = 0;
+        var permission = new OpenWithAuthorization([], start => launches.Add(Assert.Single(start.ArgumentList)),
+            (_, _) => ++requests == 1 ? null : true);
+
+        Assert.Contains("requires explicit approval", RunBatch(first).Error);
+        Assert.Empty(launches);
+        Assert.Equal([second], RunBatch(second).Files);
+        Assert.Equal([second], launches);
+        Assert.Equal(2, requests);
+
+        NodeResult RunBatch(string document) => new WorkflowEvaluation(_root, _root, true, default,
+            watch: new WatchRun(0, new NodeResult([document]).WithFileRoot(input), [input]), openWith: permission).Evaluate(graph)[2];
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

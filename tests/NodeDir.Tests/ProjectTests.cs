@@ -223,7 +223,7 @@ public sealed class ProjectTests
         File.WriteAllText(unrelated, "outside the flow");
         var graph = new GraphData([
             new("goto", 0, 0, new() { ["value"] = inbox }),
-            new("scan", 0, 0, new() { ["value"] = ".txt" }),
+            new("filter-by-extension", 0, 0, new() { ["value"] = ".txt" }),
             new("create-folder", 0, 0, new() { ["value"] = output }),
             new("copy", 0, 0, new() { ["value"] = output }),
             new("remove", 0, 0, new()),
@@ -365,7 +365,7 @@ public sealed class ProjectTests
         var id = Guid.NewGuid();
         var nodes = new SavedNode[] { new("for-loop-in", 0, 0, new(), LoopId: id),
             new("for-loop-metadata", 0, 0, new(), LoopId: id), new("for-loop-out", 0, 0, new(), LoopId: id),
-            new("scan", 0, 0, new() { ["value"] = "" }) };
+            new("filter-by-extension", 0, 0, new() { ["value"] = "" }) };
         var incomplete = new GraphData([nodes[0], nodes[2]], []);
         var reentrant = new GraphData(nodes, [new(2, 3, "result", "files"), new(3, 0, "files", "value")]);
         Assert.Contains("linked In, Out and Metadata", Assert.Throws<InvalidDataException>(incomplete.Validate).Message);

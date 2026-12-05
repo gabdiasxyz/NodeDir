@@ -817,7 +817,7 @@ public sealed class FileGroupsTests : IDisposable
         var selection = groups ? "groups" : "files";
         var graph = new GraphData([
             Node("goto", "source"), new("branch", 0, 0, new() { ["condition"] = condition }),
-            Node("count-files"), groups ? Node("group", "Original") : Node("scan", ".txt"),
+            Node("count-files"), groups ? Node("group", "Original") : Node("filter-by-extension", ".txt"),
             new("branch", 0, 0, new() { ["condition"] = condition, ["type"] = groups ? "File Groups" : "Files" }),
             Operation(groups ? "group-set-operations" : "file-set-operations", "2")
         ], [Files(0, 1), new(1, 2, inactive, "files"), Files(0, 3), new(3, 4, selection, "files"),
@@ -930,7 +930,7 @@ public sealed class FileGroupsTests : IDisposable
         var a = Write("files/a.left", "same contents");
         var b = Write("files/b.right", "same contents");
         var graph = new GraphData([
-            Node("goto", "files"), Node("scan", ".left"), Node("scan", ".right"), Node("scan", ".common"),
+            Node("goto", "files"), Node("filter-by-extension", ".left"), Node("filter-by-extension", ".right"), Node("filter-by-extension", ".common"),
             Operation("file-set-operations", "0"), Operation("file-set-operations", "0"),
             Node("variable", index) with { VariableType = PortType.Number }, Operation("file-set-operations", "0")
         ], [Files(0, 1), Files(0, 2), Files(0, 3), Files(3, 4), new(1, 4, "files", "files-b"),

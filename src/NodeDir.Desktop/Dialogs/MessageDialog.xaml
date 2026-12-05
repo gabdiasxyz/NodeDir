@@ -32,8 +32,10 @@
                               Data="M12,2 A10,10 0 1 1 12,22 A10,10 0 1 1 12,2 Z M12,11 V17 M12,7 V7.3" />
                     </Grid>
                 </Viewbox>
-                <TextBlock x:Name="MessageText" Grid.Column="1" Margin="11,15,16,15" TextWrapping="Wrap"
-                           VerticalAlignment="Center" FontWeight="Normal" />
+                <ScrollViewer Grid.Column="1" Margin="11,15,16,15" MaxHeight="300" VerticalScrollBarVisibility="Auto"
+                              VerticalAlignment="Center" Focusable="False">
+                    <TextBlock x:Name="MessageText" TextWrapping="Wrap" FontWeight="Normal" />
+                </ScrollViewer>
             </Grid>
             <Border Grid.Row="2" Style="{StaticResource DialogFooter}">
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">

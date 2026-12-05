@@ -222,8 +222,23 @@
                                                         </Style>
                                                     </local:NodeParameterTextBox.Style>
                                                 </local:NodeParameterTextBox>
-                                                <Button Content="Browse…" Margin="0,6,0,0" Padding="8,4" Click="BrowseFolder" IsEnabled="{Binding Port.IsEditable}"
-                                                        Visibility="{Binding Definition.IsFolder, Converter={StaticResource ShowWhenTrue}}" ToolTip="Choose a folder." />
+                                                <Button Content="Browse…" Margin="0,6,0,0" Padding="8,4" Click="BrowseParameter" IsEnabled="{Binding Port.IsEditable}">
+                                                    <Button.Style>
+                                                        <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                                            <Setter Property="Visibility" Value="Collapsed" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding Definition.IsFolder}" Value="True">
+                                                                    <Setter Property="Visibility" Value="Visible" />
+                                                                    <Setter Property="ToolTip" Value="Choose a folder." />
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding Definition.IsExecutable}" Value="True">
+                                                                    <Setter Property="Visibility" Value="Visible" />
+                                                                    <Setter Property="ToolTip" Value="Choose an application." />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Button.Style>
+                                                </Button>
                                             </StackPanel>
                                             <ComboBox x:Name="ChoiceParameter" Visibility="Collapsed" ItemsSource="{Binding Definition.Choices}"
                                                       SelectedIndex="{Binding SelectedChoiceIndex, Mode=TwoWay, NotifyOnSourceUpdated=True}"

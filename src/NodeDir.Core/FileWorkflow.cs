@@ -13,7 +13,7 @@ public sealed class FileWorkflow(string defaultFolder)
 
     public void GoTo(string folder) => _files = FileNodes.ListFolder(folder);
 
-    public void Scan(string extension) => _files = FileNodes.FilterExtension(Files, extension);
+    public void FilterByExtension(string extension) => _files = FileNodes.FilterExtension(Files, extension);
 
     public void SelectRange(int start, int end) => _files = ListNodes.SelectRange(Files, start, end);
 

@@ -5,6 +5,93 @@ namespace NodeDir.Tests;
 public sealed class SubnetTests
 {
     [Theory]
+    [InlineData("filter-by-name", "search", PortType.String, ".LOG", "a.log,c.LOG,a.log", "b.txt")]
+    [InlineData("filter-by-size", "minimum-bytes", PortType.Number, "4", "b.txt,c.LOG", "a.log,a.log")]
+    [InlineData("filter-by-text", "search", PortType.String, "F[OO]", "c.LOG", "a.log,b.txt,a.log")]
+    public void SavedFileFilterPartitionsOriginalOccurrencesInPreviewAndRun(string id, string setting, PortType type,
+        string value, string matched, string unmatched)
+    {
+        var entry = Assert.Single(SubnetTemplate.PaletteEntries, item => item.Id == "template:" + id);
+        var template = SubnetTemplate.Instantiate(entry.Id);
+        var folder = Directory.CreateTempSubdirectory("ndir-filter-");
+        try
+        {
+            var input = folder.CreateSubdirectory("input");
+            var empty = folder.CreateSubdirectory("empty");
+            var contents = new Dictionary<string, string> { ["a.log"] = "foo", ["b.txt"] = "four", ["c.LOG"] = "line\nf[oo]" };
+            foreach (var (name, content) in contents)
+                File.WriteAllText(Path.Combine(input.FullName, name), content);
+            Assert.Equal(type, GraphPorts.Inputs(template).Single(port => port.Id == setting).Type);
+            Assert.Equal(new[] { "matched", "unmatched" }, GraphPorts.Outputs(template).Select(port => port.Id));
+
+            var modes = id == "filter-by-text" ? new[] { "literal", "wired", "empty", "inactive", "unreadable" }
+                : ["literal", "wired", "empty", "inactive"];
+            foreach (var mode in modes)
+            {
+                var path = Path.Combine(folder.FullName, "recipe.ndir");
+                var graph = new GraphData([
+                    new("goto", 0, 0, new() { ["value"] = mode == "empty" ? empty.Name : input.Name }),
+                    new("select-range", 0, 0, new() { ["value"] = "0", ["end"] = "0" }),
+                    new("file-set-operations", 0, 0, new() { ["operation"] = "0" }),
+                    new("set-attribute", 0, 0, new() { ["attribute"] = "Original", ["value"] = "keep", ["type"] = "String" }),
+                    template with { Parameters = new() { [setting] = mode == "wired" ? (type == PortType.Number ? "99" : "not found") : value } },
+                    new("count-files", 0, 0, new()), new("count-files", 0, 0, new()),
+                    .. (mode == "wired" ? new SavedNode[] { new("variable", 0, 0, new() { ["value"] = value }, VariableType: type) }
+                        : mode == "inactive" ? [new("branch", 0, 0, new() { ["condition"] = "false" })] : [])
+                ], [new(0, 1, "files", "files"), new(0, 2, "files", "files"), new(1, 2, "files", "files-b"),
+                    new(2, 3, "files", "files"), new(4, 5, "matched", "files"), new(4, 6, "unmatched", "files"),
+                    .. (mode == "inactive" ? new SavedLink[] { new(3, 7, "files", "files"), new(7, 4, "true", "files") }
+                        : [new(3, 4, "files", "files")]),
+                    .. (mode == "wired" ? new SavedLink[] { new(7, 4, "value", setting) } : [])]);
+                ProjectFile.Save(path, graph, new(), folder.FullName);
+                var loaded = ProjectFile.Load(path);
+                Assert.Equal(id, loaded.Graph.Nodes[4].TemplateId);
+                using (var locked = mode == "unreadable" ? File.Open(Path.Combine(input.FullName, "c.LOG"),
+                    FileMode.Open, FileAccess.Read, FileShare.None) : null)
+                foreach (var results in new[] { WorkflowRunner.Preview(loaded.Graph, loaded.Folder, loaded.Folder),
+                    WorkflowRunner.Run(loaded.Graph, loaded.Folder, loaded.Folder) })
+                {
+                    Check("matched", 5, mode == "unreadable" ? "" : matched);
+                    Check("unmatched", 6, mode == "unreadable" ? "a.log,b.txt,c.LOG,a.log" : unmatched);
+
+                    void Check(string port, int consumer, string csv)
+                    {
+                        if (mode == "inactive")
+                        {
+                            Assert.True(results[4].IsInactive);
+                            Assert.Null(results[4].Children);
+                            Assert.True(results[consumer].IsInactive);
+                            return;
+                        }
+                        Assert.True(results[4].Ports.TryGetValue(port, out var selection),
+                            $"'{port}' not produced in {mode}: {results[4].Error ?? results[4].Warning}");
+                        Assert.Null(selection.Error);
+                        Assert.False(selection.IsInactive);
+                        var expected = mode == "empty" ? Array.Empty<string>() : csv.Split(',', StringSplitOptions.RemoveEmptyEntries);
+                        Assert.Equal(expected.Select(name => Path.Combine(input.FullName, name)), selection.Files);
+                        Assert.Equal(expected.Length.ToString(), results[consumer].Scalar);
+                        var source = results[3];
+                        var index = 0;
+                        for (var row = 0; row < selection.Files.Count; row++)
+                        {
+                            while (source.Files[index] != selection.Files[row]) index++;
+                            Assert.Equal(source.AttributesAt(index).OrderBy(pair => pair.Key), selection.AttributesAt(row).OrderBy(pair => pair.Key));
+                            Assert.Equal(input.FullName, selection.FileRootAt(row));
+                            Assert.Same(source.FileOccurrenceAt(index), selection.FileOccurrenceAt(row));
+                            Assert.Same(source.PreviewOccurrenceAt(index), selection.PreviewOccurrenceAt(row));
+                            index++;
+                        }
+                    }
+                }
+                Assert.Equal(contents.Count, Directory.GetFiles(input.FullName).Length);
+                foreach (var (name, content) in contents)
+                    Assert.Equal(content, File.ReadAllText(Path.Combine(input.FullName, name)));
+            }
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Theory]
     [InlineData(false, "false")]
     [InlineData(true, "true")]
     public void HasFilesReturnsABooleanFromAnEditableSubnet(bool present, string expected)
@@ -301,7 +388,7 @@ public sealed class SubnetTests
             var queue = new SavedNode("run-queue", 0, 0, new() { ["value"] = "not an integer" });
             var bad = new SavedNode("subnet", 0, 0, new(), Name: "Invalid", Network: invalid == "cycle"
                 ? new([queue, queue], [new(0, 1, "files", "files"), new(1, 0, "files", "files")])
-                : new([queue, new("scan", 0, 0, new() { ["value"] = ".txt" })], [new(0, 1, "files", "files")]));
+                : new([queue, new("filter-by-extension", 0, 0, new() { ["value"] = ".txt" })], [new(0, 1, "files", "files")]));
             if (invalid == "depth")
                 for (var i = 0; i < GraphData.MaxSubnetDepth; i++)
                     bad = bad with { Network = new([bad], []) };
@@ -339,7 +426,7 @@ public sealed class SubnetTests
             Assert.True(File.Exists(file));
             Assert.False(Directory.Exists(Path.Combine(folder.FullName, "out")));
 
-            var mixed = graph with { Nodes = [.. graph.Nodes, new("scan", 0, 0, new() { ["value"] = ".txt" })],
+            var mixed = graph with { Nodes = [.. graph.Nodes, new("filter-by-extension", 0, 0, new() { ["value"] = ".txt" })],
                 Links = [.. graph.Links, new(0, 2, "value", "value")] };
             Assert.Throws<InvalidDataException>(() => ProjectFile.Save(path, mixed, new(), folder.FullName));
         }

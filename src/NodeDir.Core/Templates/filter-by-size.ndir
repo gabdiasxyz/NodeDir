@@ -1,0 +1,32 @@
+{
+  "version": 4,
+  "options": {},
+  "graph": {
+    "nodes": [
+      {
+        "kind": "subnet", "name": "Filter by Size", "templateId": "filter-by-size", "parameters": {"minimum-bytes": "0"},
+        "network": {
+          "nodes": [
+            {"kind": "input", "x": 0, "y": 0, "parameters": {}, "port": {"id": "files", "label": "Files in", "type": "Files"}},
+            {"kind": "input", "x": 0, "y": 160, "parameters": {}, "port": {"id": "minimum-bytes", "label": "Minimum bytes", "type": "Number", "parameter": {"id": "minimum-bytes", "label": "Minimum bytes", "type": "Number", "defaultValue": "0"}}},
+            {"kind": "read-property", "x": 240, "y": 160, "parameters": {"value": "System.Size", "attribute": "FilterSize", "type": "Number"}},
+            {"kind": "compare", "x": 510, "y": 160, "parameters": {"type": "Number", "value": "0", "right": "0", "condition": "InputA >= InputB"}},
+            {"kind": "split", "x": 780, "y": 0, "parameters": {"value": ""}},
+            {"kind": "output", "x": 1040, "y": 0, "parameters": {}, "port": {"id": "matched", "label": "Matched", "type": "Files"}},
+            {"kind": "output", "x": 1040, "y": 160, "parameters": {}, "port": {"id": "unmatched", "label": "Unmatched", "type": "Files"}}
+          ],
+          "links": [
+            {"from": 0, "to": 2, "source": "port", "target": "files"},
+            {"from": 0, "to": 4, "source": "port", "target": "files"},
+            {"from": 2, "to": 3, "source": "attribute", "target": "value"},
+            {"from": 1, "to": 3, "source": "port", "target": "right"},
+            {"from": 3, "to": 4, "source": "value", "target": "condition"},
+            {"from": 4, "to": 5, "source": "matched", "target": "port"},
+            {"from": 4, "to": 6, "source": "unmatched", "target": "port"}
+          ]
+        }
+      }
+    ],
+    "links": []
+  }
+}

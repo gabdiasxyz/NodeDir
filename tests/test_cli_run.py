@@ -41,6 +41,42 @@ class ProjectRunTests(unittest.TestCase):
                                             'graph': {'nodes': nodes, 'links': links}}), encoding='utf-8')
         return self.project.read_bytes()
 
+    def test_open_with_requires_cli_opt_in_before_run_or_watch(self):
+        application = self.folder / 'missing editor.exe'
+        open_with = {'kind': 'open-with', 'parameters': {'application': str(application)}}
+        for source in ('goto', 'watch-folder'):
+            with self.subTest(source=source):
+                before = self.save([node(source, './input'), open_with, node('copy', './output')],
+                                   [link(0, 1), link(0, 2)], version=4)
+                result = self.run_cli('run', self.project)
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn('requires --allow-open-with', result.stderr)
+                self.assertNotIn('Watching.', result.stdout)
+                self.assertFalse(self.output.exists())
+                self.assertEqual(before, self.project.read_bytes())
+
+        self.save([node('goto', './input'), open_with], [link(0, 1)], version=4)
+        result = self.run_cli('run', self.project, '--allow-open-with')
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn('Application file does not exist', result.stderr)
+
+    def test_open_with_cli_opt_in_applies_to_the_wired_application(self):
+        application = self.folder / 'missing wired editor.exe'
+        open_with = {'kind': 'open-with', 'parameters': {'application': 'invalid dormant literal'}}
+        links = [link(0, 2), link(1, 2, 'value', 'application')]
+        for source in ('watch-folder', 'goto'):
+            with self.subTest(source=source):
+                self.save([node(source, './input'), node('variable', str(application)), open_with], links, version=4)
+                blocked = self.run_cli('run', self.project)
+                self.assertEqual(1, blocked.returncode, blocked.stderr)
+                self.assertIn('requires --allow-open-with', blocked.stderr)
+                self.assertNotIn('Watching.', blocked.stdout)
+        approved = self.run_cli('run', self.project, '--allow-open-with')
+        self.assertEqual(1, approved.returncode, approved.stderr)
+        self.assertIn('Application file does not exist', approved.stderr)
+        self.assertIn(str(application), approved.stderr)
+        self.assertNotIn('invalid dormant literal', approved.stderr)
+
     def test_legacy_split_condition_wire_still_runs_from_a_saved_project(self):
         before = self.save([node('goto', './input'), node('set-attribute', 'keep', attribute='Tag', type='String'),
                             node('variable', 'Tag == keep'), node('split', 'Tag == other'), node('copy', './output')],
@@ -87,7 +123,7 @@ class ProjectRunTests(unittest.TestCase):
 
     def test_watch_folder_runs_the_full_saved_selection_at_start_and_on_arrival(self):
         static_output = self.folder / 'static output'
-        self.save([node('watch-folder', './input'), node('scan', '.txt'),
+        self.save([node('watch-folder', './input'), node('filter-by-extension', '.txt'),
                    node('set-placeholder-attribute', 'sample', attribute='Tag', type='String'),
                    node('placeholder-visibility', 'false'), node('copy', './output'),
                    node('goto', './input'), node('copy', './static output')],
@@ -668,11 +704,11 @@ class ProjectRunTests(unittest.TestCase):
 
     def test_saved_file_groups_pipeline_copies_only_the_selected_group(self):
         (self.source / 'other.csv').write_bytes(b'other')
-        nodes = [node('goto', './input'), node('scan', '.txt'),
+        nodes = [node('goto', './input'), node('filter-by-extension', '.txt'),
                  node('set-attribute', 'approved', attribute='Status', type='String'),
                  {'kind': 'group-by-attribute', 'parameters': {'attribute': 'Status'}},
                  node('rename-group', 'Status_0', **{'new-name': 'Ready'}),
-                 node('scan', '.csv'), node('group', 'Other'), {'kind': 'group-set-operations', 'parameters': {}},
+                 node('filter-by-extension', '.csv'), node('group', 'Other'), {'kind': 'group-set-operations', 'parameters': {}},
                  node('select-group', 'ready'), node('copy', './output')]
         before = self.save(nodes, [link(0, 1), link(1, 2), link(2, 3), link(3, 4, 'groups', 'groups'),
                                    link(0, 5), link(5, 6), link(4, 7, 'groups', 'groups'),
@@ -687,7 +723,7 @@ class ProjectRunTests(unittest.TestCase):
 
     def test_append_duplicate_marker_can_drive_split_and_copy(self):
         (self.source / 'unique.csv').write_bytes(b'unique')
-        nodes = [node('goto', './input'), node('scan', '.txt'),
+        nodes = [node('goto', './input'), node('filter-by-extension', '.txt'),
                  {'kind': 'file-set-operations', 'parameters': {}},
                  node('split', 'Duplicate == true'), node('copy', './output')]
         self.save(nodes, [link(0, 1), link(0, 2), link(1, 2, 'files', 'files-b'),
@@ -699,8 +735,8 @@ class ProjectRunTests(unittest.TestCase):
 
     def test_connected_number_drives_group_set_difference(self):
         (self.source / 'other.csv').write_bytes(b'other')
-        nodes = [node('goto', './input'), node('scan', '.txt'), node('group', 'Left'),
-                 node('scan', '.csv'), node('group', 'Right'),
+        nodes = [node('goto', './input'), node('filter-by-extension', '.txt'), node('group', 'Left'),
+                 node('filter-by-extension', '.csv'), node('group', 'Right'),
                  {'kind': 'group-set-operations', 'parameters': {'operation': '0'}},
                  {**node('variable', '4'), 'variableType': 'Number'},
                  node('select-group', 'Right'), node('copy', './output')]
@@ -955,7 +991,7 @@ class ProjectRunTests(unittest.TestCase):
         self.output.mkdir()
         depth = 50_000
         nodes = [node('copy', 'output'), node('rename', '^original$', replacement='renamed'),
-                 *[node('scan', '.txt') for _ in range(depth)], node('goto', 'output'), node('goto', 'input')]
+                 *[node('filter-by-extension', '.txt') for _ in range(depth)], node('goto', 'output'), node('goto', 'input')]
         before = self.save(nodes, [link(depth + 3, 0), *[link(i + 1, i) for i in range(1, depth + 2)]])
 
         result = self.run_cli('run', self.project)
@@ -1015,7 +1051,8 @@ class ProjectRunTests(unittest.TestCase):
     def test_help_lists_only_the_project_run_syntax(self):
         result = self.run_cli('--help')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines(), [f'Usage: {USAGE}'])
+        self.assertEqual(result.stdout.splitlines()[0], f'Usage: {USAGE}')
+        self.assertIn('--allow-open-with', result.stdout)
         self.assertEqual(result.stderr, '')
 
     def test_documented_dotnet_run_command_resolves_connected_relative_paths(self):
@@ -1035,7 +1072,7 @@ class ProjectRunTests(unittest.TestCase):
     def test_invalid_syntax_never_executes_a_valid_project(self):
         before = self.save(*self.copy_graph())
         for args in [(), ('run',), ('run', 'other.json'), ('run', self.project, '--preview'),
-                     ('preview', self.project), ('goto', self.source), ('scan', '.txt'),
+                     ('preview', self.project), ('goto', self.source), ('filter-by-extension', '.txt'),
                      ('sort', 'System.Size', 'asc'), ('select-range', '0', '1')]:
             with self.subTest(args=args):
                 result = self.run_cli(*args)
@@ -1063,7 +1100,7 @@ class ProjectRunTests(unittest.TestCase):
             ('duplicate input', json.dumps({**original, 'graph': {'nodes': nodes, 'links': [*links, link(0, 1)]}})),
             ('type mismatch', json.dumps({**original, 'graph': {'nodes': nodes, 'links': [link(0, 1, 'files', 'value')]}})),
             ('independent cycle', json.dumps({**original, 'graph': {
-                'nodes': [*nodes, node('scan', '.txt'), node('scan', '.txt')],
+                'nodes': [*nodes, node('filter-by-extension', '.txt'), node('filter-by-extension', '.txt')],
                 'links': [*links, link(2, 3), link(3, 2)]}})),
             ('absolute folder', json.dumps({**original, 'graph': {
                 'nodes': [nodes[0], node('copy', str(self.output))], 'links': links}})),
@@ -1131,11 +1168,11 @@ class ProjectRunTests(unittest.TestCase):
                 self.assertEqual(self.project.read_bytes(), before)
 
     @unittest.skipUnless(os.name == 'nt', 'Windows file property handlers required')
-    def test_scan_sort_and_range_feed_copy_in_order(self):
+    def test_filter_by_extension_sort_and_range_feed_copy_in_order(self):
         (self.source / 'a-small.JPG').write_bytes(b'1')
         (self.source / 'b-big.jpg').write_bytes(b'22222')
         (self.source / 'c-medium.jpg').write_bytes(b'333')
-        nodes = [node('goto', 'input'), node('scan', '.jpg'), node('sort', 'System.Size', descending='true'),
+        nodes = [node('goto', 'input'), node('filter-by-extension', '.jpg'), node('sort', 'System.Size', descending='true'),
                  node('select-range', '0', end='1'), node('copy', 'output'),
                  node('select-range', '0', end='2', interval='2'), node('copy', 'stepped')]
         self.save(nodes, [link(i, i + 1) for i in range(4)] + [link(2, 5), link(5, 6)])

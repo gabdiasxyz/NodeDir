@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -467,11 +468,11 @@ public sealed class EditorTests
             read.Fields.Single(f => f.Definition.Id == "attribute").Value = "Month";
             read.Fields.Single(f => f.Definition.Id == "type").Value = attributeFails ? "String" : "Number";
             var consumer = graph.Add(attributeFails ? "concat" : "add");
-            var scan = graph.Add(NodeKind.Scan);
+            var extensionFilter = graph.Add(NodeKind.FilterByExtension);
             Assert.True(graph.Connect(source.Output, set.Input));
             Assert.True(graph.Connect(set.Output, read.Input));
             Assert.True(graph.Connect(read.OutputPort("attribute")!, consumer.ValuePort));
-            Assert.True(graph.Connect(read.Output, scan.Input));
+            Assert.True(graph.Connect(read.Output, extensionFilter.Input));
             var subnet = graph.Collapse([read]);
             Assert.Equal(new[] { attributeFails ? PortType.String : PortType.Number, PortType.Files }, subnet.Outputs.Select(p => p.Type));
 
@@ -1209,9 +1210,9 @@ public sealed class EditorTests
             goTo.Value = "source";
             var copy = graph.Add(NodeKind.Copy);
             copy.Value = "out";
-            var scan = graph.Add(NodeKind.Scan);
+            var extensionFilter = graph.Add(NodeKind.FilterByExtension);
             Assert.True(graph.Connect(goTo.Output, copy.Input));
-            Assert.True(graph.Connect(copy.Output, scan.Input));
+            Assert.True(graph.Connect(copy.Output, extensionFilter.Input));
             var project = Path.Combine(folder.FullName, "Copy.ndir");
             ProjectFile.Save(project, graph, new(), folder.FullName);
             window.OpenProject(project);
@@ -2689,7 +2690,7 @@ public sealed class EditorTests
             Assert.Empty(second.Nodes);
             Assert.Equal(2, tabs.Items.Count);
             Click("Paste");
-            Assert.Equal(NodeKind.Scan, Assert.Single(second.Nodes).Definition.Id);
+            Assert.Equal(NodeKind.FilterByExtension, Assert.Single(second.Nodes).Definition.Id);
             PumpUntil(window.Dispatcher, () => editor.Items.Count == 1);
             editor.SelectedItem = second.Nodes[0];
             Click("Undo");
@@ -2699,7 +2700,7 @@ public sealed class EditorTests
             Assert.Equal(4, initial.Nodes.Count);
             tabs.SelectedIndex = 1;
             Click("Redo");
-            Assert.Equal(NodeKind.Scan, Assert.Single(Assert.IsType<WorkflowGraph>(window.DataContext).Nodes).Definition.Id);
+            Assert.Equal(NodeKind.FilterByExtension, Assert.Single(Assert.IsType<WorkflowGraph>(window.DataContext).Nodes).Definition.Id);
             tabs.SelectedIndex = 0;
             Click("Paste");
             Assert.Equal(5, initial.Nodes.Count);
@@ -2773,7 +2774,7 @@ public sealed class EditorTests
         {
             WorkflowGraph Current() => Assert.IsType<WorkflowGraph>(window.DataContext);
             var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
-            var node = Current().Add(NodeKind.Scan);
+            var node = Current().Add(NodeKind.FilterByExtension);
             editor.SelectedItems!.Add(node);
             ClickAction(window, "Copy");
             var edit = Assert.IsType<MenuItem>(Assert.IsType<Menu>(window.FindName("MainMenu")).Items[1]);
@@ -2812,7 +2813,7 @@ public sealed class EditorTests
         {
             WorkflowGraph Current() => Assert.IsType<WorkflowGraph>(window.DataContext);
             var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
-            var first = Current().Add(NodeKind.Scan, new Point(120, 120));
+            var first = Current().Add(NodeKind.FilterByExtension, new Point(120, 120));
             var second = Current().Add(NodeKind.Sort, new Point(360, 120));
             var before = Current().Nodes.Select(node => node.Location).ToArray();
             _ = new System.Windows.Interop.WindowInteropHelper(window).EnsureHandle();
@@ -2850,7 +2851,7 @@ public sealed class EditorTests
             var draft = Current().Add(NodeKind.RunQueue);
             draft.Value = "-";
             var varNode = Current().Add(NodeKind.Variable);
-            var target = Current().Add(NodeKind.Scan);
+            var target = Current().Add(NodeKind.FilterByExtension);
             Assert.True(Current().Connect(varNode.Output, target.ValuePort));
             var presenter = new ContentPresenter { Content = varNode,
                 ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
@@ -2925,7 +2926,7 @@ public sealed class EditorTests
             var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
             var tabs = Assert.IsType<ListBox>(window.FindName("ProjectTabs"));
             var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
-            editor.SelectedItems!.Add(graph.Add(NodeKind.Scan));
+            editor.SelectedItems!.Add(graph.Add(NodeKind.FilterByExtension));
             ClickAction(window, "Copy");
             ClickAction(window, "Paste");
             ClickAction(window, "New");
@@ -3031,8 +3032,8 @@ public sealed class EditorTests
             var graph = new WorkflowGraph();
             var source = graph.Add(NodeKind.GoTo);
             source.Value = folder.FullName;
-            var scan = graph.Add(NodeKind.Scan);
-            graph.Connect(source.Output, scan.Input);
+            var extensionFilter = graph.Add(NodeKind.FilterByExtension);
+            graph.Connect(source.Output, extensionFilter.Input);
             ProjectFile.Save(path, graph, new(true, true));
             window.OpenProject(path);
             window.OpenProject(path);
@@ -3704,6 +3705,7 @@ public sealed class EditorTests
 
     [InlineData("Is Blank", "template:is-blank", true)]
     [InlineData("Replace Text", "replace-text", false)]
+    [InlineData("Open With", "open-with", false)]
     [InlineData("Replace Match", "replace-match", false)]
     [InlineData("Regex Replace", "regex-replace", false)]
     [InlineData("Prepend Text", "template:prepend-text", true)]
@@ -3737,6 +3739,14 @@ public sealed class EditorTests
             Assert.Equal(subnet, card.Network is not null);
             Assert.Equal(iconId, card.IconId);
             PumpUntil(window.Dispatcher, () => VisualDescendants(editor).OfType<Image>().Any(image => ReferenceEquals(icon, image.Source)));
+            if (iconId == "open-with")
+            {
+                Assert.Equal(PortType.Files, card.Output.Type);
+                Assert.Equal(PortType.Files, Assert.Single(card.Inputs, input => input.Id == "files").Type);
+                Assert.Equal(PortType.String, Assert.Single(card.Inputs, input => input.Id == "application").Type);
+                var title = new ContentPresenter { Content = card, ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
+                Assert.True(FindParameterField(title, "APPLICATION").IsEnabled);
+            }
             if (subnet)
             {
                 Assert.True(card.Network!.Nodes.Count >= 3);
@@ -4021,7 +4031,9 @@ public sealed class EditorTests
             .Concat(NodePaletteCatalog.LoopEntries).Select(node => node.Id)
             .Concat([SubnetTemplate.MovePaletteId, SubnetTemplate.HasFilesPaletteId, SubnetTemplate.FindDuplicatesPaletteId,
                 SubnetTemplate.GoRecursivePaletteId, "template:split-by-attribute-presence", "template:is-blank", "template:all-true", "template:append-text",
-                "template:prepend-text", "template:trim-whitespace", "template:edit-json-file", "template:check-json-syntax"]);
+                "template:prepend-text", "template:trim-whitespace", "template:edit-json-file", "template:check-json-syntax",
+                SubnetTemplate.OpenFilesByExtensionPaletteId, SubnetTemplate.OpenFirstFilePaletteId,
+                "template:filter-by-name", "template:filter-by-size", "template:filter-by-text"]);
         var folders = NodePaletteCatalog.Folders;
         Assert.Equal(expected.Order(StringComparer.Ordinal),
             folders.SelectMany(folder => folder.Nodes).Select(node => node.Id).Order(StringComparer.Ordinal));
@@ -4526,6 +4538,168 @@ public sealed class EditorTests
     });
 
     [Fact]
+    public Task OpenWithApplicationConnectorDisablesTheLiteralAndBrowseUntilDisconnected() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var graph = new WorkflowGraph();
+            var open = graph.Add("open-with");
+            var source = graph.Add("variable");
+            var parameter = Assert.Single(open.Fields, field => field.Definition.Id == "application");
+            parameter.Value = @"C:\Apps\Literal Viewer.exe";
+            var card = new ContentPresenter { Content = open, ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
+            var field = FindParameterField(card, "APPLICATION");
+            var browse = Assert.Single(VisualDescendants(card).OfType<Button>(), button =>
+                button.Visibility == Visibility.Visible && Equals(button.Content, "Browse…"));
+            Assert.Equal(PortType.String, parameter.Port.Type);
+            Assert.Single(VisualDescendants(card).OfType<WireConnector>(), connector =>
+                connector.Visibility == Visibility.Visible && ReferenceEquals(parameter.Port, connector.DataContext));
+            Assert.True(field.IsEnabled && browse.IsEnabled);
+            Assert.True(graph.Connect(source.Output, parameter.Port));
+            Assert.False(field.IsEnabled || browse.IsEnabled);
+            graph.Disconnect(parameter.Port);
+            Assert.True(field.IsEnabled && browse.IsEnabled);
+            Assert.Equal(parameter.Value, field.Text);
+        }
+        finally { window.Close(); }
+    });
+
+    [Theory]
+    [InlineData("Filter by Extension", "filter-by-extension", null, false)]
+    [InlineData("Check Application", "check-application", null, true)]
+    [InlineData("Open Files by Extension", "open-files-by-extension", "filter-by-extension", true)]
+    [InlineData("Open First File", "open-first-file", "select-range", true)]
+    public Task OpenWithHelpersInsertFromPaletteWithTypedEditorsAndDedicatedIcons(string label, string id, string? selector, bool executable) => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            window.OpenNodePalette(new Point(80, 100));
+            Assert.IsType<TextBox>(window.FindName("NodeSearch")).Text = label;
+            var matches = Assert.IsType<ListBox>(window.FindName("NodeMatches"));
+            var definition = Assert.Single(matches.Items.OfType<NodeDefinition>(), entry => entry.Name == label);
+            var palette = new ContentPresenter { Content = definition, ContentTemplate = matches.ItemTemplate };
+            Arrange(palette);
+            var icon = Assert.Single(VisualDescendants(palette).OfType<Image>()).Source;
+            Assert.Same(window.FindResource($"NodeIcon.{id}"), icon);
+            Assert.False(Assert.IsType<DrawingImage>(icon).Drawing.Bounds.IsEmpty);
+            ClickPaletteRow(matches, label);
+
+            var node = Assert.Single(graph.Nodes);
+            var card = new ContentPresenter { Content = node, ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
+            var field = FindParameterField(card, executable ? "APPLICATION" : "EXTENSION");
+            Assert.Same(icon, Assert.Single(VisualDescendants(card).OfType<Image>()).Source);
+            var parameter = Assert.Single(node.Fields, field => field.Definition.Id == (executable ? "application" : "value"));
+            Assert.Equal(PortType.String, parameter.Port.Type);
+            Assert.Equal(executable, parameter.Definition.IsExecutable);
+            var buttons = VisualDescendants(card).OfType<Button>().Where(button =>
+                button.Visibility == Visibility.Visible && Equals(button.Content, "Browse…"));
+            var browse = executable ? Assert.Single(buttons) : null;
+            if (!executable)
+                Assert.Empty(buttons);
+            Assert.True(field.IsEnabled);
+            field.Text = executable ? @"C:\Apps\Viewer.exe" : ".pdf";
+            var variable = graph.Add("variable");
+            Assert.True(graph.Connect(variable.Output, parameter.Port));
+            Assert.False(field.IsEnabled);
+            if (browse is not null)
+                Assert.False(browse.IsEnabled);
+            graph.Disconnect(parameter.Port);
+            Assert.True(field.IsEnabled && browse?.IsEnabled != false);
+            Assert.Equal(parameter.Value, field.Text);
+
+            if (selector is not null)
+            {
+                Assert.Equal(id, node.TemplateId);
+                Assert.Equal(PortType.Files, Assert.Single(node.Outputs).Type);
+                Assert.Equal(PortType.Files, node.Input!.Type);
+                var child = Assert.IsType<WorkflowGraph>(node.Network);
+                Assert.Contains(child.Nodes, item => item.Definition.Id == selector);
+                if (executable)
+                    Assert.Contains(child.Links, link => link.From.Id == "port" && link.To.Id == "application" && link.To.Node.Definition.Id == "open-with");
+                if (selector == "filter-by-extension")
+                {
+                    Assert.Equal(PortType.String, Assert.Single(node.Fields, item => item.Definition.Id == "extension").Port.Type);
+                    Assert.Contains(child.Links, link => link.From.Node.Output.Id == "port" && link.To.Id == "value" && link.To.Node.Definition.Id == "filter-by-extension");
+                }
+            }
+            else
+            {
+                Assert.Equal(id, node.Definition.Id);
+                Assert.Equal(executable ? PortType.Boolean : PortType.Files, node.Output.Type);
+                if (executable)
+                    Assert.Equal("Available", node.Output.Label);
+                else
+                    Assert.Null(node.Network);
+            }
+        }
+        finally { window.Close(); }
+    });
+
+    [Theory]
+    [InlineData("Filter by Name", "filter-by-name", "SEARCH TEXT", PortType.String, "log", "")]
+    [InlineData("Filter by Size", "filter-by-size", "MINIMUM BYTES", PortType.Number, "1024", "0")]
+    [InlineData("Filter by Text", "filter-by-text", "SEARCH TEXT", PortType.String, "todo", "")]
+    public Task FileFiltersInsertFromTheFilesFolderWithWireableSettingsAndSharedIcons(string label, string id,
+        string settingLabel, PortType type, string literal, string defaultValue) => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var search = Assert.IsType<TextBox>(window.FindName("NodeSearch"));
+            var matches = Assert.IsType<ListBox>(window.FindName("NodeMatches"));
+            window.OpenNodePalette(new Point(80, 100));
+            search.Text = "filter by";
+            Assert.Single(matches.Items.OfType<NodeDefinition>(), item => item.Name == "Filter by Extension");
+            Assert.Contains(matches.Items.OfType<NodeDefinition>(), item => item.Name == label);
+            search.Text = "";
+            ClickPaletteRow(matches, "Files");
+            var entry = Assert.Single(matches.Items.OfType<NodeDefinition>(), item => item.Name == label);
+            var palette = new ContentPresenter { Content = entry, ContentTemplate = matches.ItemTemplate };
+            Arrange(palette);
+            var icon = Assert.IsType<DrawingImage>(Assert.Single(VisualDescendants(palette).OfType<Image>()).Source);
+            Assert.Same(window.FindResource($"NodeIcon.{id}"), icon);
+            Assert.False(icon.Drawing.Bounds.IsEmpty);
+            ClickPaletteRow(matches, label);
+
+            var node = Assert.Single(graph.Nodes);
+            Assert.Equal(id, node.TemplateId);
+            Assert.Equal(PortType.Files, Assert.Single(node.Inputs, input => input.Id == "files").Type);
+            Assert.Equal(new[] { "Matched", "Unmatched" }, node.Outputs.Select(output => output.Label));
+            Assert.All(node.Outputs, output => Assert.Equal(PortType.Files, output.Type));
+            var card = new ContentPresenter { Content = node, ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
+            var field = FindParameterField(card, settingLabel);
+            Assert.Same(icon, Assert.Single(VisualDescendants(card).OfType<Image>()).Source);
+            var parameter = Assert.Single(node.Fields);
+            Assert.Equal(type, parameter.Port.Type);
+            Assert.Equal(defaultValue, field.Text);
+            field.Text = literal;
+            Assert.Equal(literal, parameter.Value);
+            var variable = graph.Add("variable");
+            variable.VariableType = type;
+            Assert.True(graph.Connect(variable.Output, parameter.Port));
+            Assert.False(field.IsEnabled);
+            Assert.True(graph.Disconnect(parameter.Port));
+            Assert.True(field.IsEnabled);
+            Assert.Equal(literal, field.Text);
+
+            var child = Assert.IsType<WorkflowGraph>(node.Network);
+            child.Add("not");
+            window.OpenNodePalette(new Point(540, 100));
+            search.Text = label;
+            ClickPaletteRow(matches, label);
+            var fresh = graph.Nodes[^1];
+            Assert.NotSame(child, fresh.Network);
+            Assert.DoesNotContain(fresh.Network!.Nodes, item => item.Definition.Id == "not");
+            Assert.Equal(defaultValue, Assert.Single(fresh.Fields).Value);
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
     public Task GoRecursivePaletteInsertsEditableSubnetWithFolderAndDepth() => RunOnSta(() =>
     {
         var folder = Directory.CreateTempSubdirectory();
@@ -4693,7 +4867,7 @@ public sealed class EditorTests
             selected.Add(graph.Nodes[2]);
             Assert.Equal("> Sort", title.Text);
             selected.Remove(graph.Nodes[2]);
-            Assert.Equal("> Scan", title.Text);
+            Assert.Equal("> Filter by Extension", title.Text);
         }
         finally { window.Close(); }
     });
@@ -4705,16 +4879,16 @@ public sealed class EditorTests
         try
         {
             var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
-            var scan = graph.Add(NodeKind.Scan);
+            var extensionFilter = graph.Add(NodeKind.FilterByExtension);
             var variable = graph.Add(NodeKind.Variable);
             var template = Assert.IsType<DataTemplate>(window.FindResource("GraphNode"));
-            var presenter = new ContentPresenter { Content = scan, ContentTemplate = template };
+            var presenter = new ContentPresenter { Content = extensionFilter, ContentTemplate = template };
             presenter.ApplyTemplate();
             var field = FindParameterField(presenter, "EXTENSION");
             Assert.True(field.IsEnabled);
-            Assert.True(graph.Connect(variable.Output, scan.ValuePort));
+            Assert.True(graph.Connect(variable.Output, extensionFilter.ValuePort));
             PumpUntil(window.Dispatcher, () => !field.IsEnabled);
-            Assert.True(graph.Disconnect(scan.ValuePort));
+            Assert.True(graph.Disconnect(extensionFilter.ValuePort));
             PumpUntil(window.Dispatcher, () => field.IsEnabled);
             Assert.Equal(".jpg", field.Text);
         }
@@ -4817,8 +4991,8 @@ public sealed class EditorTests
             AddConnectedFileChain(graph);
             var links = graph.Links.Take(2).ToArray();
             var variable = graph.Add(NodeKind.Variable);
-            var scan = graph.Add(NodeKind.Scan);
-            Assert.True(graph.Connect(variable.Output, scan.ValuePort));
+            var extensionFilter = graph.Add(NodeKind.FilterByExtension);
+            Assert.True(graph.Connect(variable.Output, extensionFilter.ValuePort));
             var keep = graph.Links.Except(links).ToArray();
             var nodes = graph.Nodes.ToArray();
             window.Show();
@@ -4974,7 +5148,7 @@ public sealed class EditorTests
             var graph = new WorkflowGraph();
             var variable = graph.Add(NodeKind.Variable);
             var source = graph.Add(NodeKind.GoTo);
-            var scan = graph.Add(NodeKind.Scan);
+            var extensionFilter = graph.Add(NodeKind.FilterByExtension);
             var range = graph.Add(NodeKind.SelectRange);
             var sort = graph.Add(NodeKind.Sort);
             var linkTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphLink"));
@@ -4989,8 +5163,8 @@ public sealed class EditorTests
             var variableDot = Assert.IsType<System.Windows.Shapes.Ellipse>(variableConnector.Template.FindName("PART_Connector", variableConnector));
             foreach (var (type, target, color) in new[]
             {
-                (PortType.Files, scan.Input, Color.FromRgb(94, 167, 242)),
-                (PortType.String, scan.ValuePort, Color.FromRgb(235, 198, 83)),
+                (PortType.Files, extensionFilter.Input, Color.FromRgb(94, 167, 242)),
+                (PortType.String, extensionFilter.ValuePort, Color.FromRgb(235, 198, 83)),
                 (PortType.Number, range.ValuePort, Color.FromRgb(239, 110, 110)),
                 (PortType.Boolean, sort.DescendingPort, Color.FromRgb(177, 134, 245))
             })
@@ -5044,7 +5218,7 @@ public sealed class EditorTests
                     Assert.NotNull(Assert.IsType<Image>(caption.FindName("ApplicationIcon")).Source);
                     Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(caption.FindName("TitleText")).FontWeight);
                     var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
-                    Assert.Equal("NodeDir version 0.0.031", message.Text);
+                    Assert.Equal("NodeDir version 0.0.032", message.Text);
                     Assert.Equal(FontWeights.Normal, message.FontWeight);
                     var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
                     Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);
@@ -5363,6 +5537,432 @@ public sealed class EditorTests
         }
     });
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task OpenWithConfirmsTheApplicationBeforeRunOrWatch(bool watch) => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-open-with-");
+        var window = new MainWindow { ShowActivated = false, ShowInTaskbar = false, Left = -10000, Top = -10000 };
+        try
+        {
+            var input = folder.CreateSubdirectory("input");
+            File.WriteAllText(Path.Combine(input.FullName, "note.txt"), "fixture");
+            var application = Path.Combine(folder.FullName, "Missing Viewer.exe");
+            var graph = new WorkflowGraph();
+            var source = graph.Add(watch ? "watch-folder" : "goto");
+            source.Value = input.FullName;
+            var open = graph.Add("open-with");
+            Assert.Single(open.Fields).Value = application;
+            Assert.True(graph.Connect(source.Output, open.Input));
+            var project = Path.Combine(folder.FullName, "Handoff.ndir");
+            ProjectFile.Save(project, graph, new(AutomaticPreview: true), folder.FullName);
+            window.Show();
+            window.OpenProject(project);
+            var active = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
+            var label = Assert.IsType<TextBlock>(window.FindName("RunProjectLabel"));
+            var message = Assert.IsType<TextBlock>(window.FindName("PreviewMessage"));
+            PumpUntil(window.Dispatcher, () => editor.Items.Contains(active.Nodes[1]));
+            editor.SelectedItem = active.Nodes[1];
+            Assert.IsType<MenuItem>(window.FindName("RunButton")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            PumpUntil(window.Dispatcher, () => message.Text.Contains("would open"));
+            Assert.Contains(application, message.Text);
+            var automatic = Assert.IsType<ToggleButton>(window.FindName("AutomaticPreviewToggle"));
+            automatic.IsChecked = false;
+            automatic.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            automatic.IsChecked = true;
+            automatic.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            PumpUntil(window.Dispatcher, () => message.Text.Contains("would open"));
+            Assert.Empty(window.OwnedWindows.OfType<MessageDialog>());
+
+            Confirm(allow: false);
+            Assert.Equal("Run", label.Text);
+            Assert.Contains("would open", message.Text);
+
+            if (!watch)
+            {
+                Confirm(allow: true);
+                PumpUntil(window.Dispatcher, () => message.Text.Contains("Application file does not exist"));
+            }
+
+            void Confirm(bool allow)
+            {
+                var ownerHandle = new WindowInteropHelper(window).EnsureHandle();
+                var inspect = window.Dispatcher.InvokeAsync(() =>
+                {
+                    var dialog = ModalTestWindow.GetMessageDialog(window, ownerHandle);
+                    try
+                    {
+                        Assert.Same(window, dialog.Owner);
+                        Assert.False(ModalTestWindow.IsWindowEnabled(ownerHandle));
+                        Assert.Equal("Allow Open With", dialog.Title);
+                        var text = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
+                        Assert.Contains(application, text.Text);
+                        Assert.Contains(watch ? "Watch session" : "this run", text.Text);
+                        var cancel = Assert.IsType<Button>(dialog.FindName("CancelAction"));
+                        Assert.True(cancel.IsDefault);
+                        if (allow)
+                            Assert.IsType<Button>(dialog.FindName("PrimaryAction")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                    }
+                    finally { if (dialog.IsVisible) dialog.Close(); }
+                }, DispatcherPriority.ApplicationIdle);
+                run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                Assert.True(inspect.Task.IsCompleted);
+                inspect.Task.GetAwaiter().GetResult();
+            }
+        }
+        finally
+        {
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Theory]
+    [InlineData(false, "CancelAction")]
+    [InlineData(false, "PrimaryAction")]
+    [InlineData(true, "Kill")]
+    [InlineData(true, "Quit")]
+    [InlineData(false, "Quit")]
+    [InlineData(false, "CancelQuit")]
+    [InlineData(false, "SaveAndQuit")]
+    public Task OpenWithPromotedApplicationKeepsOwnerControlsUsable(bool watch, string action) => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-wired-open-with-");
+        var launches = new ConcurrentQueue<ProcessStartInfo>();
+        var window = new MainWindow(new(), openWithStart: launches.Enqueue)
+            { ShowActivated = false, ShowInTaskbar = false, Left = -10000, Top = -10000 };
+        var dirty = action is "CancelQuit" or "SaveAndQuit";
+        var quits = action is "Quit" or "SaveAndQuit";
+        try
+        {
+            var input = folder.CreateSubdirectory("input");
+            var document = Path.Combine(input.FullName, "note.txt");
+            File.WriteAllText(document, "fixture");
+            var application = Path.Combine(folder.FullName, "Wired Viewer.exe");
+            File.WriteAllText(application, "not an executable");
+            var graph = new WorkflowGraph();
+            var source = graph.Add(watch ? "watch-folder" : "goto");
+            source.Value = input.FullName;
+            var variable = graph.Add("variable");
+            variable.Value = application;
+            var open = graph.Add("open-with");
+            var parameter = Assert.Single(open.Fields, field => field.Definition.Id == "application");
+            parameter.Value = "invalid stale literal";
+            Assert.True(graph.Connect(source.Output, open.Input));
+            var subnet = graph.Collapse([open]);
+            var innerOpen = Assert.Single(subnet.Network!.Nodes, node => node.Definition.Id == "open-with");
+            graph.Promote(subnet, Assert.Single(innerOpen.Fields, field => field.Definition.Id == "application").Port);
+            var promoted = Assert.Single(subnet.Fields);
+            Assert.True(graph.Connect(variable.Output, promoted.Port));
+            Assert.Empty(OpenWithAuthorization.ConfiguredApplications(graph.CaptureData()));
+            var project = Path.Combine(folder.FullName, "Handoff.ndir");
+            ProjectFile.Save(project, graph, new(Autosave: false, AutomaticPreview: false), folder.FullName);
+            window.Show();
+            window.OpenProject(project);
+            var active = Assert.IsType<WorkflowGraph>(window.DataContext);
+            if (dirty)
+            {
+                var sink = active.Add("null");
+                window.ConnectCommand.Execute(((object)active.Nodes[0].Output, (object)sink.Input));
+            }
+            var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
+            var label = Assert.IsType<TextBlock>(window.FindName("RunProjectLabel"));
+            var ownerHandle = new WindowInteropHelper(window).EnsureHandle();
+            MessageDialog? clicked = null;
+            Exception? inspectionError = null;
+            var quitDecision = false;
+            var restartingWatch = false;
+            var detect = new DispatcherTimer(DispatcherPriority.Background, window.Dispatcher) { Interval = TimeSpan.FromMilliseconds(10) };
+            detect.Tick += (_, _) =>
+            {
+                if (window.OwnedWindows.OfType<MessageDialog>().SingleOrDefault(dialog => dialog.IsVisible) is not { } dialog)
+                    return;
+                detect.Stop();
+                if (dirty && clicked is not null)
+                {
+                    try
+                    {
+                        Assert.False(clicked.IsVisible);
+                        Assert.Equal("Quit NodeDir", dialog.Title);
+                        Assert.False(ModalTestWindow.IsWindowEnabled(ownerHandle));
+                        Assert.Empty(launches);
+                        quitDecision = true;
+                        InvokeButton(Assert.IsType<Button>(dialog.FindName(quits ? "PrimaryAction" : "CancelAction")));
+                    }
+                    catch (Exception error) { inspectionError = error; dialog.Close(); }
+                    return;
+                }
+                clicked = dialog;
+                try
+                {
+                    Assert.Same(dialog, ModalTestWindow.GetMessageDialog(window, ownerHandle));
+                    Assert.True(ModalTestWindow.IsWindowEnabled(ownerHandle));
+                    Assert.Equal(watch, Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor")).IsEnabled);
+                    var text = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
+                    Assert.Contains(application, text.Text);
+                    Assert.DoesNotContain("invalid stale literal", text.Text);
+                    Assert.Empty(launches);
+                    if (quits || dirty)
+                    {
+                        if (dirty) detect.Start();
+                        InvokeButton(Assert.IsType<Button>(window.FindName("CaptionClose")));
+                    }
+                    else if (restartingWatch)
+                        InvokeButton(Assert.IsType<Button>(dialog.FindName("PrimaryAction")));
+                    else if (action == "Kill")
+                        InvokeButton(run);
+                    else
+                        InvokeButton(Assert.IsType<Button>(dialog.FindName(action)));
+                }
+                catch (Exception error) { inspectionError = error; dialog.Close(); }
+            };
+            detect.Start();
+            try
+            {
+                InvokeButton(run);
+                PumpUntil(window.Dispatcher, () => inspectionError is not null || clicked is { IsVisible: false } &&
+                    (!dirty || quitDecision) && (quits ? !window.IsVisible : run.IsEnabled && label.Text == "Run"));
+                Assert.Null(inspectionError);
+                Assert.Empty(window.OwnedWindows.OfType<MessageDialog>());
+                if (action == "PrimaryAction")
+                {
+                    var launch = Assert.Single(launches);
+                    Assert.Equal(application, launch.FileName);
+                    Assert.Equal(document, Assert.Single(launch.ArgumentList));
+                }
+                else Assert.Empty(launches);
+                if (dirty)
+                {
+                    Assert.Equal(4, active.Nodes.Count);
+                    Assert.Equal(quits ? 4 : 3, ProjectFile.Load(project).Graph.Nodes.Count);
+                }
+                if (action == "Kill")
+                {
+                    var canceled = clicked;
+                    clicked = null;
+                    restartingWatch = true;
+                    detect.Start();
+                    InvokeButton(run);
+                    PumpUntil(window.Dispatcher, () => inspectionError is not null || clicked is { IsVisible: false } && !launches.IsEmpty);
+                    Assert.Null(inspectionError);
+                    Assert.NotSame(canceled, clicked);
+                    Assert.Empty(window.OwnedWindows.OfType<MessageDialog>());
+                    Assert.Equal(document, Assert.Single(Assert.Single(launches).ArgumentList));
+                    InvokeButton(run);
+                    PumpUntil(window.Dispatcher, () => label.Text == "Run");
+                }
+            }
+            finally { detect.Stop(); }
+        }
+        finally
+        {
+            if (window.IsVisible)
+            {
+                if (dirty)
+                {
+                    foreach (var dialog in window.OwnedWindows.OfType<MessageDialog>().ToArray()) dialog.Close();
+                    var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
+                    PumpUntil(window.Dispatcher, () => run.IsEnabled);
+                    ClickAction(window, "Save");
+                }
+                window.Close();
+                PumpUntil(window.Dispatcher, () => !window.IsVisible);
+            }
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Fact]
+    public Task OpenWithWatchPromptsOnTheNextArrivalAfterCancelingDirtyQuit() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-quit-open-with-");
+        var launches = new ConcurrentQueue<ProcessStartInfo>();
+        var window = new MainWindow(new(), openWithStart: launches.Enqueue)
+            { ShowActivated = false, ShowInTaskbar = false, Left = -10000, Top = -10000 };
+        var projectOpened = false;
+        try
+        {
+            var inbox = folder.CreateSubdirectory("input");
+            var first = Path.Combine(inbox.FullName, "during-quit.txt");
+            var second = Path.Combine(inbox.FullName, "after-cancel.txt");
+            var application = Path.Combine(folder.FullName, "Viewer.exe");
+            File.WriteAllText(application, "not an executable");
+            var graph = new WorkflowGraph();
+            var source = graph.Add("watch-folder");
+            source.Value = inbox.FullName;
+            var variable = graph.Add("variable");
+            variable.Value = application;
+            var open = graph.Add("open-with");
+            Assert.True(graph.Connect(source.Output, open.Input));
+            Assert.True(graph.Connect(variable.Output, Assert.Single(open.Fields).Port));
+            var project = Path.Combine(folder.FullName, "Handoff.ndir");
+            ProjectFile.Save(project, graph, new(Autosave: false, AutomaticPreview: false), folder.FullName);
+            window.Show();
+            window.OpenProject(project);
+            projectOpened = true;
+            var active = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var sink = active.Add("null");
+            window.ConnectCommand.Execute(((object)active.Nodes[0].Output, (object)sink.Input));
+
+            var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
+            var label = Assert.IsType<TextBlock>(window.FindName("RunProjectLabel"));
+            var title = Assert.IsType<TextBlock>(window.FindName("PreviewTitle"));
+            var status = Assert.IsType<TextBlock>(window.FindName("PreviewMessage"));
+            var ownerHandle = new WindowInteropHelper(window).EnsureHandle();
+            InvokeButton(run);
+            PumpUntil(window.Dispatcher, () => title.Text.StartsWith("Watching", StringComparison.Ordinal) &&
+                status.Text.Contains("Run finished.", StringComparison.Ordinal));
+
+            InvokeButton(Assert.IsType<Button>(window.FindName("CaptionClose")));
+            var cancelQuit = window.Dispatcher.InvokeAsync(() =>
+            {
+                var dialog = ModalTestWindow.GetMessageDialog(window, ownerHandle);
+                try
+                {
+                    Assert.Equal("Quit NodeDir", dialog.Title);
+                    Assert.False(ModalTestWindow.IsWindowEnabled(ownerHandle));
+                    File.WriteAllText(first, "during Quit");
+                    // Wait for the real batch to reach Open With before letting Quit finish.
+                    PumpUntil(window.Dispatcher, () => status.Text.Contains("requires explicit approval", StringComparison.Ordinal));
+                    Assert.Same(dialog, Assert.Single(window.OwnedWindows.OfType<MessageDialog>()));
+                    Assert.Empty(launches);
+                    File.Delete(first);
+                    InvokeButton(Assert.IsType<Button>(dialog.FindName("CancelAction")));
+                    PumpUntil(window.Dispatcher, () => !dialog.IsVisible);
+                }
+                finally { if (dialog.IsVisible) dialog.Close(); }
+            }, DispatcherPriority.ApplicationIdle);
+            PumpUntil(window.Dispatcher, () => cancelQuit.Task.IsCompleted && run.IsEnabled);
+            cancelQuit.Task.GetAwaiter().GetResult();
+            Assert.Equal("Kill", label.Text);
+            Assert.Equal(3, ProjectFile.Load(project).Graph.Nodes.Count);
+
+            File.WriteAllText(second, "after Cancel");
+            MessageDialog? consent = null;
+            PumpUntil(window.Dispatcher, () => (consent = window.OwnedWindows.OfType<MessageDialog>().SingleOrDefault()) is not null);
+            Assert.Equal("Allow Open With", consent!.Title);
+            Assert.Contains(application, Assert.IsType<TextBlock>(consent.FindName("MessageText")).Text);
+            Assert.Empty(launches);
+            InvokeButton(Assert.IsType<Button>(consent.FindName("PrimaryAction")));
+            PumpUntil(window.Dispatcher, () => !consent.IsVisible && !launches.IsEmpty);
+            var launch = Assert.Single(launches);
+            Assert.Equal(application, launch.FileName);
+            Assert.Equal(second, Assert.Single(launch.ArgumentList));
+        }
+        finally
+        {
+            foreach (var dialog in window.OwnedWindows.OfType<MessageDialog>().ToArray()) dialog.Close();
+            if (projectOpened) ClickAction(window, "Save");
+            window.Close();
+            PumpUntil(window.Dispatcher, () => !window.IsVisible);
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task OpenWithUnwiredRecipeRequiresUpfrontConsentBeforeCopyOrWatch(bool watch) => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-open-recipe-");
+        var launches = new ConcurrentQueue<ProcessStartInfo>();
+        var window = new MainWindow(new(), openWithStart: launches.Enqueue)
+            { ShowActivated = false, ShowInTaskbar = false, Left = -10000, Top = -10000 };
+        try
+        {
+            var input = folder.CreateSubdirectory("input").FullName;
+            var output = folder.CreateSubdirectory("output").FullName;
+            var document = Path.Combine(input, "note.txt");
+            var copied = Path.Combine(output, "note.txt");
+            var application = Path.Combine(folder.FullName, "Recipe Viewer.exe");
+            File.WriteAllText(document, "original");
+            File.WriteAllText(application, "test double");
+            var project = Path.Combine(folder.FullName, "Recipe.ndir");
+            var builder = new MainWindow(new());
+            try
+            {
+                var graph = Assert.IsType<WorkflowGraph>(builder.DataContext);
+                var source = graph.Add(watch ? "watch-folder" : "goto");
+                source.Value = input;
+                var copy = graph.Add("copy");
+                copy.Value = output;
+                Assert.True(graph.Connect(source.Output, copy.Input));
+                builder.OpenNodePalette(new Point(80, 100));
+                Assert.IsType<TextBox>(builder.FindName("NodeSearch")).Text = "Open First File";
+                ClickPaletteRow(Assert.IsType<ListBox>(builder.FindName("NodeMatches")), "Open First File");
+                var recipe = Assert.Single(graph.Nodes, node => node.TemplateId == "open-first-file");
+                Assert.Single(recipe.Fields, field => field.Definition.Id == "application").Value = application;
+                Assert.True(graph.Connect(source.Output, recipe.Input));
+                ProjectFile.Save(project, graph, new(AutomaticPreview: false), folder.FullName);
+            }
+            finally { builder.Close(); }
+
+            window.Show();
+            window.OpenProject(project);
+            var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
+            var label = Assert.IsType<TextBlock>(window.FindName("RunProjectLabel"));
+            var title = Assert.IsType<TextBlock>(window.FindName("PreviewTitle"));
+            var ownerHandle = new WindowInteropHelper(window).EnsureHandle();
+            Decide(allow: false);
+            Assert.Equal("Run", label.Text);
+            Assert.False(File.Exists(copied));
+            Assert.Empty(launches);
+
+            Decide(allow: true);
+            PumpUntil(window.Dispatcher, () => File.Exists(copied) && !launches.IsEmpty &&
+                (watch ? title.Text.StartsWith("Watching", StringComparison.Ordinal) : label.Text == "Run"));
+            Assert.Equal("original", File.ReadAllText(copied));
+            Assert.Equal(document, Assert.Single(Assert.Single(launches).ArgumentList));
+            Assert.Empty(window.OwnedWindows.OfType<MessageDialog>());
+            if (watch)
+            {
+                InvokeButton(run);
+                PumpUntil(window.Dispatcher, () => label.Text == "Run");
+            }
+
+            void Decide(bool allow)
+            {
+                // The click enters the real ShowDialog dispatcher loop only for upfront consent.
+                var inspect = window.Dispatcher.InvokeAsync(() =>
+                {
+                    var dialog = ModalTestWindow.GetMessageDialog(window, ownerHandle);
+                    try
+                    {
+                        Assert.False(ModalTestWindow.IsWindowEnabled(ownerHandle));
+                        Assert.Equal("Run", label.Text);
+                        Assert.DoesNotContain("Watching", title.Text);
+                        Assert.Contains(application, Assert.IsType<TextBlock>(dialog.FindName("MessageText")).Text);
+                        Assert.False(File.Exists(copied));
+                        Assert.Empty(launches);
+                        InvokeButton(Assert.IsType<Button>(dialog.FindName(allow ? "PrimaryAction" : "CancelAction")));
+                    }
+                    catch { dialog.Close(); throw; }
+                }, DispatcherPriority.ApplicationIdle);
+                run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                if (inspect.Abort()) Assert.Fail("Upfront consent did not open a modal dialog.");
+                inspect.Task.GetAwaiter().GetResult();
+            }
+        }
+        finally
+        {
+            window.Close();
+            PumpUntil(window.Dispatcher, () => !window.IsVisible);
+            folder.Delete(recursive: true);
+        }
+    });
+
+    private static void InvokeButton(Button button)
+    {
+        Assert.True(button.IsVisible);
+        Assert.True(button.IsEnabled);
+        var peer = new System.Windows.Automation.Peers.ButtonAutomationPeer(button);
+        Assert.IsAssignableFrom<System.Windows.Automation.Provider.IInvokeProvider>(peer).Invoke();
+    }
+
     [Fact]
     public Task CompareUsesTheSameConditionTextEditorAsSplit() => RunOnSta(() =>
     {
@@ -5444,10 +6044,10 @@ public sealed class EditorTests
     {
         var graph = new WorkflowGraph();
         var branch = graph.Add("branch");
-        var scan = graph.Add("scan");
+        var extensionFilter = graph.Add("filter-by-extension");
         var compare = graph.Add("compare");
         var count = graph.Add("count-files");
-        Assert.True(graph.Connect(scan.Output, branch.Input));
+        Assert.True(graph.Connect(extensionFilter.Output, branch.Input));
         Assert.True(graph.Connect(compare.Output, branch.InputPort("condition")!));
         Assert.True(graph.Connect(branch.OutputPort("false")!, count.Input));
         var input = branch.Input;
@@ -5776,11 +6376,11 @@ public sealed class EditorTests
     private static void AddConnectedFileChain(WorkflowGraph graph)
     {
         var source = graph.Add(NodeKind.GoTo, new Point(0, 0));
-        var scan = graph.Add(NodeKind.Scan, new Point(225, 22));
+        var extensionFilter = graph.Add(NodeKind.FilterByExtension, new Point(225, 22));
         var sort = graph.Add(NodeKind.Sort, new Point(450, 0));
         var range = graph.Add(NodeKind.SelectRange, new Point(675, 22));
-        Assert.True(graph.Connect(source.Output, scan.Input));
-        Assert.True(graph.Connect(scan.Output, sort.Input));
+        Assert.True(graph.Connect(source.Output, extensionFilter.Input));
+        Assert.True(graph.Connect(extensionFilter.Output, sort.Input));
         Assert.True(graph.Connect(sort.Output, range.Input));
     }
 
@@ -5800,9 +6400,9 @@ public sealed class EditorTests
 
             var complete = Assert.IsAssignableFrom<System.Windows.Input.ICommand>(editor.ConnectionCompletedCommand);
             var sort = graph.Nodes[2];
-            var scan = graph.Nodes[1];
+            var extensionFilter = graph.Nodes[1];
             Assert.False(complete.CanExecute(((object)source.Output, (object)sort.Output)));
-            Assert.False(complete.CanExecute(((object)sort.Output, (object)scan.Input)));
+            Assert.False(complete.CanExecute(((object)sort.Output, (object)extensionFilter.Input)));
             Assert.False(complete.CanExecute(((object)sort.Output, (object)range.Input)));
             Assert.True(complete.CanExecute(((object)source.Output, (object)range.Input)));
             complete.Execute(((object)source.Output, (object)range.Input));

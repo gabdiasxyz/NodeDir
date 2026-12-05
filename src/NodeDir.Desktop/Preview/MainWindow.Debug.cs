@@ -176,13 +176,14 @@ public partial class MainWindow
     private async void CloseWindowWithDebug(object? sender, CancelEventArgs e)
     {
         if (_readyToClose) return;
-        if (_running || _closingDebug || _confirmingClose || _projects.Any(tab => tab.DebugRestoring))
+        var consentRun = _awaitingRunConsent ? _oneShotRun : null;
+        if ((_running && consentRun is null) || _closingDebug || _confirmingClose || _projects.Any(tab => tab.DebugRestoring))
         {
             e.Cancel = true;
             return;
         }
         var pending = _projects.Where(tab => tab.DebugPending).ToArray();
-        if (pending.Length == 0 && !_projects.Any(tab => tab.Watcher is not null))
+        if (consentRun is null && pending.Length == 0 && !_projects.Any(tab => tab.Watcher is not null))
         {
             if (!ConfirmQuit()) e.Cancel = true;
             return;
@@ -193,6 +194,13 @@ public partial class MainWindow
         ShowPreview();
         try
         {
+            if (consentRun is not null)
+            {
+                // Abandon consent before the unsaved-changes modal can pump messages. Even if Quit is
+                // canceled, this run stays canceled and the user can explicitly start it again.
+                CancelPreview();
+                await consentRun;
+            }
             foreach (var tab in pending)
                 if (!await RestoreDebug(tab)) return;
             // WPF does not allow a nested Close during the original Closing event.

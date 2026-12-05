@@ -3,7 +3,8 @@ using System.Runtime.InteropServices;
 namespace NodeDir.Core;
 
 internal sealed partial class WorkflowEvaluation(string defaultFolder, string pathBase, bool execute, CancellationToken token,
-    Action<WorkflowNotice>? reportNotice = null, WatchRun? watch = null, string watchPlaceholders = WorkflowRunner.DefaultWatchPlaceholders, DebugFileJournal? journal = null)
+    Action<WorkflowNotice>? reportNotice = null, WatchRun? watch = null, string watchPlaceholders = WorkflowRunner.DefaultWatchPlaceholders,
+    DebugFileJournal? journal = null, OpenWithAuthorization? openWith = null)
 {
     private readonly FileEntryKeys _keys = new();
     private PathReservations? _preview;
@@ -251,8 +252,8 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         // Caching a read on the other side of an intervening write can change later effects.
         bool IsOrderSensitive(Settings data) => data.Child is { } child
             ? child.Nodes.Any(IsOrderSensitive)
-            : data.Definition.ReportsNotice || data.Definition.HasEffects || (hasWrites && data.Node.Kind is "goto" or CompareFoldersNode.Id or "scan" or "sort" or "select-range" or "distinct-files"
-                or "read-property" or HashFilesNode.Id or ReadTextNode.Id or "file-set-operations" or "group-set-operations" or "select-group" or FlattenGroupsNode.Id);
+            : data.Definition.ReportsNotice || data.Definition.HasEffects || (hasWrites && data.Node.Kind is "goto" or CompareFoldersNode.Id or "filter-by-extension" or "sort" or "select-range" or "distinct-files"
+                or CheckApplicationNode.Id or "read-property" or HashFilesNode.Id or ReadTextNode.Id or "file-set-operations" or "group-set-operations" or "select-group" or FlattenGroupsNode.Id);
     }
 
     // Follow the same roots and port-ordered DFS as Run, without evaluating any nodes.
@@ -453,6 +454,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                 WatchPreviewFolder = data.WatchPath?.Location,
                 CheckWatchDestination = _checkWatchDestination,
                 Journal = execute ? journal : null,
+                OpenWith = execute ? openWith : null,
                 ValueTypes = data.Definition.Parameters.ToDictionary(p => p.Id, p =>
                     p.AcceptsAnyValueType && inputs.ContainsKey(p.Id) &&
                     (plan.Links.TryGetValue((index, p.Id), out var link) || plan.PreviewLinks.TryGetValue((index, p.Id), out link))

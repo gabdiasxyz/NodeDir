@@ -1,0 +1,32 @@
+{
+  "version": 4,
+  "options": {},
+  "graph": {
+    "nodes": [
+      {
+        "kind": "subnet", "name": "Filter by Text", "templateId": "filter-by-text", "parameters": {"search": ""},
+        "network": {
+          "nodes": [
+            {"kind": "input", "x": 0, "y": 0, "parameters": {}, "port": {"id": "files", "label": "Files in", "type": "Files"}},
+            {"kind": "input", "x": 0, "y": 160, "parameters": {}, "port": {"id": "search", "label": "Search text", "type": "String", "parameter": {"id": "search", "label": "Search text", "type": "String", "defaultValue": ""}}},
+            {"kind": "read-text", "x": 240, "y": 160, "parameters": {"attribute": "FilterText"}},
+            {"kind": "contains", "x": 510, "y": 160, "parameters": {"value": "", "search": ""}},
+            {"kind": "split", "x": 780, "y": 0, "parameters": {"value": ""}},
+            {"kind": "output", "x": 1040, "y": 0, "parameters": {}, "port": {"id": "matched", "label": "Matched", "type": "Files"}},
+            {"kind": "output", "x": 1040, "y": 160, "parameters": {}, "port": {"id": "unmatched", "label": "Unmatched", "type": "Files"}}
+          ],
+          "links": [
+            {"from": 0, "to": 2, "source": "port", "target": "files"},
+            {"from": 0, "to": 4, "source": "port", "target": "files"},
+            {"from": 2, "to": 3, "source": "text", "target": "value"},
+            {"from": 1, "to": 3, "source": "port", "target": "search"},
+            {"from": 3, "to": 4, "source": "value", "target": "condition"},
+            {"from": 4, "to": 5, "source": "matched", "target": "port"},
+            {"from": 4, "to": 6, "source": "unmatched", "target": "port"}
+          ]
+        }
+      }
+    ],
+    "links": []
+  }
+}

@@ -7,7 +7,7 @@ namespace NodeDir.Desktop;
 // Names used by the starter graph and existing callers. The registry accepts any registered ID.
 public static class NodeKind
 {
-    public const string GoTo = "goto", WatchFolder = "watch-folder", Scan = "scan", Sort = "sort", SelectRange = "select-range",
+    public const string GoTo = "goto", WatchFolder = "watch-folder", FilterByExtension = "filter-by-extension", Sort = "sort", SelectRange = "select-range",
         Variable = "variable", Copy = "copy", Rename = "rename", RunQueue = "run-queue";
 }
 

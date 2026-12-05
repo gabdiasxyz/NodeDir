@@ -115,9 +115,24 @@
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,3 V1 H4 L6,3 H10 V7 H1 Z M3,7 V14 H8 M8,12 V10 H11 L13,12 H16 V16 H8 Z" />
         </DrawingImage.Drawing>
     </DrawingImage>
-    <DrawingImage x:Key="NodeIcon.scan">
+    <DrawingImage x:Key="NodeIcon.filter-by-extension">
         <DrawingImage.Drawing>
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M14,6 A5,5 0 1 1 4,6 A5,5 0 1 1 14,6 M5.5,9.5 L1,14" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.filter-by-name">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,1 H10 L15,6 L6,15 L1,10 Z M6,4 A1,1 0 1 1 4,4 A1,1 0 1 1 6,4 M5,10 L10,5 M7,12 L12,7" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.filter-by-size">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,4 H15 V12 H1 Z M4,4 V8 M7,4 V7 M10,4 V8 M13,4 V7" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.filter-by-text">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M9,15 H2 V1 H9 L13,5 V7 M9,1 V5 H13 M4,5 H6 M4,8 H7 M4,11 H6 M14,11 A3,3 0 1 1 8,11 A3,3 0 1 1 14,11 M13,13 L16,16" />
         </DrawingImage.Drawing>
     </DrawingImage>
     <DrawingImage x:Key="NodeIcon.sort">
@@ -235,6 +250,27 @@
     <DrawingImage x:Key="NodeIcon.replace-text">
         <DrawingImage.Drawing>
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,1 H9 L12,4 V7 M9,1 V4 H12 M2,1 V15 H8 M5,6 H8 M5,9 H7 M9,13 L13.5,8.5 L15,10 L10.5,14.5 H9 Z" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.open-with">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M8,3 H2 V14 H13 V8 M7,9 L14,2 M9.5,2 H14 V6.5" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+
+    <DrawingImage x:Key="NodeIcon.check-application">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1.5,2.5 H14.5 V13.5 H1.5 Z M1.5,5 H14.5 M5,9 L7.5,11 L11,7.5" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.open-files-by-extension">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1.5,2 H10 L14.5,6.5 V13 M10,2 V6.5 H14.5 M1.5,2 V14.5 H5 M4.5,6 H7.5 M4.5,9 H7.5 M8,13 H13 M11,11 L13,13 L11,15" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.open-first-file">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1.5,1.5 H9 L13,5.5 V7 M9,1.5 V5.5 H13 M1.5,1.5 V14.5 H8 M4,7.5 L5.5,6.5 V11.5 M4,11.5 H7 M9,11.5 H15 M12,8.5 L15,11.5 L12,14.5" />
         </DrawingImage.Drawing>
     </DrawingImage>
     <DrawingImage x:Key="NodeIcon.replace-match">
@@ -484,7 +520,10 @@
             <Trigger Property="Tag" Value="palette-back"><Setter Property="Source" Value="{StaticResource NodeIcon.palette-back}" /></Trigger>
             <Trigger Property="Tag" Value="{x:Static local:NodeKind.GoTo}"><Setter Property="Source" Value="{StaticResource NodeIcon.goto}" /></Trigger>
             <Trigger Property="Tag" Value="{x:Static local:NodeKind.WatchFolder}"><Setter Property="Source" Value="{StaticResource NodeIcon.watch-folder}" /></Trigger>
-            <Trigger Property="Tag" Value="{x:Static local:NodeKind.Scan}"><Setter Property="Source" Value="{StaticResource NodeIcon.scan}" /></Trigger>
+            <Trigger Property="Tag" Value="{x:Static local:NodeKind.FilterByExtension}"><Setter Property="Source" Value="{StaticResource NodeIcon.filter-by-extension}" /></Trigger>
+            <Trigger Property="Tag" Value="{x:Static core:SubnetTemplate.FilterByNamePaletteId}"><Setter Property="Source" Value="{StaticResource NodeIcon.filter-by-name}" /></Trigger>
+            <Trigger Property="Tag" Value="{x:Static core:SubnetTemplate.FilterBySizePaletteId}"><Setter Property="Source" Value="{StaticResource NodeIcon.filter-by-size}" /></Trigger>
+            <Trigger Property="Tag" Value="{x:Static core:SubnetTemplate.FilterByTextPaletteId}"><Setter Property="Source" Value="{StaticResource NodeIcon.filter-by-text}" /></Trigger>
             <Trigger Property="Tag" Value="{x:Static local:NodeKind.Sort}"><Setter Property="Source" Value="{StaticResource NodeIcon.sort}" /></Trigger>
             <Trigger Property="Tag" Value="{x:Static local:NodeKind.SelectRange}"><Setter Property="Source" Value="{StaticResource NodeIcon.select-range}" /></Trigger>
             <Trigger Property="Tag" Value="{x:Static local:NodeKind.Variable}"><Setter Property="Source" Value="{StaticResource NodeIcon.variable}" /></Trigger>
@@ -532,6 +571,11 @@
             <Trigger Property="Tag" Value="template:edit-json-file"><Setter Property="Source" Value="{StaticResource NodeIcon.edit-json-file}" /></Trigger>
             <Trigger Property="Tag" Value="template:check-json-syntax"><Setter Property="Source" Value="{StaticResource NodeIcon.check-json-syntax}" /></Trigger>
             <Trigger Property="Tag" Value="replace-text"><Setter Property="Source" Value="{StaticResource NodeIcon.replace-text}" /></Trigger>
+            <Trigger Property="Tag" Value="open-with"><Setter Property="Source" Value="{StaticResource NodeIcon.open-with}" /></Trigger>
+
+            <Trigger Property="Tag" Value="check-application"><Setter Property="Source" Value="{StaticResource NodeIcon.check-application}" /></Trigger>
+            <Trigger Property="Tag" Value="template:open-files-by-extension"><Setter Property="Source" Value="{StaticResource NodeIcon.open-files-by-extension}" /></Trigger>
+            <Trigger Property="Tag" Value="template:open-first-file"><Setter Property="Source" Value="{StaticResource NodeIcon.open-first-file}" /></Trigger>
             <Trigger Property="Tag" Value="replace-match"><Setter Property="Source" Value="{StaticResource NodeIcon.replace-match}" /></Trigger>
             <Trigger Property="Tag" Value="regex-replace"><Setter Property="Source" Value="{StaticResource NodeIcon.regex-replace}" /></Trigger>
             <Trigger Property="Tag" Value="template:prepend-text"><Setter Property="Source" Value="{StaticResource NodeIcon.prepend-text}" /></Trigger>

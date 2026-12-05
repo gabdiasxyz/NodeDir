@@ -385,11 +385,11 @@ public sealed class SubnetEditorTests
         number.VariableType = PortType.Number;
         number.Value = "2";
         var range = graph.Add(NodeKind.SelectRange);
-        var scan = graph.Add(NodeKind.Scan);
+        var extensionFilter = graph.Add(NodeKind.FilterByExtension);
         var sort = graph.Add(NodeKind.Sort);
         Assert.True(graph.Connect(files.Output, range.Input));
         Assert.True(graph.Connect(number.Output, range.EndPort));
-        Assert.True(graph.Connect(range.Output, scan.Input));
+        Assert.True(graph.Connect(range.Output, extensionFilter.Input));
         Assert.True(graph.Connect(range.Output, sort.Input));
 
         var subnet = graph.Collapse([range]);
@@ -418,7 +418,7 @@ public sealed class SubnetEditorTests
             var subnet = new SavedNode("subnet", 0, 0, new(), Name: "Mixed", Network: new([
                 new("variable", 0, 0, new() { ["value"] = "shared" }),
                 new("copy", 0, 0, new() { ["value"] = "" }),
-                new("scan", 0, 0, new() { ["value"] = ".txt" })],
+                new("filter-by-extension", 0, 0, new() { ["value"] = ".txt" })],
                 [new(0, 1, "value", "value"), new(0, 2, "value", "value")]));
             Core.ProjectFile.Save(path, new([subnet], []), new(), export.FullName);
             var graph = new WorkflowGraph { Depth = 1 };

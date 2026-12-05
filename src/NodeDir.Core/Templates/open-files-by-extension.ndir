@@ -1,0 +1,31 @@
+{
+  "version": 4,
+  "options": {},
+  "graph": {
+    "nodes": [
+      {
+        "kind": "subnet", "name": "Open Files by Extension", "templateId": "open-files-by-extension", "parameters": { "application": "", "extension": "" },
+        "network": {
+          "nodes": [
+            { "kind": "input", "x": 0, "y": 0, "parameters": {}, "port": { "id": "source", "label": "Files in", "type": "Files" } },
+            { "kind": "filter-by-extension", "x": 250, "y": 0, "parameters": { "value": "" } },
+            { "kind": "open-with", "x": 500, "y": 0, "parameters": { "application": "" } },
+            { "kind": "output", "x": 750, "y": 0, "parameters": {}, "port": { "id": "opened", "label": "Opened Files", "type": "Files" } },
+            { "kind": "input", "x": 250, "y": 135, "parameters": {}, "port": { "id": "application", "label": "Application", "type": "String",
+              "parameter": { "id": "application", "label": "Application", "type": "String", "defaultValue": "", "isExecutable": true } } },
+            { "kind": "input", "x": 0, "y": 135, "parameters": {}, "port": { "id": "extension", "label": "Extension", "type": "String",
+              "parameter": { "id": "extension", "label": "Extension", "type": "String", "defaultValue": "" } } }
+          ],
+          "links": [
+            { "from": 0, "to": 1, "source": "port", "target": "files" },
+            { "from": 1, "to": 2, "source": "files", "target": "files" },
+            { "from": 2, "to": 3, "source": "files", "target": "port" },
+            { "from": 4, "to": 2, "source": "port", "target": "application" },
+            { "from": 5, "to": 1, "source": "port", "target": "value" }
+          ]
+        }
+      }
+    ],
+    "links": []
+  }
+}

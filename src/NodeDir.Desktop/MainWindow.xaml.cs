@@ -35,9 +35,11 @@ public partial class MainWindow : Window
 
     public MainWindow() : this(WatchFolderPlaceholderPreferences.Load()) { }
 
-    internal MainWindow(WatchFolderPlaceholderPreferences preferences, string? shortcutPath = null)
+    internal MainWindow(WatchFolderPlaceholderPreferences preferences, string? shortcutPath = null,
+        Action<ProcessStartInfo>? openWithStart = null)
     {
         _watchFolderPlaceholderPreferences = preferences;
+        _openWithStart = openWithStart;
         _shortcutPath = shortcutPath ?? DefaultShortcutPath;
         _shortcuts = LoadShortcuts(_shortcutPath);
         ConnectCommand = new EditorCommand(ConnectPorts, parameter =>
@@ -101,14 +103,28 @@ public partial class MainWindow : Window
             CommitEdit(before);
     }
 
-    private void BrowseFolder(object sender, RoutedEventArgs e)
+    private void BrowseParameter(object sender, RoutedEventArgs e)
     {
-        if (((FrameworkElement)sender).DataContext is not NodeField field)
+        if (((FrameworkElement)sender).DataContext is not NodeField { Port.IsEditable: true } field)
             return;
-        var dialog = new OpenFolderDialog { Title = "Choose a folder" };
-        if (dialog.ShowDialog(this) != true)
+        string value;
+        if (field.Definition.IsExecutable)
+        {
+            var dialog = new OpenFileDialog { Title = "Choose an application", Filter = "Applications (*.exe)|*.exe", CheckFileExists = true };
+            if (dialog.ShowDialog(this) != true)
+                return;
+            value = dialog.FileName;
+        }
+        else if (field.Definition.IsFolder)
+        {
+            var dialog = new OpenFolderDialog { Title = "Choose a folder" };
+            if (dialog.ShowDialog(this) != true)
+                return;
+            value = dialog.FolderName;
+        }
+        else
             return;
-        field.Value = dialog.FolderName;
+        field.Value = value;
         GraphEdited();
     }
 
@@ -175,8 +191,9 @@ public partial class MainWindow : Window
             await RunOrKill(tab);
     }
 
-    private async Task RefreshPreview(bool explicitlyRequested = false, bool runProject = false)
+    private async Task RefreshPreview(bool explicitlyRequested = false, (GraphData Snapshot, OpenWithAuthorization? Permission)? run = null)
     {
+        var runProject = run.HasValue;
         _refresh.Stop();
         if (_running || _closingDebug || _active is not { Closing: false, DebugRestoring: false } tab ||
             (!runProject && !explicitlyRequested && (!tab.PreviewAuthorized || !tab.Options.AutomaticPreview)))
@@ -194,7 +211,8 @@ public partial class MainWindow : Window
         {
             var folder = ProjectFolder(tab);
             var notices = new List<WorkflowNotice>();
-            var evaluate = runProject ? tab.Graph.CaptureRun(_defaultFolder, request.Token, folder, notices.Add, tab.Journal)
+            var evaluate = run is { } start ? tab.Graph.CaptureRun(_defaultFolder, request.Token, folder, notices.Add,
+                tab.Journal, start.Snapshot, start.Permission)
                 : tab.Graph.Capture(_defaultFolder, request.Token, folder, _watchFolderPlaceholderPreferences.WatchFolderPlaceholders);
             var results = runProject ? await Task.Run(evaluate, request.Token)
                 : await _previewRunner.RunAsync(_ => evaluate(), request.Token);

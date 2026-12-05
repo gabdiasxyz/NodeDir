@@ -132,15 +132,15 @@ public sealed class ProjectTests
     {
         var source = new WorkflowGraph();
         var folder = source.Add(NodeKind.GoTo);
-        var scan = source.Add(NodeKind.Scan);
+        var extensionFilter = source.Add(NodeKind.FilterByExtension);
         var sort = source.Add(NodeKind.Sort);
-        source.Connect(folder.Output, scan.Input);
-        source.Connect(scan.Output, sort.Input);
+        source.Connect(folder.Output, extensionFilter.Input);
+        source.Connect(extensionFilter.Output, sort.Input);
         var dest = new WorkflowGraph();
 
-        var pasted = source.CaptureData([scan, sort]).Insert(dest, new Vector(20, 40));
+        var pasted = source.CaptureData([extensionFilter, sort]).Insert(dest, new Vector(20, 40));
         Assert.Equal(new Point(20, 40), pasted[0].Location);
-        Assert.NotSame(scan, pasted[0]);
+        Assert.NotSame(extensionFilter, pasted[0]);
         var link = Assert.Single(dest.Links);
         Assert.Same(pasted[0], link.From.Node);
         Assert.Same(pasted[1], link.To.Node);
@@ -157,7 +157,7 @@ public sealed class ProjectTests
             var source = graph.Add(NodeKind.GoTo);
             var start = graph.AddLoop("for-each-file", new Point(240, 0));
             var end = graph.Nodes.Last();
-            var body = graph.Add(NodeKind.Scan);
+            var body = graph.Add(NodeKind.FilterByExtension);
             Assert.True(graph.Connect(source.Output, start.Input));
             Assert.True(graph.Connect(start.Output, body.Input));
             Assert.True(graph.Connect(body.Output, end.Input));

@@ -17,9 +17,16 @@ public static class WatchWorkflow
 
     public static async Task RunAsync(GraphData graph, string defaultFolder, string pathBase, Action started,
         Action<IReadOnlyDictionary<int, NodeResult>, IReadOnlyList<WorkflowNotice>> onRun, CancellationToken token,
-        Action? onFolderChanged = null, DebugFileJournal? journal = null)
+        Action? onFolderChanged = null, DebugFileJournal? journal = null, OpenWithAuthorization? openWith = null)
     {
         graph.Validate();
+        if (journal is not null && OpenWithAuthorization.ContainsOpenWith(graph))
+            throw journal.Refuse("Open With cannot run in Debug Mode because its effects are not reversible.");
+        foreach (var application in OpenWithAuthorization.ConfiguredApplications(graph))
+            if (openWith?.CanConsider(application) != true)
+                throw new InvalidOperationException($"Open With requires explicit approval for '{application}'.");
+        if (openWith is null && OpenWithAuthorization.ContainsOpenWith(graph))
+            throw new InvalidOperationException("Open With requires explicit approval before starting Watch Folder.");
         if (graph.Nodes.Any(node => node.Network is { } child && ContainsWatcher(child)))
             throw new InvalidDataException("Place Watch Folder on the root graph, not inside a subnet.");
         var indices = Enumerable.Range(0, graph.Nodes.Length).Where(index => graph.Nodes[index].Kind == WatchFolderNode.Id).ToArray();
@@ -43,7 +50,7 @@ public static class WatchWorkflow
             var selection = new NodeResult(files).WithFileRoot(folder.Display);
             var notices = new List<WorkflowNotice>();
             var result = new WorkflowEvaluation(defaultFolder, pathBase, true, token, notices.Add,
-                new WatchRun(folder.Node, selection, watched), journal: journal).Evaluate(graph);
+                new WatchRun(folder.Node, selection, watched), journal: journal, openWith: openWith).Evaluate(graph);
             onRun(result, notices);
             if (journal?.Failure is not null) return;
         }

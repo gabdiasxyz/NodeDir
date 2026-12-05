@@ -1,0 +1,117 @@
+using System.Diagnostics;
+using System.Globalization;
+
+namespace NodeDir.Core;
+
+/// <summary>Launch permission supplied by the host for an explicit Run or Watch session, never by the project file.</summary>
+public sealed class OpenWithAuthorization
+{
+    private readonly Dictionary<string, bool> _decisions;
+    private readonly Action<ProcessStartInfo> _start;
+    private readonly Func<string, CancellationToken, bool?>? _approveResolved;
+    private static readonly HashSet<string> CommandHosts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "cmd", "powershell", "powershell_ise", "pwsh", "wscript", "cscript", "mshta", "rundll32",
+        "regsvr32", "msiexec", "explorer", "openwith", "bash", "sh", "zsh", "wsl", "python", "pythonw", "py", "node", "ruby", "perl"
+    };
+
+    public OpenWithAuthorization(IEnumerable<string> approvedApplications) : this(approvedApplications, StartProcess) { }
+
+    internal OpenWithAuthorization(IEnumerable<string> approvedApplications, Action<ProcessStartInfo> start,
+        Func<string, CancellationToken, bool?>? approveResolved = null)
+    {
+        _decisions = approvedApplications.Select(ApplicationPath).Distinct(StringComparer.Ordinal)
+            .ToDictionary(path => path, _ => true, StringComparer.Ordinal);
+        _start = start;
+        _approveResolved = approveResolved;
+    }
+
+    /// <summary>Authorizes resolved executables through a host decision for this run or Watch session.</summary>
+    /// <param name="approvedApplications">Executables already approved for the session.</param>
+    /// <param name="approveResolved">Returns true for approval, false for a decline, or null if consent is unavailable.</param>
+    public static OpenWithAuthorization ForSession(IEnumerable<string> approvedApplications,
+        Func<string, CancellationToken, bool?> approveResolved) => new(approvedApplications, StartProcess, approveResolved);
+
+    /// <summary>Returns effective executable literals, including promoted subnet inputs, without evaluating providers.</summary>
+    public static IReadOnlyList<string> ConfiguredApplications(GraphData graph) =>
+        Configurations(graph).Select(ApplicationPath).Distinct(StringComparer.Ordinal).ToArray();
+
+    public static bool ContainsOpenWith(GraphData graph) => graph.Nodes.Any(node =>
+        node.Kind == OpenWithNode.Id || node.Network is { } child && ContainsOpenWith(child));
+
+    private static IEnumerable<string> Configurations(GraphData graph, Func<BoundaryPort, string?>? outerBinding = null)
+    {
+        var incoming = graph.Links.ToLookup(link => (link.To, link.Target));
+        for (var index = 0; index < graph.Nodes.Length; index++)
+        {
+            var node = graph.Nodes[index];
+            if (node.Kind == OpenWithNode.Id && ResolveLiteral(index, OpenWithNode.Application, OpenWithNode.ApplicationParameter) is { } literal)
+                yield return literal;
+            if (node.Network is { } child)
+            {
+                var subnetIndex = index;
+                foreach (var path in Configurations(child, port => ResolveLiteral(subnetIndex, port.Id, port.Parameter)))
+                    yield return path;
+            }
+        }
+
+        string? ResolveLiteral(int index, string id, NodeParameter? parameter)
+        {
+            if (incoming[(index, id)].FirstOrDefault() is not { } link)
+                return parameter is null ? null : graph.Nodes[index].Parameters.GetValueOrDefault(id, parameter.DefaultValue);
+
+            // An Input boundary passes through its enclosing subnet port; any other wire supplies runtime data.
+            return outerBinding is not null && link.Source == GraphPorts.Boundary &&
+                graph.Nodes[link.From] is { Kind: GraphPorts.Input, Port: { Type: PortType.String } port }
+                ? outerBinding(port) : null;
+        }
+    }
+
+    internal bool CanConsider(string application) => _approveResolved is not null || _decisions.GetValueOrDefault(application);
+
+    // Evaluations run serially within a Run or Watch session.
+    internal bool Allows(string application, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (_decisions.TryGetValue(application, out var approved))
+            return approved;
+        var decision = _approveResolved?.Invoke(application, token);
+        token.ThrowIfCancellationRequested();
+        if (decision is { } decided)
+            _decisions.Add(application, decided);
+        return decision == true;
+    }
+
+    internal void Start(ProcessStartInfo start) => _start(start);
+
+    internal static string ApplicationPath(string value)
+    {
+        var path = OrdinaryAbsolutePath(value, "Application");
+        if (!Path.GetExtension(path).Equals(".exe", StringComparison.OrdinalIgnoreCase) ||
+            path.Any(c => char.GetUnicodeCategory(c) == UnicodeCategory.Format) ||
+            CommandHosts.Contains(Path.GetFileNameWithoutExtension(path)))
+            throw new IOException("Application must be a local .exe document viewer or editor, not a command or script host.");
+        return path;
+    }
+
+    internal static string OrdinaryAbsolutePath(string path, string role)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            path = path.Replace('/', '\\');
+            // Reject UNC, devices, alternate streams, trailing dots/spaces, and relative paths before any path lookup.
+            if (path.Length <= 3 || !char.IsAsciiLetter(path[0]) || path[1] != ':' || path[2] != '\\' ||
+                path[3..].Split('\\').Any(name => name.Length == 0 || !FileSafety.IsValidFilename(name)))
+                throw new IOException($"{role} requires an absolute local file path: '{path}'.");
+        }
+        else if (!Path.IsPathFullyQualified(path) || string.IsNullOrEmpty(Path.GetFileName(path)))
+            throw new IOException($"{role} requires an absolute local file path: '{path}'.");
+        return ProjectPaths.LexicalPath(path, path, Path.GetFullPath);
+    }
+
+    private static void StartProcess(ProcessStartInfo start)
+    {
+        // Dispose the process handle only; the application keeps running independently.
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("The application did not start.");
+    }
+}

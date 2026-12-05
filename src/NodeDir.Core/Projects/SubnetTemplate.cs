@@ -11,6 +11,13 @@ public static class SubnetTemplate
     public const string FindDuplicatesPaletteId = "template:" + FindDuplicatesTemplateId;
     public const string GoRecursiveTemplateId = "go-recursive";
     public const string GoRecursivePaletteId = "template:" + GoRecursiveTemplateId;
+
+    public const string OpenFilesByExtensionPaletteId = "template:open-files-by-extension";
+    public const string OpenFirstFilePaletteId = "template:open-first-file";
+    public const string FilterByNamePaletteId = "template:filter-by-name";
+    public const string FilterBySizePaletteId = "template:filter-by-size";
+    public const string FilterByTextPaletteId = "template:filter-by-text";
+
     public static NodeDefinition MovePaletteEntry { get; } = new(MovePaletteId, "Move", "Move files using an editable subnet",
         null, PortType.Files, [], _ => throw new InvalidOperationException("Insert the subnet template first."));
 
@@ -27,11 +34,19 @@ public static class SubnetTemplate
     private static readonly Dictionary<string, Template> Templates = new[]
     {
         new Template(MovePaletteEntry, "Move"),
+
+        new Template(new(OpenFilesByExtensionPaletteId, "Open Files by Extension", "Hand off files with one extension, such as .pdf, to a local application",
+            PortType.Files, PortType.Files, [], _ => throw new InvalidOperationException("Insert the subnet template first.")), "open-files-by-extension"),
+        new Template(new(OpenFirstFilePaletteId, "Open First File", "Hand off only the first file in the selection to a local application",
+            PortType.Files, PortType.Files, [], _ => throw new InvalidOperationException("Insert the subnet template first.")), "open-first-file"),
         new Template(HasFilesPaletteEntry, "HasFiles"),
         new Template(new(SplitByAttributePresencePaletteId, "Split by Attribute Presence", "Separate files with a named attribute from those without it",
             PortType.Files, PortType.Files, [], _ => throw new InvalidOperationException("Insert the subnet template first.")), "SplitByAttributePresence"),
         new Template(FindDuplicatesPaletteEntry, "FindDuplicates"),
         new Template(GoRecursivePaletteEntry, "GoRecursive"),
+        FileFilter(FilterByNamePaletteId, "Filter by Name", "Match a literal substring in the normalized filename (including extension), ignoring case"),
+        FileFilter(FilterBySizePaletteId, "Filter by Size", "Match files at or above the minimum size in bytes; missing sizes go to Unmatched"),
+        FileFilter(FilterByTextPaletteId, "Filter by Text", "Match a literal substring in file contents, ignoring case; unreadable files go to Unmatched"),
         Condition("is-blank", "Is Blank", "Check whether text is empty or contains only whitespace", "IsBlank"),
         Condition("all-true", "All True", "Return one Boolean: false if any real value is false; true for an empty list", "AllTrue"),
         Text("prepend-text", "Prepend Text", "Add a prefix before each text value", "PrependText"),
@@ -56,6 +71,10 @@ public static class SubnetTemplate
     private static Template Text(string id, string name, string description, string resource) =>
         new(new("template:" + id, name, description, null, PortType.String, [],
             _ => throw new InvalidOperationException("Insert the subnet template first.")), resource);
+
+    private static Template FileFilter(string paletteId, string name, string description) =>
+        new(new(paletteId, name, description, PortType.Files, PortType.Files, [],
+            _ => throw new InvalidOperationException("Insert the subnet template first.")), paletteId["template:".Length..]);
 
     public static SavedNode Move() => Load("Move");
     public static SavedNode HasFiles() => Load("HasFiles");

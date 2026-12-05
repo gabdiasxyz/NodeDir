@@ -6,11 +6,13 @@ const string usage = "dotnet run --project src/NodeDir.Cli -- run <.ndir path>";
 if (args is ["--help"] or ["-h"])
 {
     Console.WriteLine($"Usage: {usage}");
+    Console.WriteLine("Append --allow-open-with to approve applications resolved during this run or Watch session.");
     return 0;
 }
 
-if (args is not ["run", var path] || string.IsNullOrWhiteSpace(path) ||
-    !string.Equals(Path.GetExtension(path), ".ndir", StringComparison.OrdinalIgnoreCase))
+var allowOpenWith = args is ["run", _, "--allow-open-with"];
+if ((!allowOpenWith && args is not ["run", _]) || string.IsNullOrWhiteSpace(args[1]) ||
+    !string.Equals(Path.GetExtension(args[1]), ".ndir", StringComparison.OrdinalIgnoreCase))
 {
     Console.Error.WriteLine($"Invalid Syntax: {usage}");
     return 2;
@@ -20,7 +22,7 @@ GraphData graph;
 string folder;
 try
 {
-    (graph, _, folder) = ProjectFile.Load(path);
+    (graph, _, folder) = ProjectFile.Load(args[1]);
 }
 catch (Exception error) when (error is JsonException or InvalidDataException or IOException or
     UnauthorizedAccessException or ArgumentException or NotSupportedException or SecurityException)
@@ -41,15 +43,21 @@ ConsoleCancelEventHandler cancel = (_, args) =>
 Console.CancelKeyPress += cancel;
 try
 {
+    if (!allowOpenWith && OpenWithAuthorization.ContainsOpenWith(graph))
+    {
+        Console.Error.WriteLine("Open With requires --allow-open-with to approve applications resolved by this project.");
+        return 1;
+    }
+    var openWith = allowOpenWith ? OpenWithAuthorization.ForSession([], (_, _) => true) : null;
     if (watching)
     {
         await WatchWorkflow.RunAsync(graph, WorkflowRunner.DefaultFolder, folder,
-            () => Console.WriteLine("Watching."), ReportRun, stop.Token);
+            () => Console.WriteLine("Watching."), ReportRun, stop.Token, openWith: openWith);
     }
     else
     {
         var notices = new List<WorkflowNotice>();
-        var results = WorkflowRunner.Run(graph, WorkflowRunner.DefaultFolder, folder, stop.Token, notices.Add);
+        var results = WorkflowRunner.Run(graph, WorkflowRunner.DefaultFolder, folder, stop.Token, notices.Add, openWith: openWith);
         ReportRun(results, notices);
     }
 }

@@ -1,8 +1,8 @@
 namespace NodeDir.Core;
 
-internal static class ScanNode
+internal static class FilterByExtensionNode
 {
-    public static NodeDefinition Definition { get; } = new("scan", "Scan", "Filter by extension",
+    public static NodeDefinition Definition { get; } = new("filter-by-extension", "Filter by Extension", "Keep files with the specified extension",
         PortType.Files, PortType.Files, [new("value", "EXTENSION", PortType.String, ".jpg")], Evaluate);
 
     private static NodeResult Evaluate(NodeContext context)

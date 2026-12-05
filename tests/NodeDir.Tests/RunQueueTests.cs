@@ -16,7 +16,7 @@ public sealed class RunQueueTests
                 Node("copy", "unmarked-second"), Node("copy", "tied-second"),
                 Node("goto", "source"), Node("copy", "shared"), Node("run-queue", "+4"),
                 Node("copy", "tied-first"), Node("run-queue", "4"),
-                Node("copy", "unmarked-first"), Node("scan", ".txt"), Node("scan", ".txt"),
+                Node("copy", "unmarked-first"), Node("filter-by-extension", ".txt"), Node("filter-by-extension", ".txt"),
             ], [Files(2, 3), Files(3, 4), Files(4, 5), Files(4, 1), Files(1, 6),
                 Files(2, 0), Files(0, 9), Files(2, 7), Files(7, 8)]);
             graph.Validate();
@@ -482,7 +482,7 @@ public sealed class RunQueueTests
             folder.CreateSubdirectory("empty");
             var graph = new GraphData([
                 Node("run-queue", "-2147483648"),
-                .. Enumerable.Repeat(Node("scan", ".txt"), depth),
+                .. Enumerable.Repeat(Node("filter-by-extension", ".txt"), depth),
                 Node("goto", "empty"),
             ], Enumerable.Range(0, depth + 1).Select(i => Files(i + 1, i)).ToArray());
 

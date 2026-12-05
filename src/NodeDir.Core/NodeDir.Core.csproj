@@ -23,6 +23,12 @@
     <EmbeddedResource Include="Templates/TrimWhitespace.ndir" LogicalName="NodeDir.TrimWhitespace.ndir" />
     <EmbeddedResource Include="Templates/EditJsonFile.ndir" LogicalName="NodeDir.EditJsonFile.ndir" />
     <EmbeddedResource Include="Templates/CheckJsonSyntax.ndir" LogicalName="NodeDir.CheckJsonSyntax.ndir" />
+
+    <EmbeddedResource Include="Templates/open-files-by-extension.ndir" LogicalName="NodeDir.open-files-by-extension.ndir" />
+    <EmbeddedResource Include="Templates/open-first-file.ndir" LogicalName="NodeDir.open-first-file.ndir" />
+    <EmbeddedResource Include="Templates/filter-by-name.ndir" LogicalName="NodeDir.filter-by-name.ndir" />
+    <EmbeddedResource Include="Templates/filter-by-size.ndir" LogicalName="NodeDir.filter-by-size.ndir" />
+    <EmbeddedResource Include="Templates/filter-by-text.ndir" LogicalName="NodeDir.filter-by-text.ndir" />
   </ItemGroup>
 
 </Project>

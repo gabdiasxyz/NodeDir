@@ -92,22 +92,22 @@ public sealed class GraphTests : IDisposable
         range.End = "0";
         if (freshSource is not null)
             Assert.True(graph.Connect(freshSource.Output, range.Input));
-        var scan = graph.Add(NodeKind.Scan);
-        scan.Value = ".txt";
-        Assert.True(graph.Connect(range.Output, scan.Input));
+        var extensionFilter = graph.Add(NodeKind.FilterByExtension);
+        extensionFilter.Value = ".txt";
+        Assert.True(graph.Connect(range.Output, extensionFilter.Input));
 
         var preview = graph.Capture(_folder)();
         Assert.Contains(renamed, preview[rename].Files);
         Assert.Contains("Use Run", preview[freshSource ?? range].Error);
         Assert.Empty(preview[range].Files);
-        Assert.Contains("Use Run", preview[scan].Error);
-        Assert.Empty(preview[scan].Files);
+        Assert.Contains("Use Run", preview[extensionFilter].Error);
+        Assert.Empty(preview[extensionFilter].Files);
         Assert.True(File.Exists(original));
         Assert.False(File.Exists(renamed));
 
         var run = graph.CaptureRun(_folder, default, _folder)();
         Assert.Null(run[range].Error);
-        Assert.Equal(remaining, Assert.Single(run[scan].Files));
+        Assert.Equal(remaining, Assert.Single(run[extensionFilter].Files));
     }
 
     [Fact]
@@ -162,8 +162,8 @@ public sealed class GraphTests : IDisposable
         var graph = new WorkflowGraph();
         var source = graph.Add(NodeKind.GoTo);
         source.Value = "Screenshots";
-        var scan = graph.Add(NodeKind.Scan);
-        scan.Value = ".png";
+        var extensionFilter = graph.Add(NodeKind.FilterByExtension);
+        extensionFilter.Value = ".png";
         var sort = graph.Add(NodeKind.Sort);
         var range = graph.Add(NodeKind.SelectRange);
         range.End = "9";
@@ -172,9 +172,9 @@ public sealed class GraphTests : IDisposable
         var rename = graph.Add(NodeKind.Rename);
         rename.Value = @"^screen_\d+$";
         rename.Replacement = "foto_{###}";
-        var downstream = graph.Add(NodeKind.Scan);
+        var downstream = graph.Add(NodeKind.FilterByExtension);
         downstream.Value = ".png";
-        var chain = new[] { source, scan, sort, range, copy, rename, downstream };
+        var chain = new[] { source, extensionFilter, sort, range, copy, rename, downstream };
         foreach (var (from, to) in chain.Zip(chain.Skip(1)))
             Assert.True(graph.Connect(from.Output, to.Input));
         var project = Path.Combine(_folder, "Rename Screenshots.ndir");
@@ -234,18 +234,18 @@ public sealed class GraphTests : IDisposable
         var graph = new WorkflowGraph();
         var range = graph.Add(NodeKind.SelectRange);
         var sort = graph.Add(NodeKind.Sort);
-        var scan = graph.Add(NodeKind.Scan);
+        var extensionFilter = graph.Add(NodeKind.FilterByExtension);
         var source = graph.Add(NodeKind.GoTo);
         source.Value = _folder;
         sort.Descending = true;
         range.End = "0";
-        Assert.True(graph.Connect(source.Output, scan.Input));
-        Assert.True(graph.Connect(scan.Output, sort.Input));
+        Assert.True(graph.Connect(source.Output, extensionFilter.Input));
+        Assert.True(graph.Connect(extensionFilter.Output, sort.Input));
         Assert.True(graph.Connect(sort.Output, range.Input));
 
         var results = graph.Capture(_folder)();
         Assert.Equal(3, results[source].Files.Count);
-        Assert.Equal(2, results[scan].Files.Count);
+        Assert.Equal(2, results[extensionFilter].Files.Count);
         Assert.Equal("b.jpg", Path.GetFileName(results[sort].Files[0]));
         Assert.Equal("b.jpg", Path.GetFileName(Assert.Single(results[range].Files)));
         Assert.Equal(3, Directory.GetFiles(_folder).Length);
@@ -256,12 +256,12 @@ public sealed class GraphTests : IDisposable
     {
         var graph = new WorkflowGraph();
         var source = graph.Add(NodeKind.GoTo);
-        var scan = graph.Add(NodeKind.Scan);
+        var extensionFilter = graph.Add(NodeKind.FilterByExtension);
         var sort = graph.Add(NodeKind.Sort);
-        Assert.True(graph.Connect(sort.Input, scan.Output));
-        Assert.False(graph.Connect(sort.Output, scan.Input));
+        Assert.True(graph.Connect(sort.Input, extensionFilter.Output));
+        Assert.False(graph.Connect(sort.Output, extensionFilter.Input));
         Assert.False(graph.Connect(sort.Output, sort.Input));
-        Assert.False(graph.Connect(scan.Output, sort.Output));
+        Assert.False(graph.Connect(extensionFilter.Output, sort.Output));
         Assert.False(graph.Connect(sort.Output, source.Input));
         Assert.Single(graph.Links);
     }
@@ -271,10 +271,10 @@ public sealed class GraphTests : IDisposable
     {
         File.WriteAllText(Path.Combine(_folder, "photo.jpg"), "photo");
         var graph = new WorkflowGraph();
-        var scan = graph.Add(NodeKind.Scan);
-        scan.Value = ".png";
+        var extensionFilter = graph.Add(NodeKind.FilterByExtension);
+        extensionFilter.Value = ".png";
         var empty = graph.Add(NodeKind.SelectRange);
-        graph.Connect(scan.Output, empty.Input);
+        graph.Connect(extensionFilter.Output, empty.Input);
         var broken = graph.Add(NodeKind.SelectRange);
         broken.Value = "-1";
         var blocked = graph.Add(NodeKind.Sort);
@@ -292,8 +292,8 @@ public sealed class GraphTests : IDisposable
     {
         File.WriteAllText(Path.Combine(_folder, "photo.jpg"), "photo");
         var graph = new WorkflowGraph();
-        var first = graph.Add(NodeKind.Scan);
-        var second = graph.Add(NodeKind.Scan);
+        var first = graph.Add(NodeKind.FilterByExtension);
+        var second = graph.Add(NodeKind.FilterByExtension);
         second.Value = ".png";
         var range = graph.Add(NodeKind.SelectRange);
         graph.Connect(first.Output, range.Input);
