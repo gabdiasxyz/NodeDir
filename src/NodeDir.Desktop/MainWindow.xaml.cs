@@ -529,13 +529,27 @@ public partial class MainWindow : Window
     private static string FormatDiagnostic(NodeDiagnostic item) =>
         $"{(item.Skipped ? "Skipped" : "Failed")}: {item.Path} — {item.Reason}";
 
+    private static string? NodeIssue(NodeResult result) => result.Error ?? (result.Children is null
+        ? result.Ports.Values.Select(port => port.Error).FirstOrDefault(error => error is not null) : null);
+
     private static string? FirstRunIssue(IEnumerable<NodeResult> results)
     {
         var nodes = results.SelectMany(result => result.DescendantsAndSelf()).ToArray();
+        string? firstPortIssue = null;
+        foreach (var node in nodes)
+        {
+            if (NodeIssue(node) is not { } issue)
+                continue;
+            if (node.Error is not null)
+                return issue;
+            firstPortIssue ??= issue;
+        }
+        if (firstPortIssue is not null)
+            return firstPortIssue;
+
         var diagnostics = nodes.SelectMany(result => result.Effect?.Diagnostics ?? []).ToArray();
         var item = diagnostics.FirstOrDefault(diagnostic => !diagnostic.Skipped) ?? diagnostics.FirstOrDefault();
-        return nodes.Select(result => result.Error).FirstOrDefault(error => error is not null)
-            ?? (item is null ? null : FormatDiagnostic(item));
+        return item is null ? null : FormatDiagnostic(item);
     }
 
     private static string SummarizeRun(IEnumerable<NodeResult> results)
@@ -551,8 +565,7 @@ public partial class MainWindow : Window
         var iterationFailures = allResults.Sum(result => result.Ports.GetValueOrDefault(ForEachOutNode.Failures)?.IterationFailures.Count ?? 0);
         if (iterationFailures > 0)
             summary += $" Loop failures: {iterationFailures:N0}.";
-        var errors = allResults.Count(result => result.Error is not null || result.Notice?.Severity == NoticeSeverity.Error ||
-            (result.Children is null && result.Ports.Values.Any(port => port.Error is not null)));
+        var errors = allResults.Count(result => result.Notice?.Severity == NoticeSeverity.Error || NodeIssue(result) is not null);
         return errors == 0 ? summary : $"{summary} Node errors: {errors:N0}.";
     }
 

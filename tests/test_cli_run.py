@@ -167,6 +167,40 @@ class ProjectRunTests(unittest.TestCase):
                 if process.poll() is None:
                     process.kill()
 
+    def test_watch_keeps_a_failed_exit_status_after_a_successful_batch(self):
+        from queue import Queue
+        from threading import Thread
+
+        self.output.write_bytes(b'file occupying the destination folder')
+        self.save([node('watch-folder', './input'), node('copy', './output')], [link(0, 1)], version=4)
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0
+        with subprocess.Popen(['dotnet', str(CLI), 'run', str(self.project)], cwd=self.root,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              creationflags=flags) as process:
+            try:
+                lines = Queue()
+
+                def read_status():
+                    for line in process.stdout:
+                        lines.put(line.rstrip())
+                    lines.put('<process exited>')
+
+                Thread(target=read_status, daemon=True).start()
+                self.assertEqual('Watching.', lines.get(timeout=10))
+                first = self.read_watch_batch(lines, expected='Run finished with errors.')
+                self.assertEqual('Copy (node 2): 0 copied.', first[0])
+                self.assertTrue(first[1].startswith('Copy (node 2): Failed:'), first)
+
+                self.output.unlink()
+                (self.source / 'arrived.txt').write_bytes(b'arrival')
+                self.assertIn('Copy (node 2): 2 copied.', self.read_watch_batch(lines))
+                self.assertEqual(b'arrival', (self.output / 'arrived.txt').read_bytes())
+                process.send_signal(signal.CTRL_BREAK_EVENT if os.name == 'nt' else signal.SIGINT)
+                self.assertEqual(1, process.wait(timeout=10))
+            finally:
+                if process.poll() is None:
+                    process.kill()
+
     def test_saved_watch_folder_monitors_the_wired_path_not_the_literal(self):
         from queue import Queue
         from threading import Thread
@@ -452,7 +486,7 @@ class ProjectRunTests(unittest.TestCase):
                 if process.poll() is None:
                     process.kill()
 
-    def read_watch_batch(self, lines):
+    def read_watch_batch(self, lines, expected='Run finished.'):
         from queue import Empty
         log = []
         deadline = time.monotonic() + 5
@@ -461,7 +495,7 @@ class ProjectRunTests(unittest.TestCase):
                 log.append(lines.get(timeout=max(0, deadline - time.monotonic())))
         except Empty:
             self.fail(f'Watch batch did not finish; output: {log!r}')
-        self.assertEqual('Run finished.', log[-1], '\n'.join(log))
+        self.assertEqual(expected, log[-1], '\n'.join(log))
         return log
 
     @unittest.skipUnless(os.name == 'nt', 'Read Property requires Windows')

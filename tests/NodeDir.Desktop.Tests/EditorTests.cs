@@ -2790,6 +2790,56 @@ public sealed class EditorTests
         }
     });
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task RunSummaryExplainsAnUnusedOutputPortError(bool watching) => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-run-port-error-");
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences());
+        var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
+        var label = Assert.IsType<TextBlock>(window.FindName("RunProjectLabel"));
+        try
+        {
+            File.WriteAllText(Path.Combine(folder.FullName, "sample.txt"), "sample");
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var source = graph.Add(watching ? "watch-folder" : "goto");
+            source.Value = folder.FullName;
+            var set = graph.Add("set-attribute");
+            set.Fields.Single(field => field.Definition.Id == "attribute").Value = "Month";
+            set.Fields.Single(field => field.Definition.Id == "type").Value = "Number";
+            set.Value = "12";
+            var read = graph.Add("read-attribute");
+            read.Fields.Single(field => field.Definition.Id == "attribute").Value = "Month";
+            read.Fields.Single(field => field.Definition.Id == "type").Value = "String";
+            Assert.True(graph.Connect(source.Output, set.Input));
+            Assert.True(graph.Connect(set.Output, read.Input));
+            if (!watching)
+            {
+                var options = Assert.IsType<Button>(window.FindName("RunOptionsButton"));
+                var debug = Assert.IsType<MenuItem>(Assert.Single(options.ContextMenu.Items));
+                debug.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                Assert.True(debug.IsChecked);
+            }
+
+            var message = Assert.IsType<TextBlock>(window.FindName("PreviewMessage"));
+            run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(window.Dispatcher, () => message.Text.Contains("Run finished.", StringComparison.Ordinal));
+            Assert.Contains("Node errors: 1.", message.Text);
+            Assert.Contains("Attribute 'Month' on 'sample.txt' is not String.", message.Text);
+        }
+        finally
+        {
+            if (label.Text == "Kill")
+            {
+                run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                PumpUntil(window.Dispatcher, () => label.Text == "Run");
+            }
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
     private static DispatcherOperation PostWatchArrival(Dispatcher dispatcher, string arrival, string copied) =>
         PostWatchArrival(dispatcher, () => File.WriteAllText(arrival, "arrival"), copied);
 
@@ -5456,7 +5506,7 @@ public sealed class EditorTests
                     Assert.NotNull(Assert.IsType<Image>(caption.FindName("ApplicationIcon")).Source);
                     Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(caption.FindName("TitleText")).FontWeight);
                     var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
-                    Assert.Equal("NodeDir version 0.0.033", message.Text);
+                    Assert.Equal("NodeDir version 0.0.034", message.Text);
                     Assert.Equal(FontWeights.Normal, message.FontWeight);
                     var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
                     Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);

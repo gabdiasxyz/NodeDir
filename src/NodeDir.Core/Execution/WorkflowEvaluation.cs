@@ -387,49 +387,6 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         }
     }
 
-    private Signal ResolveBinding(Settings parent, GraphPort port, IReadOnlyDictionary<string, Signal> inputs)
-    {
-        if (port.Parameter is null)
-            return new(new([], $"Connect {port.Label} to {parent.Definition.Name}."), _epoch);
-        var used = new List<Signal>();
-        NodeResult result;
-        ParameterReferences.Part[]? template = null;
-        try
-        {
-            template = parent.ParameterValues.Resolve(port.Id, id =>
-            {
-                if (!inputs.TryGetValue(id, out var signal)) return null;
-                used.Add(signal);
-                return ReferenceParts(parent, id, signal);
-            });
-            result = ParameterReferences.RowSeries(template, token) is { } series
-                ? new([]) { Series = series } : new([], Scalar: ParameterReferences.Format(template));
-        }
-        catch (PreviewDeferredException error) when (!execute) { result = new([], error.Message) { PreviewDeferred = true }; }
-        catch (FormatException error) { result = new([], error.Message); }
-        if (!execute && used.Any(input => input.Result.HasLocalPreviewValues))
-            result = MarkLocalPreview(result);
-        return new(result, _epoch, execute ? null : MutationAncestry.Combine(used, null), template);
-    }
-
-    private static ParameterReferences.Part[] ReferenceParts(Settings data, string id, Signal signal)
-    {
-        var result = signal.Result;
-        var parameter = data.Definition.Parameters.Single(parameter => parameter.Id == id);
-        var label = parameter.Label;
-        if (result.PreviewDeferred)
-            throw new PreviewDeferredException(result.Error ?? LocalPreviewOnly);
-        if (result.Error is { } error)
-            throw new FormatException($"Parameter reference {{{ParameterReferences.Name(label)}}}: {error}");
-        if (result.Series is { } series)
-            return signal.Template is { } template && ParameterReferences.HasRows(template)
-                ? template : [new(ParameterReferences.PartKind.Row, "", series)];
-        if (result.Scalar is not { } scalar)
-            throw new FormatException($"Parameter reference {{{ParameterReferences.Name(label)}}} requires a scalar value, not a per-file series or missing value.");
-        return data.ParameterValues.Formats(parameter)
-            ? signal.Template ?? ParameterReferences.Opaque(scalar) : ParameterReferences.Opaque(scalar);
-    }
-
     private NodeResult SubnetResult(NodeResult primary, Dictionary<int, NodeResult> results, Dictionary<string, Signal> exports)
     {
         var summarize = PreviewFileEffects.Summarize(results.Values);
@@ -468,39 +425,9 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             return new(Defer(data, AfterDeferred), _epoch);
         }
         var localPreview = !execute && inputs.Values.Any(signal => signal.Result.HasLocalPreviewValues);
-        var parameters = data.Definition.Parameters.ToDictionary(p => p.Id, p => node.Parameters.GetValueOrDefault(p.Id, p.DefaultValue));
-        var seriesInputs = new Dictionary<string, ValueSeries>();
-        var rowTemplates = new Dictionary<string, ParameterReferences.RowTemplate>();
-        foreach (var parameter in data.Definition.Parameters)
-            if (inputs.TryGetValue(parameter.Id, out var input))
-            {
-                if (input.Result.Series is { } series)
-                {
-                    if (input.Template is { } template && ParameterReferences.HasRows(template) &&
-                        data.Definition.FileRowTemplates?.Contains(parameter.Id) == true)
-                    {
-                        rowTemplates.Add(parameter.Id, new(template));
-                        continue;
-                    }
-                    if (!parameter.AcceptsSeries)
-                    {
-                        return new(MarkIfLocal(new([], $"{parameter.Label} requires a scalar value, not a per-file series.")), _epoch);
-                    }
-                    seriesInputs.Add(parameter.Id, series);
-                    if (input.Template is { } seriesTemplate && ParameterReferences.HasRows(seriesTemplate))
-                        rowTemplates.Add(parameter.Id, new(seriesTemplate));
-                    continue;
-                }
-                if (input.Result.Scalar is not { } scalar)
-                {
-                    return new(MarkIfLocal(new([], $"No value for {parameter.Label}.")), _epoch);
-                }
-                if (parameter.Type == PortType.Number && parameter.Choices is { } choices && !parameter.AcceptsChoiceValue(scalar))
-                {
-                    return new(MarkIfLocal(new([], $"{parameter.Label} requires a whole-number index from 0 to {choices.Count - 1}.")), _epoch);
-                }
-                parameters[parameter.Id] = scalar;
-            }
+        var bindings = new OperatorParameterBindings(data, inputs);
+        if (bindings.BindWiredValues() is { } wiredError)
+            return new(MarkIfLocal(new([], wiredError)), _epoch);
         var ancestry = execute ? null : MutationAncestry.Combine(inputs.Values, gateAncestry);
         var observe = !execute && !data.Definition.HasEffects;
         HashSet<int>? ancestorEpochs = null;
@@ -508,46 +435,13 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         Signal evaluated;
         try
         {
+            // Validate wired values before the Debug guard, but resolve templates only after it.
             if (execute && journal is not null && data.Definition.HasEffects && !DebugFileJournal.SupportsEffect(data.Definition.Id))
                 throw journal.Refuse($"{data.Definition.Name} cannot run in Debug Mode because its effects are not reversible.");
-            var templates = new Dictionary<string, ParameterReferences.Part[]>();
-            foreach (var parameter in data.Definition.Parameters)
-            {
-                if (!data.ParameterValues.Formats(parameter) ||
-                    data.ReferencedParameters?.Contains(parameter.Id) == false)
-                    continue;
-                var replacementField = data.ParameterValues.Syntax(parameter.Id) is ParameterReferences.Grammar.RenameReplacement or ParameterReferences.Grammar.RegexReplacement;
-                if (inputs.TryGetValue(parameter.Id, out var input))
-                {
-                    if (seriesInputs.ContainsKey(parameter.Id) || rowTemplates.ContainsKey(parameter.Id))
-                        continue;
-                    if (input.Template is { } template && (replacementField || ParameterReferences.HasSequence(template)))
-                        templates.Add(parameter.Id, template);
-                    else if (replacementField)
-                        templates.Add(parameter.Id, ParameterReferences.Opaque(parameters[parameter.Id]));
-                    continue;
-                }
-                var parts = data.ParameterValues.Resolve(parameter.Id, id => inputs.TryGetValue(id, out var signal)
-                    ? ReferenceParts(data, id, signal) : null);
-                if (ParameterReferences.HasRows(parts) && data.Definition.FileRowTemplates?.Contains(parameter.Id) == true)
-                {
-                    rowTemplates.Add(parameter.Id, new(parts));
-                    continue;
-                }
-                if (ParameterReferences.HasRows(parts))
-                {
-                    if (!parameter.AcceptsSeries)
-                        return new(MarkIfLocal(new([], $"{parameter.Label} requires a scalar value, not a per-file series.")), _epoch);
-                    seriesInputs.Add(parameter.Id, ParameterReferences.RowSeries(parts, token)!);
-                    rowTemplates.Add(parameter.Id, new(parts));
-                    continue;
-                }
-                parameters[parameter.Id] = ParameterReferences.Format(parts);
-                if (replacementField || ParameterReferences.HasSequence(parts))
-                    templates.Add(parameter.Id, parts);
-            }
+            if (bindings.BindTemplates(token, out var templates) is { } templateError)
+                return new(MarkIfLocal(new([], templateError)), _epoch);
             var selection = observe && file is not null ? file.Result with { SelectionEpoch = file.Epoch } : file?.Result;
-            var result = data.Definition.Evaluate(new(defaultFolder, pathBase, parameters, selection, _preview, token,
+            var result = data.Definition.Evaluate(new(defaultFolder, pathBase, bindings.Parameters, selection, _preview, token,
                 file is null ? null : path => isCurrent(path, file.Epoch), node.VariableType, execute ? null : ReadPreviewFolder)
             {
                 WatchPlaceholders = watchPlaceholders,
@@ -556,13 +450,10 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                 CheckWatchDestination = _checkWatchDestination,
                 Journal = execute ? journal : null,
                 OpenWith = execute ? openWith : null,
-                ValueTypes = data.Definition.Parameters.ToDictionary(p => p.Id, p =>
-                    p.AcceptsAnyValueType && inputs.ContainsKey(p.Id) &&
-                    (plan.Links.TryGetValue((index, p.Id), out var link) || plan.PreviewLinks.TryGetValue((index, p.Id), out link))
-                        ? plan.Nodes[link.From].Outputs.Single(port => port.Id == link.Source).Type : p.Type),
-                SeriesInputs = seriesInputs,
+                ValueTypes = bindings.ResolveValueTypes(plan, index),
+                SeriesInputs = bindings.SeriesInputs,
                 StringTemplates = templates,
-                RowTemplates = rowTemplates,
+                RowTemplates = bindings.RowTemplates,
                 FileSelectionEpoch = file?.Epoch ?? _epoch,
                 CurrentEpoch = _epoch,
                 IsCurrentAtEpoch = IsCurrent,

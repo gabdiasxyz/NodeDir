@@ -34,7 +34,7 @@ catch (Exception error) when (error is JsonException or InvalidDataException or 
 using var stop = new CancellationTokenSource();
 var watching = WatchWorkflow.ContainsWatcher(graph);
 using var shutdown = watching ? new ConsoleShutdown(stop) : null;
-var failed = false;
+var anyRunFailed = false;
 ConsoleCancelEventHandler cancel = (_, args) =>
 {
     args.Cancel = true;
@@ -52,13 +52,14 @@ try
     if (watching)
     {
         await WatchWorkflow.RunAsync(graph, WorkflowRunner.DefaultFolder, folder,
-            () => Console.WriteLine("Watching."), ReportRun, stop.Token, openWith: openWith);
+            () => Console.WriteLine("Watching."), (results, notices) => anyRunFailed |= ReportRun(graph, results, notices),
+            stop.Token, openWith: openWith);
     }
     else
     {
         var notices = new List<WorkflowNotice>();
         var results = WorkflowRunner.Run(graph, WorkflowRunner.DefaultFolder, folder, stop.Token, notices.Add, openWith: openWith);
-        ReportRun(results, notices);
+        anyRunFailed = ReportRun(graph, results, notices);
     }
 }
 catch (OperationCanceledException) when (stop.IsCancellationRequested)
@@ -74,25 +75,25 @@ finally
 {
     Console.CancelKeyPress -= cancel;
 }
-return failed ? 1 : 0;
+return anyRunFailed ? 1 : 0;
 
-void ReportRun(IReadOnlyDictionary<int, NodeResult> results, IReadOnlyList<WorkflowNotice> notices)
+static bool ReportRun(GraphData graph, IReadOnlyDictionary<int, NodeResult> results, IReadOnlyList<WorkflowNotice> notices)
 {
-    var previouslyFailed = failed;
-    failed = false;
+    var failed = false;
     foreach (var notice in notices)
     {
         var writer = notice.Severity == NoticeSeverity.Message ? Console.Out : Console.Error;
         writer.WriteLine(notice.DisplayText);
         failed |= notice.Severity == NoticeSeverity.Error;
     }
-    Report(graph, results, "");
+    failed |= Report(graph, results, "");
     Console.WriteLine(failed ? "Run finished with errors." : "Run finished.");
-    failed |= previouslyFailed;
+    return failed;
 }
 
-void Report(GraphData network, IReadOnlyDictionary<int, NodeResult> outputs, string prefix, IReadOnlyDictionary<int, PortType>? loopTypes = null)
+static bool Report(GraphData network, IReadOnlyDictionary<int, NodeResult> outputs, string prefix, IReadOnlyDictionary<int, PortType>? loopTypes = null)
 {
+    var failed = false;
     loopTypes ??= GraphPorts.ResolveInferredTypes(network);
     foreach (var (index, result) in outputs)
     {
@@ -102,12 +103,12 @@ void Report(GraphData network, IReadOnlyDictionary<int, NodeResult> outputs, str
         var name = $"{prefix}{GraphPorts.Describe(node).Name} (node {index + 1})";
         if (node.Kind is "for-each-out" or "for-loop-out" && result is { Error: null, IsInactive: false })
         {
-            ReportLoop(network, result, GraphPorts.Outputs(node, loopTypes.GetValueOrDefault(index, PortType.String))[0].Type, name, loopTypes);
+            failed |= ReportLoop(network, result, GraphPorts.Outputs(node, loopTypes.GetValueOrDefault(index, PortType.String))[0].Type, name, loopTypes);
             continue;
         }
         if (node.Network is { } child && result.Children is { } children)
         {
-            Report(child, children, name + " / ");
+            failed |= Report(child, children, name + " / ");
             foreach (var port in GraphPorts.Outputs(node).Where(p => p.Type == PortType.Files))
                 if (result.Ports.GetValueOrDefault(port.Id) is { Error: null, IsInactive: false } output)
                 {
@@ -166,18 +167,19 @@ void Report(GraphData network, IReadOnlyDictionary<int, NodeResult> outputs, str
             failed |= !diagnostic.Skipped;
         }
     }
+    return failed;
 }
 
-void ReportLoop(GraphData network, NodeResult result, PortType type, string name, IReadOnlyDictionary<int, PortType> loopTypes)
+static bool ReportLoop(GraphData network, NodeResult result, PortType type, string name, IReadOnlyDictionary<int, PortType> loopTypes)
 {
+    var failed = false;
     foreach (var iteration in result.Iterations)
     {
         var label = iteration.Name.Length == 0 ? "" : $" ({iteration.Name})";
         var item = $"{name} / iteration {iteration.Index}{label}";
-        Report(network, iteration.Nodes, item + " / ", loopTypes);
+        failed |= Report(network, iteration.Nodes, item + " / ", loopTypes);
         if (iteration.Failure is { } failure)
         {
-            failed = true;
             Console.Error.WriteLine($"{item}: Failed: {failure.Reason}");
             foreach (var file in failure.OriginalItem.Files.Concat(failure.OriginalItem.Groups.SelectMany(group => group.Selection.Files)))
                 Console.Error.WriteLine($"  {file}");
@@ -189,9 +191,10 @@ void ReportLoop(GraphData network, NodeResult result, PortType type, string name
     if (result.Warning is { } warning)
         Console.Error.WriteLine($"{name}: {warning}");
     ReportValue(result, type, name + " / Result");
+    return failed || failures > 0;
 }
 
-void ReportValue(NodeResult result, PortType type, string name)
+static void ReportValue(NodeResult result, PortType type, string name)
 {
     if (type == PortType.Files)
     {
