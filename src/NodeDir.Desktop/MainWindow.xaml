@@ -155,6 +155,33 @@
                           Visibility="{Binding CanPromote, Converter={StaticResource ShowWhenTrue}, FallbackValue=Collapsed}" />
                 <MenuItem Header="Copy Parameter Name" Style="{StaticResource CompactMenuItem}" Click="CopyParameterName" />
             </ContextMenu>
+            <Style x:Key="BuildStringInputButton" TargetType="Button" BasedOn="{StaticResource RunSegment}">
+                <Setter Property="Width" Value="20" />
+                <Setter Property="Height" Value="20" />
+                <Setter Property="Foreground" Value="#9C9C9C" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="Plate" Background="{TemplateBinding Background}" CornerRadius="3">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Plate" Property="Background" Value="{StaticResource SurfaceHover}" />
+                                    <Setter Property="Foreground" Value="#E0E0E0" />
+                                </Trigger>
+                                <Trigger Property="IsPressed" Value="True">
+                                    <Setter TargetName="Plate" Property="Background" Value="{StaticResource CompactMenuSurface}" />
+                                </Trigger>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter TargetName="Plate" Property="Opacity" Value="0.45" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
             <DataTemplate x:Key="GraphNode">
                 <Border Width="192" CornerRadius="6" Background="{StaticResource Surface}" BorderThickness="1.125"
                         UseLayoutRounding="False" SnapsToDevicePixels="False">
@@ -221,6 +248,12 @@
                             <ComboBox Margin="0,2,0,6" ItemsSource="{x:Static local:NodeCard.VariableTypes}"
                                       SelectedItem="{Binding VariableType, Mode=TwoWay, NotifyOnSourceUpdated=True}"
                                       Visibility="{Binding IsVariable, Converter={StaticResource ShowWhenTrue}}" AutomationProperties.Name="Variable type" />
+                            <Button Style="{StaticResource BuildStringInputButton}" Click="AddBuildStringInput" HorizontalAlignment="Left"
+                                    Visibility="{Binding CanAddFirstInput, Converter={StaticResource ShowWhenTrue}}"
+                                    ToolTip="Add input" AutomationProperties.Name="Add input">
+                                <Path Data="M1,5 H9 M5,1 V9" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                      StrokeThickness="1.25" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                            </Button>
                             <ItemsControl ItemsSource="{Binding VisibleFields}">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
@@ -252,6 +285,21 @@
                                                     <TextBlock x:Name="ParameterLabel" Text="{Binding DisplayLabel}" Style="{StaticResource ParameterTitle}"
                                                                ContextMenu="{StaticResource ParameterTitleMenu}" />
                                                 </Grid>
+                                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                            Visibility="{Binding IsBuildStringInput, Converter={StaticResource ShowWhenTrue}}">
+                                                    <Button Style="{StaticResource BuildStringInputButton}" Click="AddBuildStringInput"
+                                                            IsEnabled="{Binding Port.Node.CanAddInput}" ToolTip="{Binding AddInputName}"
+                                                            AutomationProperties.Name="{Binding AddInputName}">
+                                                        <Path Data="M1,5 H9 M5,1 V9" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                              StrokeThickness="1.25" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                                    </Button>
+                                                    <Button Style="{StaticResource BuildStringInputButton}" Click="RemoveBuildStringInput"
+                                                            ToolTip="{Binding RemoveInputName}"
+                                                            AutomationProperties.Name="{Binding RemoveInputName}">
+                                                        <Path Data="M1,5 H9" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                              StrokeThickness="1.25" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                                    </Button>
+                                                </StackPanel>
                                             </Grid>
                                             <StackPanel x:Name="TextParameter">
                                                 <local:NodeParameterTextBox SuggestionSource="{Binding SuggestionSource}"
@@ -263,11 +311,9 @@
                                                             <Style.Triggers>
                                                                 <DataTrigger Binding="{Binding IsMultiline}" Value="True">
                                                                     <Setter Property="AcceptsReturn" Value="True" />
-                                                                    <Setter Property="TextWrapping" Value="Wrap" />
                                                                     <Setter Property="MinLines" Value="2" />
                                                                     <Setter Property="MaxLines" Value="5" />
                                                                     <Setter Property="VerticalContentAlignment" Value="Top" />
-                                                                    <Setter Property="VerticalScrollBarVisibility" Value="Auto" />
                                                                 </DataTrigger>
                                                                 <DataTrigger Binding="{Binding CommitOnLostFocus}" Value="True">
                                                                     <Setter Property="Text" Value="{Binding Value, UpdateSourceTrigger=LostFocus, NotifyOnSourceUpdated=True}" />
@@ -299,6 +345,9 @@
                                                     </Button.Style>
                                                 </Button>
                                             </StackPanel>
+                                            <CheckBox x:Name="BuildStringBooleanValue" Visibility="Collapsed" Height="22"
+                                                      IsEnabled="{Binding Port.IsEditable}" IsChecked="{Binding Checked, NotifyOnSourceUpdated=True}"
+                                                      AutomationProperties.Name="{Binding DisplayLabel}" Style="{StaticResource NodeBooleanField}" />
                                             <ComboBox x:Name="ChoiceParameter" Visibility="Collapsed" ItemsSource="{Binding Definition.Choices}"
                                                       SelectedIndex="{Binding SelectedChoiceIndex, Mode=TwoWay, NotifyOnSourceUpdated=True}"
                                                       IsEnabled="{Binding Port.IsEditable}"
@@ -328,10 +377,29 @@
                                                 <Setter TargetName="TextParameter" Property="Visibility" Value="Collapsed" />
                                                 <Setter TargetName="ChoiceParameter" Property="Visibility" Value="Visible" />
                                             </DataTrigger>
+                                            <DataTrigger Binding="{Binding IsBuildStringInput}" Value="True">
+                                                <Setter TargetName="ParameterRow" Property="Margin" Value="0,4,0,0" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding IsBuildStringType}" Value="True">
+                                                <Setter TargetName="ParameterRow" Property="Visibility" Value="Collapsed" />
+                                                <Setter TargetName="ChoiceParameter" Property="Margin" Value="0,3,0,2" />
+                                            </DataTrigger>
+                                            <MultiDataTrigger>
+                                                <MultiDataTrigger.Conditions>
+                                                    <Condition Binding="{Binding IsBuildStringInput}" Value="True" />
+                                                    <Condition Binding="{Binding IsBoolean}" Value="True" />
+                                                </MultiDataTrigger.Conditions>
+                                                <Setter TargetName="ParameterLabel" Property="Visibility" Value="Visible" />
+                                                <Setter TargetName="ParameterLabel" Property="Margin" Value="0" />
+                                                <Setter TargetName="ParameterLabel" Property="Opacity" Value="1" />
+                                                <Setter TargetName="BooleanParameter" Property="Visibility" Value="Collapsed" />
+                                                <Setter TargetName="BuildStringBooleanValue" Property="Visibility" Value="Visible" />
+                                            </MultiDataTrigger>
                                         </DataTemplate.Triggers>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
+
                         </StackPanel>
                     </StackPanel>
                 </Border>

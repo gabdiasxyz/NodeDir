@@ -66,7 +66,7 @@ internal static class OpenWithNode
                     throw new IOException("Executable files, scripts, and shortcuts are not supported as documents.");
                 VerifyDocument(row, document);
             }
-            catch (Exception error) when (FileSafety.IsFileError(error))
+            catch (Exception error) when (error is FormatException || FileSafety.IsFileError(error))
             {
                 diagnostics.Add(new(path, error.Message, Skipped: true));
                 continue;

@@ -47,7 +47,7 @@ public sealed class OpenWithAuthorization
             var node = graph.Nodes[index];
             if (node.Kind == OpenWithNode.Id && ResolveLiteral(index, OpenWithNode.Application) is { } literal &&
                 !ParameterReferences.HasSequence(literal))
-                yield return ParameterReferences.Format(literal);
+                yield return FormatApplication(literal);
             if (node.Network is { } child)
             {
                 var subnetIndex = index;
@@ -75,6 +75,12 @@ public sealed class OpenWithAuthorization
         // An Input boundary passes through its enclosing subnet port; any other wire supplies runtime data.
         ParameterReferences.Part[]? BoundaryLiteral(SavedLink link) => outerBinding is not null && link.Source == GraphPorts.Boundary &&
             graph.Nodes[link.From] is { Kind: GraphPorts.Input, Port: { } port } ? outerBinding(port) : null;
+    }
+
+    private static string FormatApplication(ParameterReferences.Part[] literal)
+    {
+        try { return ParameterReferences.Format(literal); }
+        catch (FormatException error) { throw new IOException($"Open With application: {error.Message}", error); }
     }
 
     private sealed class DynamicApplicationException : Exception;

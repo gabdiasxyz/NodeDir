@@ -6,6 +6,10 @@ public sealed record SavedNode(string Kind, double X, double Y, Dictionary<strin
     PortType VariableType = PortType.String, bool EncodedFolderPath = false, string? Name = null,
     GraphData? Network = null, BoundaryPort? Port = null, string? TemplateId = null, Guid? LoopId = null)
 {
+    // Missing order means natural name order, including in prepublication project files.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int[]? BuildStringInputOrder { get; init; }
+
     // In-memory compatibility mode for a saved project that predates the Boolean input.
     [System.Text.Json.Serialization.JsonIgnore]
     internal bool LegacySplitExpressionInput { get; init; }
@@ -106,6 +110,8 @@ public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
                         throw InvalidNode();
                     break;
             }
+            if (!BuildStringNode.HasValidOrder(node))
+                throw InvalidNode();
             var definition = GraphPorts.Describe(node);
             // Optional registry settings may use their defaults; promoted subnet fields require a stored value.
             if ((node.EncodedFolderPath && !definition.HasVariableOutput) ||

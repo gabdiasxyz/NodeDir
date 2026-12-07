@@ -128,9 +128,9 @@ public sealed class ValueTests
     }
 
     [Theory]
-    [InlineData("IsBlank", "", "true")]
-    [InlineData("IsBlank", " \t\r\n", "true")]
-    [InlineData("IsBlank", " x ", "false")]
+    [InlineData("is-blank", "", "true")]
+    [InlineData("is-blank", " \t\u000d\n", "true")]
+    [InlineData("is-blank", " x ", "false")]
     public void EditableIsBlankTemplateMatchesEmptyAndWhitespaceOnly(string template, string text, string expected)
     {
         var node = LoadConditionTemplate(template);
@@ -215,10 +215,10 @@ public sealed class ValueTests
     }
 
     [Theory]
-    [InlineData("PrependText", "Body\n", "Head\u000d\n", "Head\u000d\nBody\n")]
-    [InlineData("AppendText", "Body\n", "Tail\u000d\n", "Body\nTail\u000d\n")]
-    [InlineData("TrimWhitespace", " \tA \u000d\n B\n\t ", null, "A \u000d\n B")]
-    [InlineData("TrimWhitespace", " \t\n", null, "")]
+    [InlineData("prepend-text", "Body\n", "Head\u000d\n", "Head\u000d\nBody\n")]
+    [InlineData("append-text", "Body\n", "Tail\u000d\n", "Body\nTail\u000d\n")]
+    [InlineData("trim-whitespace", " \tA \u000d\n B\n\t ", null, "A \u000d\n B")]
+    [InlineData("trim-whitespace", " \t\n", null, "")]
     public void EditableTextTemplatesKeepInteriorWhitespace(string template, string text, string? extra, string expected)
     {
         var node = LoadConditionTemplate(template);
@@ -278,7 +278,7 @@ public sealed class ValueTests
         var read = Add("read-attribute", new() { ["attribute"] = "Flag", ["type"] = "Boolean" });
         var anyIndex = Add("any-true", new() { ["value"] = "false" });
         var allIndex = nodes.Count;
-        nodes.Add(LoadConditionTemplate("AllTrue"));
+        nodes.Add(LoadConditionTemplate("all-true"));
         links.Add(new(last, read, "files", "files"));
         links.Add(new(read, anyIndex, "attribute", "value"));
         links.Add(new(read, allIndex, "attribute", "flags"));

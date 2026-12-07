@@ -491,6 +491,11 @@
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,11 V2 H10 L13,5 M5,14 V5 H12 M14,7 A3.5,3.5 0 1 1 14,14 A3.5,3.5 0 1 1 14,7 M16.5,13 L19,16" />
         </DrawingImage.Drawing>
     </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.build-string">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M5,2 H3 V6 L1,8 L3,10 V14 H5 M12,2 H14 V6 L16,8 L14,10 V14 H12 M6,8 H11 M8.5,5.5 V10.5" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
     <DrawingImage x:Key="NodeIcon.format-string">
         <DrawingImage.Drawing>
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,3 H9 M5,3 V13 M2,13 H8 M11,9 L15,5 M11,5 L15,9 M13,3 V11" />
@@ -613,6 +618,7 @@
             <Trigger Property="Tag" Value="is-string"><Setter Property="Source" Value="{StaticResource NodeIcon.is-string}" /></Trigger>
             <Trigger Property="Tag" Value="is-number"><Setter Property="Source" Value="{StaticResource NodeIcon.is-number}" /></Trigger>
             <Trigger Property="Tag" Value="is-bool"><Setter Property="Source" Value="{StaticResource NodeIcon.is-bool}" /></Trigger>
+            <Trigger Property="Tag" Value="build-string"><Setter Property="Source" Value="{StaticResource NodeIcon.build-string}" /></Trigger>
             <Trigger Property="Tag" Value="format-string"><Setter Property="Source" Value="{StaticResource NodeIcon.format-string}" /></Trigger>
             <Trigger Property="Tag" Value="trim-string"><Setter Property="Source" Value="{StaticResource NodeIcon.trim-string}" /></Trigger>
             <Trigger Property="Tag" Value="and"><Setter Property="Source" Value="{StaticResource NodeIcon.and}" /></Trigger>

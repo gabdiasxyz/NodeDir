@@ -638,7 +638,7 @@ internal sealed partial class WorkflowEvaluation
                 continue;
             yield return source;
             var signal = source.Signal;
-            if (signal.Result.Error is { } error && data.ShortCircuitsInputs)
+            if (signal.Result.Error is { } error && data.ShortCircuitsInputs && !data.UsesRowSequence(port.Id, signal))
             {
                 var name = scope.Plan.Nodes[source.Node].Definition.Name;
                 Complete(new(signal.Result.PreviewDeferred ? Defer(data, $"{name}: {error}")
@@ -717,7 +717,8 @@ internal sealed partial class WorkflowEvaluation
                 scope.Exports.Add(data.Node.Port!.Id, signal);
                 result = result.AsSelection();
             }
-            scope.Results.Add(index, result);
+            // An Input only transports this template; report the scalar error at actual scalar consumers.
+            scope.Results.Add(index, data.Node.Kind == GraphPorts.Input && signal.ScalarRenderFailed ? result with { Error = null } : result);
             for (var i = 0; i < data.Outputs.Length; i++)
             {
                 var id = data.Outputs[i].Id;
@@ -726,7 +727,7 @@ internal sealed partial class WorkflowEvaluation
                 if (scope.OwnsLoopOut(index) is not null && i == 0)
                     value = value.AsSelection();
                 scope.Values.Add((index, id), signal with { Result = value.WithoutNotice().WithoutPreviewEffects(),
-                    Epoch = value.SelectionEpoch ?? signal.Epoch, Template = i == 0 ? signal.Template : null });
+                    Epoch = value.SelectionEpoch ?? signal.Epoch, Template = i == 0 ? signal.Template : null, ScalarRenderFailed = i == 0 && signal.ScalarRenderFailed });
             }
         }
     }

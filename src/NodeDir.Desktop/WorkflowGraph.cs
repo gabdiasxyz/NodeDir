@@ -23,7 +23,13 @@ public sealed partial class WorkflowGraph
         if (LoopScopes.IsBoundary(kind))
             throw new ArgumentException("Insert loop boundaries as a block.", nameof(kind));
         var definition = NodeRegistry.Get(kind);
-        return AddSaved(new(kind, location.X, location.Y, definition.Parameters.ToDictionary(p => p.Id, p => p.DefaultValue)), default);
+        var parameters = definition.Parameters.ToDictionary(p => p.Id, p => p.DefaultValue);
+        if (kind == BuildStringNode.Id)
+        {
+            BuildStringNode.AddInput(parameters, 0);
+            BuildStringNode.AddInput(parameters, 1);
+        }
+        return AddSaved(new(kind, location.X, location.Y, parameters), default);
     }
 
     public bool CanConnect(NodePort first, NodePort second) => CanConnect(first, second, validateScope: true);

@@ -28,6 +28,11 @@ internal sealed partial class WorkflowEvaluation
             foreach (var parameter in _data.Definition.Parameters)
                 if (_inputs.TryGetValue(parameter.Id, out var input))
                 {
+                    if (_data.UsesRowSequence(parameter.Id, input))
+                    {
+                        _parameters.Remove(parameter.Id);
+                        continue;
+                    }
                     if (input.Result.Series is { } series)
                     {
                         if (input.Template is { } template && ParameterReferences.HasRows(template) &&
@@ -52,10 +57,12 @@ internal sealed partial class WorkflowEvaluation
             return null;
         }
 
-        public string? BindTemplates(CancellationToken token, out IReadOnlyDictionary<string, ParameterReferences.Part[]> stringTemplates)
+        public string? BindTemplates(CancellationToken token, out IReadOnlyDictionary<string, ParameterReferences.Part[]> stringTemplates,
+            out List<string> templateWarnings)
         {
             var templates = new Dictionary<string, ParameterReferences.Part[]>();
             stringTemplates = templates;
+            templateWarnings = [];
             var data = _data;
             var inputs = _inputs;
             foreach (var parameter in data.Definition.Parameters)
@@ -75,7 +82,7 @@ internal sealed partial class WorkflowEvaluation
                     continue;
                 }
                 var parts = data.ParameterValues.Resolve(parameter.Id, id => inputs.TryGetValue(id, out var signal)
-                    ? ReferenceParts(data, id, signal) : null);
+                    ? ReferenceParts(data, id, signal, data.Definition.RowSequenceExpressions?.Contains(parameter.Id) == true) : null);
                 if (ParameterReferences.HasRows(parts) && data.Definition.FileRowTemplates?.Contains(parameter.Id) == true)
                 {
                     _rowTemplates.Add(parameter.Id, new(parts));
@@ -85,12 +92,17 @@ internal sealed partial class WorkflowEvaluation
                 {
                     if (!parameter.AcceptsSeries)
                         return $"{parameter.Label} requires a scalar value, not a per-file series.";
-                    _seriesInputs.Add(parameter.Id, ParameterReferences.RowSeries(parts, token)!);
+                    _seriesInputs.Add(parameter.Id, ParameterReferences.RowSeries(parts, token, out var warning)!);
+                    if (warning is not null) templateWarnings.Add(warning);
                     _rowTemplates.Add(parameter.Id, new(parts));
                     continue;
                 }
-                _parameters[parameter.Id] = ParameterReferences.Format(parts);
-                if (replacementField || ParameterReferences.HasSequence(parts))
+                var sequence = ParameterReferences.HasSequence(parts);
+                if (sequence && data.Definition.RowSequenceExpressions?.Contains(parameter.Id) == true && ParameterReferences.HasExpression(parts))
+                    _parameters.Remove(parameter.Id);
+                else
+                    _parameters[parameter.Id] = ParameterReferences.Format(parts);
+                if (replacementField || sequence)
                     templates.Add(parameter.Id, parts);
             }
             return null;
@@ -112,6 +124,7 @@ internal sealed partial class WorkflowEvaluation
             return new(new([], $"Connect {port.Label} to {parent.Definition.Name}."), _epoch);
         var used = new List<Signal>();
         NodeResult result;
+        var scalarRenderFailed = false;
         ParameterReferences.Part[]? template = null;
         try
         {
@@ -119,25 +132,38 @@ internal sealed partial class WorkflowEvaluation
             {
                 if (!inputs.TryGetValue(id, out var signal)) return null;
                 used.Add(signal);
-                return ReferenceParts(parent, id, signal);
+                return ReferenceParts(parent, id, signal, allowRowSequence: true);
             });
-            result = ParameterReferences.RowSeries(template, token) is { } series
-                ? new([]) { Series = series } : new([], Scalar: ParameterReferences.Format(template));
+            if (ParameterReferences.RowSeries(template, token, out var warning) is { } series)
+                result = new([], Warning: warning) { Series = series };
+            else
+            {
+                try { result = new([], Scalar: ParameterReferences.Format(template)); }
+                catch (FormatException error) when (ParameterReferences.HasSequence(template) && ParameterReferences.HasExpression(template))
+                {
+                    // A scalar still fails at ordinal zero. Row-aware consumers can use the parsed
+                    // template instead, and diagnose that failure on the affected file occurrence.
+                    result = new([], error.Message);
+                    scalarRenderFailed = true;
+                }
+            }
         }
         catch (PreviewDeferredException error) when (!execute) { result = new([], error.Message) { PreviewDeferred = true }; }
         catch (FormatException error) { result = new([], error.Message); }
         if (!execute && used.Any(input => input.Result.HasLocalPreviewValues))
             result = MarkLocalPreview(result);
-        return new(result, _epoch, execute ? null : MutationAncestry.Combine(used, null), template);
+        return new(result, _epoch, execute ? null : MutationAncestry.Combine(used, null), template, scalarRenderFailed && !result.PreviewDeferred);
     }
 
-    private static ParameterReferences.Part[] ReferenceParts(Settings data, string id, Signal signal)
+    private static ParameterReferences.Part[] ReferenceParts(Settings data, string id, Signal signal, bool allowRowSequence = false)
     {
         var result = signal.Result;
         var parameter = data.Definition.Parameters.Single(parameter => parameter.Id == id);
         var label = parameter.Label;
         if (result.PreviewDeferred)
             throw new PreviewDeferredException(result.Error ?? LocalPreviewOnly);
+        if (allowRowSequence && signal.ScalarRenderFailed && data.ParameterValues.Formats(parameter))
+            return signal.Template!;
         if (result.Error is { } error)
             throw new FormatException($"Parameter reference {{{ParameterReferences.Name(label)}}}: {error}");
         if (result.Series is { } series)

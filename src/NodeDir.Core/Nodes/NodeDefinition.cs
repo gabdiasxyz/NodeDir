@@ -46,6 +46,7 @@ public sealed record NodeDefinition(string Id, string Name, string Description,
     GraphPort? PrimaryInput = null, bool MergeInactiveSelections = false)
 {
     internal Func<IReadOnlyDictionary<string, string>, string[]>? ReferencedInputs { get; init; }
+    internal Func<SavedNode, IEnumerable<NodeParameter>>? AdditionalParameters { get; init; }
     internal bool PrimaryOutputIsAbsolutePath { get; init; }
     internal bool PreviewOnlyParameters { get; init; }
     internal bool ReadsInputTypesOnly { get; init; }
@@ -53,6 +54,7 @@ public sealed record NodeDefinition(string Id, string Name, string Description,
     internal bool ForwardsInput { get; init; }
     internal bool ReportsNotice { get; init; }
     internal IReadOnlySet<string>? FileRowTemplates { get; init; }
+    internal IReadOnlySet<string>? RowSequenceExpressions { get; init; }
 
     public const string FilesPort = "files";
     public const string FileGroupsPort = "groups";

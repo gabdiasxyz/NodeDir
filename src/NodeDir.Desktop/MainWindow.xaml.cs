@@ -124,6 +124,39 @@ public partial class MainWindow : Window
             CommitEdit(before);
     }
 
+    private void AddBuildStringInput(object sender, RoutedEventArgs e)
+    {
+        if (_active is null || _running || _switching || CloseEditsLocked || _dragEdit is not null ||
+            sender is not Button button)
+            return;
+        var after = button.DataContext as NodeField;
+        var node = after?.Port.Node ?? button.DataContext as NodeCard;
+        if (node is null || !_graph.Nodes.Contains(node) || !node.CanInsertInputAfter(after))
+            return;
+        var before = CaptureEdit();
+        StopWatcherForEdit();
+        if (after is null && button.IsKeyboardFocusWithin)
+            Editor.Focus();
+        node.InsertInputAfter(after);
+        CommitEdit(before);
+    }
+
+    private void RemoveBuildStringInput(object sender, RoutedEventArgs e)
+    {
+        if (_active is null || _running || _switching || CloseEditsLocked || _dragEdit is not null ||
+            sender is not Button { DataContext: NodeField field } button ||
+            !_graph.Nodes.Contains(field.Port.Node) || !field.Port.Node.CanRemoveInput(field))
+            return;
+        var before = CaptureEdit();
+        StopWatcherForEdit();
+        // As with manually disconnecting a wire, keep a subnet's public input intact.
+        _graph.Disconnect(field.Port);
+        if (button.IsKeyboardFocusWithin)
+            Editor.Focus();
+        field.Port.Node.RemoveInput(field);
+        CommitEdit(before);
+    }
+
     private void BrowseParameter(object sender, RoutedEventArgs e)
     {
         if (((FrameworkElement)sender).DataContext is not NodeField { Port.IsEditable: true } field)

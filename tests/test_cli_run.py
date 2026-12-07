@@ -132,7 +132,7 @@ class ProjectRunTests(unittest.TestCase):
     def test_saved_boolean_split_and_editable_is_blank_subnet_route_each_file(self):
         other = self.source / 'other.bin'
         other.write_bytes(b'other file')
-        template = ROOT / 'src/NodeDir.Core/Templates/IsBlank.ndir'
+        template = ROOT / 'src/NodeDir.Core/Templates/is-blank.ndir'
         blank = json.loads(template.read_text(encoding='utf-8'))['graph']['nodes'][0]
         nodes = [node('goto', './input'), node('read-property', 'Extension', attribute='Extension', type='String'),
                  node('regex', '.txt', pattern='^(?:\\.txt|\\.bin)$', group='0'),
@@ -340,7 +340,7 @@ class ProjectRunTests(unittest.TestCase):
         self.assertEqual(b'original contents', self.original.read_bytes())
 
     def test_saved_attribute_presence_recipe_routes_duplicate_rows_and_defaults_missing_values(self):
-        template_path = ROOT / 'src/NodeDir.Core/Templates/SplitByAttributePresence.ndir'
+        template_path = ROOT / 'src/NodeDir.Core/Templates/split-by-attribute-presence.ndir'
         template = json.loads(template_path.read_text(encoding='utf-8'))['graph']['nodes'][0]
         template['parameters']['attribute'] = 'Tag'
         append = {'kind': 'file-set-operations', 'parameters': {}}
@@ -363,7 +363,7 @@ class ProjectRunTests(unittest.TestCase):
         deep.parent.mkdir(parents=True)
         first.write_bytes(b'in scope')
         deep.write_bytes(b'out of scope')
-        template_path = ROOT / 'src/NodeDir.Core/Templates/GoRecursive.ndir'
+        template_path = ROOT / 'src/NodeDir.Core/Templates/go-recursive.ndir'
         template = json.loads(template_path.read_text(encoding='utf-8'))['graph']['nodes'][0]
         self.assertEqual('0', template['parameters']['max-depth'])
         template['parameters']['folder'] = './input'
@@ -383,7 +383,7 @@ class ProjectRunTests(unittest.TestCase):
     def test_go_recursive_root_only_selects_same_first_file_as_go_to(self):
         self.original.rename(self.source / 'a.txt')
         (self.source / 'Z.txt').write_bytes(b'ordinal first')
-        template_path = ROOT / 'src/NodeDir.Core/Templates/GoRecursive.ndir'
+        template_path = ROOT / 'src/NodeDir.Core/Templates/go-recursive.ndir'
         template = json.loads(template_path.read_text(encoding='utf-8'))['graph']['nodes'][0]
         template['parameters'].update(folder='./input', **{'max-depth': '0'})
         for source, destination in [(node('goto', './input'), 'goto'), (template, 'recursive')]:
@@ -402,7 +402,7 @@ class ProjectRunTests(unittest.TestCase):
                     'unique.txt': b'original contents'}
         for name, data in payloads.items():
             (self.source / name).write_bytes(data)
-        template_path = ROOT / 'src/NodeDir.Core/Templates/FindDuplicates.ndir'
+        template_path = ROOT / 'src/NodeDir.Core/Templates/find-duplicates.ndir'
         template = json.loads(template_path.read_text(encoding='utf-8'))['graph']['nodes'][0]
         self.assertEqual('false', template['parameters']['include-original'])
 
@@ -545,7 +545,7 @@ class ProjectRunTests(unittest.TestCase):
 
     @staticmethod
     def extension_sorter_graph(source, base, pattern, replacement):
-        template = ROOT / 'src/NodeDir.Core/Templates/Move.ndir'
+        template = ROOT / 'src/NodeDir.Core/Templates/move.ndir'
         move = json.loads(template.read_text(encoding='utf-8'))['graph']['nodes'][0]
         loop_id = '2135f368-f392-4fb9-8dc8-171d86d42782'
 
@@ -652,6 +652,47 @@ class ProjectRunTests(unittest.TestCase):
                            {'kind': 'for-loop-in', 'parameters': parameters, 'loopId': loop_id},
                            {'kind': 'for-loop-metadata', 'parameters': {}, 'loopId': loop_id},
                            {'kind': 'for-loop-out', 'parameters': {}, 'loopId': loop_id}], links)
+                result = self.run_cli('run', self.project)
+                self.assertEqual(1, result.returncode, result.stdout)
+                self.assertIn('Could not load project:', result.stderr)
+
+    def test_build_string_drives_a_copy_in_a_saved_project(self):
+        count = {**node('variable', '2'), 'variableType': 'Number'}
+        built = node('build-string', 'output/$({InputA} + 3)-$({InputB} .. true)',
+                     **{'input-a-type': 'Number', 'input-a': '0', 'input-b-type': 'String', 'input-b': 'tag-',
+                        'input-c-type': 'String', 'input-c': 'unused'})
+        built['buildStringInputOrder'] = [0, 2, 1]
+        before = self.save([node('goto', 'input'), count, built, node('copy', 'dormant')],
+                           [link(0, 3), link(1, 2, 'value', 'input-a'), link(2, 3, 'value', 'value')], version=4)
+        result = self.run_cli('run', self.project)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(self.original.read_bytes(), (self.output / '5-tag-true' / self.original.name).read_bytes())
+        self.assertFalse((self.folder / 'dormant').exists())
+        self.assertEqual(before, self.project.read_bytes())
+
+    def test_legacy_saved_paths_keep_expression_shaped_names(self):
+        chosen = self.folder / 'chosen-$(2+3)'
+        chosen.mkdir()
+        (chosen / 'actual.txt').write_bytes(b'literal')
+        decoy = self.folder / 'chosen-5'
+        decoy.mkdir()
+        (decoy / 'decoy.txt').write_bytes(b'not selected')
+        before = self.save([node('goto', './chosen-$(2+3)'), node('copy', './out-$$(2+3)')], [link(0, 1)])
+        result = self.run_cli('run', self.project)
+        self.assertEqual(0, result.returncode, result.stderr)
+        output = self.folder / 'out-$$(2+3)'
+        self.assertEqual(['actual.txt'], [item.name for item in output.iterdir()])
+        self.assertEqual(b'literal', (output / 'actual.txt').read_bytes())
+        self.assertFalse((self.folder / 'out-$(2+3)').exists())
+        self.assertEqual(before, self.project.read_bytes())
+
+    def test_build_string_rejects_order_that_is_not_a_permutation(self):
+        for order in ([0, 0], [0], [0, 2], [0, 1, 2]):
+            with self.subTest(order=order):
+                built = node('build-string', '{InputA}',
+                             **{'input-a-type': 'String', 'input-a': 'a', 'input-b-type': 'String', 'input-b': 'b'})
+                built['buildStringInputOrder'] = order
+                self.save([built], [], version=4)
                 result = self.run_cli('run', self.project)
                 self.assertEqual(1, result.returncode, result.stdout)
                 self.assertIn('Could not load project:', result.stderr)
@@ -889,8 +930,8 @@ class ProjectRunTests(unittest.TestCase):
 
     def test_saved_json_templates_only_write_on_run_and_route_syntax_errors(self):
         templates = ROOT / 'src/NodeDir.Core/Templates'
-        edit = json.loads((templates / 'EditJsonFile.ndir').read_text(encoding='utf-8'))['graph']['nodes'][0]
-        syntax = json.loads((templates / 'CheckJsonSyntax.ndir').read_text(encoding='utf-8'))['graph']['nodes'][0]
+        edit = json.loads((templates / 'edit-json-file.ndir').read_text(encoding='utf-8'))['graph']['nodes'][0]
+        syntax = json.loads((templates / 'check-json-syntax.ndir').read_text(encoding='utf-8'))['graph']['nodes'][0]
         self.original.unlink()
         good = self.source / 'good.json'
         good.write_bytes('{"nested":[{"flag":true}]}'.encode('utf-16'))
@@ -936,7 +977,7 @@ class ProjectRunTests(unittest.TestCase):
                     'script.cs': b'// script', 'extensionless': b'binary-free'}
         for name, data in contents.items():
             (self.source / name).write_bytes(data)
-        template = ROOT / 'src/NodeDir.Core/Templates/PrependText.ndir'
+        template = ROOT / 'src/NodeDir.Core/Templates/prepend-text.ndir'
         prepend = json.loads(template.read_text(encoding='utf-8'))['graph']['nodes'][0]
         prepend['parameters']['extra'] = 'Headline\n'
         before = self.save([node('goto', './input'), {'kind': 'read-text', 'parameters': {}},
@@ -988,7 +1029,7 @@ class ProjectRunTests(unittest.TestCase):
         self.assertEqual([file.name for file in self.output.iterdir()], ['z-small.txt'])
 
     def test_move_can_rename_collisions_without_overwriting(self):
-        template = ROOT / 'src/NodeDir.Core/Templates/Move.ndir'
+        template = ROOT / 'src/NodeDir.Core/Templates/move.ndir'
         move = json.loads(template.read_text(encoding='utf-8'))['graph']['nodes'][0]
         self.assertEqual('false', move['parameters']['rename-on-collision'])
         move['parameters'].update(destination='./output', **{'rename-on-collision': 'true'})
@@ -1004,7 +1045,7 @@ class ProjectRunTests(unittest.TestCase):
         self.assertEqual(b'keep copy', (self.output / 'original - Copy.txt').read_bytes())
 
     def test_move_uses_embedded_graph_and_reports_only_completed_destinations(self):
-        template = ROOT / 'src/NodeDir.Core/Templates/Move.ndir'
+        template = ROOT / 'src/NodeDir.Core/Templates/move.ndir'
         move = json.loads(template.read_text(encoding='utf-8'))['graph']['nodes'][0]
         move['parameters']['destination'] = './output'
         collision = self.source / 'collision.txt'

@@ -29,22 +29,29 @@ public static class FileRename
         IReadOnlyList<PlaceholderFile?>? placeholders = null, Func<int, string, bool>? isCurrentRow = null, DebugFileJournal? journal = null,
         ParameterReferences.Part[]? replacementParts = null, Func<int, string>? rowPattern = null)
     {
-        if (pattern.Length == 0)
-            throw new ArgumentException("Enter a regular expression such as ^.+$.");
-        var regex = new Regex(pattern, RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(200));
+        var regex = rowPattern is null ? Compile(pattern) : null;
         var parts = replacementParts ?? ParameterReferences.Scan(replacement, ParameterReferences.Grammar.RenameReplacement);
-        // Compute names before moving anything; invalid or timed-out regex evaluation is not a partial run.
-        var names = new string[files.Count];
+        // Compute names before moving anything. A malformed native regex still aborts
+        // the batch, while an expression error can leave just that row without a name.
+        var names = new string?[files.Count];
+        var nameErrors = new string?[files.Count];
         var sequence = new ParameterReferences.Ordinals();
         for (var i = 0; i < files.Count; i++)
         {
             token.ThrowIfCancellationRequested();
             var number = sequence.Next(placeholders?[i] is not null);
             var stem = Path.GetFileNameWithoutExtension(files[i]);
-            var effective = number == 0 || rowPattern is null ? regex
-                : new Regex(rowPattern(number), RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(200));
-            names[i] = ParameterReferences.Replace(effective, stem, parts, number);
+            try
+            {
+                var effective = regex ?? Compile(rowPattern!(number));
+                names[i] = ParameterReferences.Replace(effective, stem, parts, number);
+            }
+            catch (FormatException error) { nameErrors[i] = error.Message; }
         }
+
+        static Regex Compile(string value) => value.Length == 0
+            ? throw new ArgumentException("Enter a regular expression such as ^.+$.")
+            : new(value, RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(200));
 
         var output = new List<string>();
         var changed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -59,7 +66,13 @@ public static class FileRename
         {
             token.ThrowIfCancellationRequested();
             var source = files[i];
-            var filename = names[i] + Path.GetExtension(source);
+            if (names[i] is not { } stem)
+            {
+                if (placeholders?[i]?.Visible != false)
+                    notices.Add(new(source, nameErrors[i]!, Skipped: false));
+                continue;
+            }
+            var filename = stem + Path.GetExtension(source);
             try
             {
                 if (placeholders?[i] is { } placeholder)
@@ -68,7 +81,7 @@ public static class FileRename
                         throw new InvalidOperationException("A Watch Folder placeholder cannot be renamed on Run.");
                     if (placeholder.Entry.Invalidated)
                         throw new IOException("The placeholder was already changed by an earlier node.");
-                    if (names[i].Length == 0 || !FileSafety.IsValidFilename(filename))
+                    if (stem.Length == 0 || !FileSafety.IsValidFilename(filename))
                         throw new ArgumentException("The replacement must produce a valid file name without a directory.");
                     if (placeholder.RelatedCopy is not null && filename != Path.GetFileName(source))
                         throw new IOException("Rename cannot change this source name without losing copy verification.");
@@ -97,7 +110,7 @@ public static class FileRename
                     outputsBySource.Add(new(source, source));
                     continue;
                 }
-                if (names[i].Length == 0 || !FileSafety.IsValidFilename(filename))
+                if (stem.Length == 0 || !FileSafety.IsValidFilename(filename))
                     throw new ArgumentException("The replacement must produce a valid file name without a directory.");
                 if (hasRelatedCopy?.Invoke(source) == true)
                     throw new IOException("Rename cannot change this source name without losing copy verification.");
@@ -155,22 +168,24 @@ internal static class RenameNode
 {
     public static NodeDefinition Definition { get; } = new("rename", "Rename", "Rename file names with a regular expression",
         PortType.Files, PortType.Files, [new("value", "REGEX PATTERN", PortType.String, "^.+$"),
-            new("replacement", "REPLACEMENT", PortType.String, "$0")], Evaluate, HasEffects: true);
+            new("replacement", "REPLACEMENT", PortType.String, "$0")], Evaluate, HasEffects: true)
+    { RowSequenceExpressions = new HashSet<string> { "value", "replacement" } };
 
     private static NodeResult Evaluate(NodeContext context)
     {
         if (context.Input is not { } input)
             return new([], "Connect a file selection to Rename.");
-        var pattern = context.Value("value");
-        var replacement = context.Value("replacement");
+        var rowPattern = context.HasSequence("value");
+        var replacementParts = context.StringTemplates.GetValueOrDefault("replacement");
+        var pattern = rowPattern ? "" : context.Value("value");
+        var replacement = replacementParts is null ? context.Value("replacement") : "";
         try
         {
             var related = input.RelatedFiles;
             var batch = FileRename.Process(input.Files, pattern, replacement, context.Preview,
                 context.CancellationToken, context.IsCurrent, related is { Count: > 0 } ? related.ContainsKey : null,
                 context.CheckWatchDestination, input.Placeholders, (row, path) => context.IsCurrentFile(row, path), context.Journal,
-                context.StringTemplates.GetValueOrDefault("replacement"),
-                context.HasSequence("value") ? number => context.Value("value", number) : null);
+                replacementParts, rowPattern ? number => context.Value("value", number) : null);
             var planned = context.Preview is null ? null : batch.Files.Where(file => batch.ChangedPaths.Contains(file) ||
                 input.PlannedFiles?.Contains(file) == true).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var unchanged = related is { Count: > 0 } ? batch.OutputsBySource

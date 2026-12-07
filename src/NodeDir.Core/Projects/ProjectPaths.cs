@@ -124,7 +124,7 @@ internal sealed class ProjectPaths
         foreach (var (id, slot) in literals)
         {
             var references = templates.ReferencedParameterIds(id).ToArray();
-            if (references.Length == 0)
+            if (references.Length == 0 && !templates.HasExpression(id))
                 continue;
             // Normalizing a raw template as a path can prefix an absolute expansion
             // or remove parts before placeholders are substituted. Treat it as computed.

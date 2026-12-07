@@ -78,11 +78,13 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
             ?? isRelatedCurrent?.Invoke(destination)) != false;
     public PortType VariableType { get; } = variableType;
     public string Value(string id) => parameters[id];
-    internal string Value(NodeParameter parameter, int number = 0) => number != 0 && HasSequence(parameter.Id)
+    internal string Value(NodeParameter parameter, int number = 0) => HasSequence(parameter.Id)
         ? Value(parameter.Id, number) : parameters.GetValueOrDefault(parameter.Id, parameter.DefaultValue);
-    internal string Value(string id, int number) => number != 0 && StringTemplates.TryGetValue(id, out var parts)
+    internal string Value(string id, int number) => StringTemplates.TryGetValue(id, out var parts)
         ? ParameterReferences.Format(parts, number) : Value(id);
     internal bool HasSequence(string id) => StringTemplates.TryGetValue(id, out var parts) && ParameterReferences.HasSequence(parts);
+    internal bool HasSequenceExpression(string id) => StringTemplates.TryGetValue(id, out var parts) &&
+        ParameterReferences.HasExpression(parts) && ParameterReferences.HasSequence(parts);
     internal string? ValueAt(string id, NodeResult selection, int row, int number)
     {
         if (!RowTemplates.TryGetValue(id, out var template))

@@ -39,7 +39,7 @@ internal static class NodePaletteCatalog
         Folder("Conditional", "compare", "split", CheckApplicationNode.Id, SubnetTemplate.SplitByAttributePresencePaletteId, "branch", "contains", "starts-with", "ends-with", "regex-match",
             "template:is-blank", "is-string", "is-number", "is-bool", "and", "or", "not",
             "any-true", "template:all-true", SubnetTemplate.HasFilesPaletteId),
-        Folder("String", "concat", "regex", "replace-match", "regex-replace", "format-string", "trim-string",
+        Folder("String", "build-string", "concat", "regex", "replace-match", "regex-replace", "format-string", "trim-string",
             "template:prepend-text", "template:append-text", "template:trim-whitespace"),
         Folder("JSON", "edit-json", "extract-json-field", "validate-json", "template:edit-json-file", "template:check-json-syntax"),
         Folder("Utilities", "variable", "convert", "run-queue", NullNode.Id, ThrowMessageNode.Id),

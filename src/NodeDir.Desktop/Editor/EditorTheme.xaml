@@ -120,10 +120,16 @@
         <Setter Property="Background" Value="{StaticResource SurfaceRecessed}" />
         <Setter Property="BorderBrush" Value="{StaticResource Frame}" />
         <Setter Property="FontFamily" Value="Consolas" />
-        <Setter Property="FontSize" Value="12" />
-        <Setter Property="MinHeight" Value="27" />
+        <!-- Fit 24 Consolas cells inside the arranged node field's near-symmetric insets. -->
+        <Setter Property="FontSize" Value="12.4" />
+        <Setter Property="MinHeight" Value="20" />
         <Setter Property="Margin" Value="0,4,0,0" />
+        <!-- Match the native text host's horizontal inset vertically, even after wrapping. -->
+        <Setter Property="Padding" Value="0,2" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+        <Setter Property="HorizontalScrollBarVisibility" Value="Disabled" />
+        <Setter Property="VerticalScrollBarVisibility" Value="Auto" />
     </Style>
     <Style x:Key="FileConnector" TargetType="nodify:Connector">
         <Setter Property="Width" Value="18" />

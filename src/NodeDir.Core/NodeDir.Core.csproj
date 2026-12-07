@@ -10,19 +10,19 @@
     <PackageReference Include="JsonSchema.Net" Version="9.7.1" />
     <InternalsVisibleTo Include="NodeDir.Tests" />
     <InternalsVisibleTo Include="NodeDir.Desktop" />
-    <EmbeddedResource Include="Templates/Move.ndir" LogicalName="NodeDir.Move.ndir" />
-    <EmbeddedResource Include="Templates/HasFiles.ndir" LogicalName="NodeDir.HasFiles.ndir" />
-    <EmbeddedResource Include="Templates/SplitByAttributePresence.ndir" LogicalName="NodeDir.SplitByAttributePresence.ndir" />
-    <EmbeddedResource Include="Templates/FindDuplicates.ndir" LogicalName="NodeDir.FindDuplicates.ndir" />
-    <EmbeddedResource Include="Templates/GoRecursive.ndir" LogicalName="NodeDir.GoRecursive.ndir" />
+    <EmbeddedResource Include="Templates/move.ndir" LogicalName="NodeDir.move.ndir" />
+    <EmbeddedResource Include="Templates/has-files.ndir" LogicalName="NodeDir.has-files.ndir" />
+    <EmbeddedResource Include="Templates/split-by-attribute-presence.ndir" LogicalName="NodeDir.split-by-attribute-presence.ndir" />
+    <EmbeddedResource Include="Templates/find-duplicates.ndir" LogicalName="NodeDir.find-duplicates.ndir" />
+    <EmbeddedResource Include="Templates/go-recursive.ndir" LogicalName="NodeDir.go-recursive.ndir" />
 
-    <EmbeddedResource Include="Templates/IsBlank.ndir" LogicalName="NodeDir.IsBlank.ndir" />
-    <EmbeddedResource Include="Templates/AllTrue.ndir" LogicalName="NodeDir.AllTrue.ndir" />
-    <EmbeddedResource Include="Templates/PrependText.ndir" LogicalName="NodeDir.PrependText.ndir" />
-    <EmbeddedResource Include="Templates/AppendText.ndir" LogicalName="NodeDir.AppendText.ndir" />
-    <EmbeddedResource Include="Templates/TrimWhitespace.ndir" LogicalName="NodeDir.TrimWhitespace.ndir" />
-    <EmbeddedResource Include="Templates/EditJsonFile.ndir" LogicalName="NodeDir.EditJsonFile.ndir" />
-    <EmbeddedResource Include="Templates/CheckJsonSyntax.ndir" LogicalName="NodeDir.CheckJsonSyntax.ndir" />
+    <EmbeddedResource Include="Templates/is-blank.ndir" LogicalName="NodeDir.is-blank.ndir" />
+    <EmbeddedResource Include="Templates/all-true.ndir" LogicalName="NodeDir.all-true.ndir" />
+    <EmbeddedResource Include="Templates/prepend-text.ndir" LogicalName="NodeDir.prepend-text.ndir" />
+    <EmbeddedResource Include="Templates/append-text.ndir" LogicalName="NodeDir.append-text.ndir" />
+    <EmbeddedResource Include="Templates/trim-whitespace.ndir" LogicalName="NodeDir.trim-whitespace.ndir" />
+    <EmbeddedResource Include="Templates/edit-json-file.ndir" LogicalName="NodeDir.edit-json-file.ndir" />
+    <EmbeddedResource Include="Templates/check-json-syntax.ndir" LogicalName="NodeDir.check-json-syntax.ndir" />
 
     <EmbeddedResource Include="Templates/open-files-by-extension.ndir" LogicalName="NodeDir.open-files-by-extension.ndir" />
     <EmbeddedResource Include="Templates/open-first-file.ndir" LogicalName="NodeDir.open-first-file.ndir" />

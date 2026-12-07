@@ -96,6 +96,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         // must not promote its supplier (or that supplier's inputs) to a Run root.
         var dormantLinks = graph.Links.Where(link => watchLinks.Contains(link) ||
             (link.Target == SplitNode.Expression && booleanSplits.Contains(link.To)) ||
+            (nodes[link.To].Node.Kind == BuildStringNode.Id && !nodes[link.To].Inputs.Any(port => port.Id == link.Target)) ||
             nodes[link.To].Child?.DormantInputs.Contains(link.Target) == true &&
             !nodes[link.To].Inputs.Any(port => port.Id == link.Target)).ToHashSet();
         // Propagate dormancy through Input boundaries, but not preview-only exclusions:
@@ -323,7 +324,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                         continue;
                     }
                     var signal = values[(source.From, source.Source)];
-                    if (signal.Result.Error is { } error && data.ShortCircuitsInputs)
+                    if (signal.Result.Error is { } error && data.ShortCircuitsInputs && !data.UsesRowSequence(port.Id, signal))
                     {
                         var name = plan.Nodes[source.From].Definition.Name;
                         Complete(data, signal.Result.PreviewDeferred ? Defer(data, $"{name}: {error}")
@@ -340,16 +341,16 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         void Push(int node) => pending.Push(new(node));
 
         void Complete(Settings data, NodeResult result, int epoch, Dictionary<string, Signal>? outputs = null, MutationAncestry? ancestry = null,
-            ParameterReferences.Part[]? template = null)
+            ParameterReferences.Part[]? template = null, bool scalarRenderFailed = false)
         {
             var frame = pending.Pop();
-            results.Add(frame.Node, result);
+            results.Add(frame.Node, scalarRenderFailed ? result with { Error = null } : result);
             for (var i = 0; i < data.Outputs.Length; i++)
             {
                 var port = data.Outputs[i];
                 var ordinary = i == 0 ? result : result.Ports.GetValueOrDefault(port.Id) ?? new NodeResult([], result.Error, result.Warning)
                 { PreviewDeferred = result.PreviewDeferred };
-                values.Add((frame.Node, port.Id), outputs?.GetValueOrDefault(port.Id) ?? new(ordinary.WithoutNotice().WithoutPreviewEffects(), epoch, ancestry, template));
+                values.Add((frame.Node, port.Id), outputs?.GetValueOrDefault(port.Id) ?? new(ordinary.WithoutNotice().WithoutPreviewEffects(), epoch, ancestry, template, scalarRenderFailed));
             }
         }
 
@@ -359,7 +360,8 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             if (node.Kind == GraphPorts.Input)
             {
                 var signal = external[node.Port!.Id];
-                Complete(data, signal.Result.AsSelection(), signal.Epoch, ancestry: signal.Ancestry, template: signal.Template);
+                Complete(data, signal.Result.AsSelection(), signal.Epoch, ancestry: signal.Ancestry, template: signal.Template,
+                    scalarRenderFailed: signal.ScalarRenderFailed);
                 return;
             }
             if (node.Kind == GraphPorts.Output)
@@ -438,7 +440,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             // Validate wired values before the Debug guard, but resolve templates only after it.
             if (execute && journal is not null && data.Definition.HasEffects && !DebugFileJournal.SupportsEffect(data.Definition.Id))
                 throw journal.Refuse($"{data.Definition.Name} cannot run in Debug Mode because its effects are not reversible.");
-            if (bindings.BindTemplates(token, out var templates) is { } templateError)
+            if (bindings.BindTemplates(token, out var templates, out var templateWarnings) is { } templateError)
                 return new(MarkIfLocal(new([], templateError)), _epoch);
             var selection = observe && file is not null ? file.Result with { SelectionEpoch = file.Epoch } : file?.Result;
             var result = data.Definition.Evaluate(new(defaultFolder, pathBase, bindings.Parameters, selection, _preview, token,
@@ -468,6 +470,11 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                     .ToDictionary(port => port.Id, port => port.Type == PortType.Files
                         ? CurrentSelection(inputs[port.Id], isCurrent, observe) : inputs[port.Id].Result)
             });
+            if (templateWarnings.Count > 0)
+            {
+                if (result.Warning is { } warning) templateWarnings.Add(warning);
+                result = result with { Warning = string.Join("\n", templateWarnings) };
+            }
             if (!execute && data.Definition.HasEffects && result.PreviewDeferred)
             {
                 if (result.DeferredMutationPaths is { } paths)
@@ -618,6 +625,9 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         public ParameterReferences.Values ParameterValues { get; } = new(Node, Definition.Parameters);
         public string[]? ReferencedParameters { get; } = Definition.ReferencedInputs?.Invoke(Node.Parameters);
         public bool ShortCircuitsInputs => Child is null && Node.Kind != GraphPorts.Output;
+        public bool UsesRowSequence(string id, Signal signal) => signal.ScalarRenderFailed &&
+            Definition.RowSequenceExpressions?.Contains(id) == true &&
+            Definition.Parameters.Any(parameter => parameter.Id == id && ParameterValues.Formats(parameter));
         public WatchPath? WatchPath { get; set; }
     }
     private sealed record Plan(Settings[] Nodes, Dictionary<(int, string), SavedLink> Links, int[] Roots,
@@ -645,7 +655,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         }
     }
     private sealed record Signal(NodeResult Result, int Epoch, MutationAncestry? Ancestry = null,
-        ParameterReferences.Part[]? Template = null);
+        ParameterReferences.Part[]? Template = null, bool ScalarRenderFailed = false);
 
     // Follow the signals actually consumed, including across subnet ports and active routes.
     // This is separate from row epochs and the shared filesystem state used by every writer.

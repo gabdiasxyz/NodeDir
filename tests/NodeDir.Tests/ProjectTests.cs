@@ -8,6 +8,25 @@ namespace NodeDir.Tests;
 
 public sealed class ProjectTests
 {
+    [Fact]
+    public void BuildStringRoundTripsSparseInputIdsWithoutRetargetingWires()
+    {
+        using var fixture = new ProjectDirectory();
+        var root = fixture.Folder.FullName;
+        var graph = new GraphData([
+            new("variable", 0, 0, new() { ["value"] = "4" }, PortType.Number),
+            new("build-string", 0, 0, new() { ["value"] = "{InputA}:$({InputC} + 1)",
+                ["input-c-type"] = "Number", ["input-c"] = "8", ["input-a-type"] = "String", ["input-a"] = "literal" })],
+            [new(0, 1, "value", "input-c")]);
+        var path = Path.Combine(root, "sparse.ndir");
+        ProjectFile.Save(path, graph, new(), root);
+        var loaded = ProjectFile.Load(path).Graph;
+        Assert.Equal(new[] { "input-a", "input-c" }, GraphPorts.Inputs(loaded.Nodes[1]).Select(port => port.Id));
+        Assert.Equal("8", loaded.Nodes[1].Parameters["input-c"]);
+        Assert.Equal("input-c", Assert.Single(loaded.Links).Target);
+        Assert.Equal("literal:5", WorkflowRunner.Run(loaded, root, root)[1].Scalar);
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
@@ -572,6 +591,8 @@ public sealed class ProjectTests
     [InlineData("workspace-{##}", "workspace-00", false)]
     [InlineData("workspace-{{##}}", "workspace-{##}", true)]
     [InlineData("workspace-{DestinationFolder}", "workspace-other", false)]
+    [InlineData("workspace-$(2+3)", "workspace-5", false)]
+    [InlineData("workspace-$$(2+3)", "workspace-$(2+3)", true)]
     public void SaveAsKeepsLiteralWorkspaceNamesInNumberedCopies(string workspace, string decoy, bool nestedProject)
     {
         using var fixture = new ProjectDirectory();

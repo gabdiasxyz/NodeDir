@@ -9,7 +9,7 @@ public static class NodeRegistry
         ReadAttributeNode.Definition, HasAttributeNode.Definition, AttributeToValueNode.Definition, RenameAttributeNode.Definition, SetAttributeNode.Definition, DefaultAttributeNode.Definition, SetPlaceholderAttributeNode.Definition, RemoveAttributeNode.Definition, PlaceholderVisibilityNode.Definition, HashFilesNode.Definition, ConcatNode.Definition,
         ReplaceTextNode.Definition, OpenWithNode.Definition, CheckApplicationNode.Definition, ReplaceMatchNode.Definition, RegexReplaceNode.Definition,
         MultiplyNode.Definition, DivideNode.Definition, SubtractNode.Definition, FloorNode.Definition,
-        MinNode.Definition, MaxNode.Definition, ModuloNode.Definition, AbsNode.Definition, RegexNode.Definition, ContainsNode.Definition, StartsWithNode.Definition, EndsWithNode.Definition, RegexMatchNode.Definition, FormatStringNode.Definition, TrimStringNode.Definition,
+        MinNode.Definition, MaxNode.Definition, ModuloNode.Definition, AbsNode.Definition, RegexNode.Definition, ContainsNode.Definition, StartsWithNode.Definition, EndsWithNode.Definition, RegexMatchNode.Definition, FormatStringNode.Definition, BuildStringNode.Definition, TrimStringNode.Definition,
         IsStringNode.Definition, IsNumberNode.Definition, IsBoolNode.Definition,
         AndNode.Definition, OrNode.Definition, NotNode.Definition, AnyTrueNode.Definition, ConvertNode.Definition, CompareNode.Definition, BranchNode.Definition,
         GroupNode.Definition, GroupSetOperationsNode.Definition, SelectGroupNode.Definition, GroupByAttributeNode.Definition, RenameGroupNode.Definition, FlattenGroupsNode.Definition,

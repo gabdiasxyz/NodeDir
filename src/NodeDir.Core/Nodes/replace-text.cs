@@ -11,14 +11,15 @@ internal static class ReplaceTextNode
 
     public static NodeDefinition Definition { get; } = new(Id, Name,
         "Overwrite each selected file in place on Run using its named String attribute. Preview only plans the write.",
-        PortType.Files, PortType.Files, [AttributeName, SkipUnchanged], Evaluate, HasEffects: true);
+        PortType.Files, PortType.Files, [AttributeName, SkipUnchanged], Evaluate, HasEffects: true)
+    { RowSequenceExpressions = new HashSet<string> { AttributeName.Id } };
 
     private static NodeResult Evaluate(NodeContext context)
     {
         if (context.Input is not { } input)
             return new([], "Connect a file list to Replace Text.");
 
-        var initialAttribute = FileAttributeValues.ReadName(context, AttributeName);
+        var initialAttribute = context.HasSequenceExpression(AttributeName.Id) ? null : FileAttributeValues.ReadName(context, AttributeName);
         var varies = context.HasSequence(AttributeName.Id);
         var sequence = new ParameterReferences.Ordinals();
         var skipUnchanged = context.Value(SkipUnchanged) == "true";
@@ -41,7 +42,17 @@ internal static class ReplaceTextNode
                     diagnostics.Add(new(path, "A Watch Folder placeholder cannot be overwritten.", Skipped: true));
                 continue;
             }
-            var attribute = varies && number != 0 ? FileAttributeValues.ReadName(context, AttributeName, number) : initialAttribute;
+            string attribute;
+            try
+            {
+                attribute = !varies || number == 0 && initialAttribute is not null
+                    ? initialAttribute! : FileAttributeValues.ReadName(context, AttributeName, number);
+            }
+            catch (FormatException error)
+            {
+                diagnostics.Add(new(path, error.Message, Skipped: false));
+                continue;
+            }
             if (input.AttributeAt(attribute, row) is not string text)
             {
                 diagnostics.Add(new(path, $"A String attribute named '{attribute}' is required.", Skipped: true));

@@ -30,7 +30,7 @@ public sealed class FileRenameTests : IDisposable
     {
         var source = Add("A.txt");
         const string pattern = "^(A)$";
-        var subnet = new SavedNode("subnet", 0, 0, new() { ["replacement"] = "$1{###}-{{###}}-{Suffix}", ["suffix"] = "$1{{###}}" },
+        var subnet = new SavedNode("subnet", 0, 0, new() { ["replacement"] = "$1{###}-{{###}}-{Suffix}-$({#}+1 .. '$1')", ["suffix"] = "$1{{###}}" },
             Name: "Rename recipe", Network: new([
                 new("input", 0, 0, new(), Port: new("files", "Files", PortType.Files)),
                 new("input", 0, 0, new(), Port: new("replacement", "Replacement", PortType.String,
@@ -41,7 +41,7 @@ public sealed class FileRenameTests : IDisposable
                 new("output", 0, 0, new(), Port: new("result", "Result", PortType.Files))],
                 [new(0, 3, "port", "files"), new(1, 3, "port", "replacement"), new(3, 4, "files", "port")]));
         var graph = new GraphData([new("goto", 0, 0, new() { ["value"] = "." }), subnet], [new(0, 1, "files", "files")]);
-        var expected = Target("A000-{###}-$1{###}.txt");
+        var expected = Target("A000-{###}-$1{###}-1$1.txt");
         Assert.Equal(expected, Assert.Single(WorkflowRunner.Preview(graph, _sandbox.FullName, _sandbox.FullName)[1].Files));
         Assert.True(File.Exists(source));
         Assert.Equal(expected, Assert.Single(WorkflowRunner.Run(graph, _sandbox.FullName, _sandbox.FullName)[1].Files));

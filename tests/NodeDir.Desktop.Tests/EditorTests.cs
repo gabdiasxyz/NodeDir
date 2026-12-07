@@ -12,10 +12,11 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Nodify;
+using Xunit.Abstractions;
 
 namespace NodeDir.Desktop.Tests;
 
-public sealed class EditorTests
+public sealed class EditorTests(ITestOutputHelper output)
 {
     [Fact]
     public Task StartupCanvasHasNoNodesOrConnections() => RunOnSta(() =>
@@ -1460,6 +1461,150 @@ public sealed class EditorTests
             folder.Delete(recursive: true);
         }
     });
+
+    [Fact]
+    public Task OrdinaryNodeParameterGrowsForSoftWrapWithoutChangingItsValue() => RunOnSta(() =>
+    {
+        var window = new MainWindow { ShowActivated = false, Left = -10000, Top = -10000 };
+        try
+        {
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var node = graph.Add("replace-text", new Point(20, 20));
+            var field = node.Fields.Single(parameter => parameter.Definition.Id == "attribute");
+            window.Show();
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            NodeParameterTextBox? FindBox() => VisualDescendants(editor).OfType<NodeParameterTextBox>()
+                .SingleOrDefault(box => ReferenceEquals(box.DataContext, field));
+            PumpUntil(window.Dispatcher, () => FindBox() is { ActualHeight: > 0 });
+            var box = Assert.IsType<NodeParameterTextBox>(FindBox());
+            Assert.Equal(1, box.LineCount);
+            var height = box.ActualHeight;
+            var width = box.ActualWidth;
+            var text = "a " + new string('x', 60) + "  tail";
+            var single = MeasureTextInsets(box, "Text");
+            var twoLineText = new string('x', 30);
+            box.SetCurrentValue(TextBox.TextProperty, twoLineText);
+            window.UpdateLayout();
+            Assert.Equal(2, box.LineCount);
+            var two = MeasureTextInsets(box, twoLineText);
+            box.SetCurrentValue(TextBox.TextProperty, text);
+            window.UpdateLayout();
+            Assert.True(box.ActualHeight > height, $"Height {height} -> {box.ActualHeight}; width {width} -> {box.ActualWidth}; wrapping {box.TextWrapping}; lines {box.LineCount}; H-scroll {box.HorizontalScrollBarVisibility}; V-scroll {box.VerticalScrollBarVisibility}.");
+            Assert.Equal(width, box.ActualWidth);
+            Assert.True(box.GetRectFromCharacterIndex(text.Length - 1).Top > box.GetRectFromCharacterIndex(0).Top);
+            Assert.False(box.AcceptsReturn);
+            Assert.Equal(text, box.Text);
+            Assert.Equal(text, Assert.Single(graph.CaptureData().Nodes).Parameters["attribute"]);
+            box.Select(1, 8);
+            Assert.Equal(text.Substring(1, 8), box.SelectedText);
+            var wrapped = MeasureTextInsets(box, text);
+            output.WriteLine($"Node text insets (DIP; L,T,B), 1 line: {single}; 2 lines: {two}; {box.LineCount} lines: {wrapped}.");
+            foreach (var inset in new[] { single, two, wrapped })
+            {
+                Assert.InRange(inset.Left, 2.5, 3.5);
+                Assert.InRange(inset.Top, 2.5, 3.5);
+                Assert.InRange(inset.Bottom, 2.5, 3.5);
+                Assert.InRange(Math.Abs(inset.Top - inset.Bottom), 0, 0.5);
+                Assert.InRange(Math.Abs(inset.Left - inset.Top), 0, 0.5);
+                Assert.InRange(Math.Abs(single.Top - inset.Top), 0, 0.5);
+            }
+            Assert.Equal(TextAlignment.Left, box.TextAlignment);
+            for (int line = 1; line < box.LineCount; line++)
+                Assert.InRange(Math.Abs(box.GetRectFromCharacterIndex(box.GetCharacterIndexFromLineIndex(line)).Left - single.Left), 0, 0.5);
+
+            box.SetCurrentValue(TextBox.TextProperty, new string('a', 145));
+            window.UpdateLayout();
+            Assert.True(box.LineCount >= 4);
+            var glyphAdvance = box.GetRectFromCharacterIndex(0, trailingEdge: true).Right
+                - box.GetRectFromCharacterIndex(0).Left;
+            for (int line = 0; line < box.LineCount - 1; line++)
+            {
+                var start = box.GetCharacterIndexFromLineIndex(line);
+                var last = start + box.GetLineLength(line) - 1;
+                var leading = box.GetRectFromCharacterIndex(start);
+                var trailing = box.GetRectFromCharacterIndex(last, trailingEdge: true);
+                var right = box.ActualWidth - trailing.Right;
+                Assert.Equal(leading.Top, trailing.Top);
+                Assert.True(Math.Abs(leading.Left - right) <= 1.5,
+                    $"Line {line}: width {box.ActualWidth}, {box.GetLineLength(line)} glyphs at {glyphAdvance:F3} DIP (font {box.FontSize}), left {leading.Left:F3}, right {right:F3} DIP.");
+                output.WriteLine($"Node full row {line}: {box.GetLineLength(line)} glyphs at {glyphAdvance:F3} DIP, margins {leading.Left:F3}/{right:F3} DIP.");
+            }
+            var partialStart = box.GetCharacterIndexFromLineIndex(box.LineCount - 1);
+            Assert.InRange(Math.Abs(box.GetRectFromCharacterIndex(partialStart).Left - single.Left), 0, 0.5);
+            Assert.True(box.ActualWidth - box.GetRectFromCharacterIndex(box.Text.Length - 1, trailingEdge: true).Right > single.Left + glyphAdvance);
+            box.SetCurrentValue(TextBox.TextProperty, "Text");
+            window.UpdateLayout();
+            Assert.Equal(height, box.ActualHeight);
+        }
+        finally
+        {
+            while (ActionItem(window, "Undo").IsEnabled)
+                ClickAction(window, "Undo");
+            window.Close();
+        }
+    });
+
+    [Fact]
+    public Task MultilineNodeParameterKeepsItsReservedRowsAndScrollableCap() => RunOnSta(() =>
+    {
+        var window = new MainWindow { ShowActivated = false, Left = -10000, Top = -10000 };
+        try
+        {
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var node = graph.Add("replace-match", new Point(20, 20));
+            var field = node.Fields.Single(parameter => parameter.Definition.Id == "replacement");
+            window.Show();
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            NodeParameterTextBox? FindBox() => VisualDescendants(editor).OfType<NodeParameterTextBox>()
+                .SingleOrDefault(box => ReferenceEquals(box.DataContext, field));
+            PumpUntil(window.Dispatcher, () => FindBox() is { ActualHeight: > 0 });
+            var box = Assert.IsType<NodeParameterTextBox>(FindBox());
+            Assert.True(box.AcceptsReturn);
+            Assert.Equal(2, box.MinLines);
+            Assert.Equal(5, box.MaxLines);
+            var host = Assert.IsType<ScrollViewer>(box.Template.FindName("PART_ContentHost", box));
+
+            SetText("first");
+            var minimumHeight = box.ActualHeight;
+            var top = box.GetRectFromCharacterIndex(0).Top;
+            SetText("first\r\nsecond");
+            Assert.Equal(2, box.LineCount);
+            Assert.InRange(Math.Abs(minimumHeight - box.ActualHeight), 0, 1);
+            var two = MeasureTextInsets(box, box.Text);
+            Assert.InRange(Math.Abs(two.Top - top), 0, 1);
+            Assert.InRange(Math.Abs(two.Top - two.Bottom), 0, 1);
+            Assert.InRange(Math.Abs(two.Left - two.Top), 0, 0.5);
+            SetText(string.Join("\r\n", Enumerable.Repeat("line", 5)));
+            var maximumHeight = box.ActualHeight;
+            Assert.True(maximumHeight > minimumHeight);
+            Assert.InRange(host.ScrollableHeight, 0, 0.01); // Fractional font layout can leave subpixel residue.
+            SetText(string.Join("\r\n", Enumerable.Repeat("line", 8)));
+            Assert.InRange(Math.Abs(maximumHeight - box.ActualHeight), 0, 1);
+            Assert.True(host.ScrollableHeight > 0);
+            output.WriteLine($"Explicit multiline node: two-row minimum {minimumHeight} DIP, five-row cap {maximumHeight} DIP, {host.ScrollableHeight} DIP vertical overflow.");
+
+            void SetText(string value)
+            {
+                box.SetCurrentValue(TextBox.TextProperty, value);
+                window.UpdateLayout();
+                Assert.Equal(value, field.Value);
+            }
+        }
+        finally
+        {
+            while (ActionItem(window, "Undo").IsEnabled)
+                ClickAction(window, "Undo");
+            window.Close();
+        }
+    });
+
+    private static (double Left, double Top, double Bottom) MeasureTextInsets(TextBox box, string text)
+    {
+        Assert.Equal(text, box.Text);
+        var first = box.GetRectFromCharacterIndex(0);
+        var last = box.GetRectFromCharacterIndex(text.Length - 1, trailingEdge: true);
+        return (first.Left, first.Top, box.ActualHeight - last.Bottom);
+    }
 
     [Fact]
     public Task WindowBindsNodifyCommandsToTheWorkflowGraph() => RunOnSta(VerifyEditor);
@@ -5875,6 +6020,88 @@ public sealed class EditorTests
         finally { window.Close(); }
     });
 
+    [Fact]
+    public Task WatchPlaceholderEditorWrapsLongNamesAndScrollsOnlyVertically() => RunOnSta(() =>
+    {
+        var preferences = new WatchFolderPlaceholderPreferences();
+        var window = new MainWindow(preferences) { ShowActivated = false, Left = -10000, Top = -10000 };
+        try
+        {
+            new WindowInteropHelper(window).EnsureHandle();
+            var inspect = window.Dispatcher.InvokeAsync(() =>
+            {
+                var dialog = Assert.Single(window.OwnedWindows.OfType<SettingsDialog>());
+                try
+                {
+                    var box = Assert.Single(VisualDescendants(dialog).OfType<PreferencesForm>()).PlaceholderFiles;
+                    dialog.UpdateLayout();
+                    var host = Assert.IsType<ScrollViewer>(box.Template.FindName("PART_ContentHost", box));
+                    Assert.Equal(preferences.WatchFolderPlaceholders, box.Text);
+                    Assert.Equal(1, box.LineCount);
+                    var oneLineHeight = box.ActualHeight;
+                    var left = box.GetRectFromCharacterIndex(0).Left;
+                    Assert.Equal(TextAlignment.Left, box.TextAlignment);
+                    Assert.Equal(0, host.ScrollableHeight);
+
+                    var name = new string('W', 100) + ".txt";
+                    SetText(name);
+                    var longNameLines = box.LineCount;
+                    Assert.True(longNameLines > 1);
+                    Assert.True(box.GetRectFromCharacterIndex(name.Length - 1).Top > box.GetRectFromCharacterIndex(0).Top);
+                    Assert.InRange(box.ActualHeight, oneLineHeight + 1, box.MaxHeight);
+                    Assert.Equal(0, host.ScrollableHeight);
+                    CheckLineBounds();
+
+                    const string prefix = "first.txt, ";
+                    SetText(prefix + name + ", tail.txt");
+                    var mixedLines = box.LineCount;
+                    var firstLineY = box.GetRectFromCharacterIndex(0).Top;
+                    var tokenStartLineY = box.GetRectFromCharacterIndex(prefix.Length).Top;
+                    Assert.True(box.GetRectFromCharacterIndex(prefix.Length + name.Length - 1).Top > tokenStartLineY);
+                    CheckLineBounds();
+
+                    SetText(string.Join(", ", Enumerable.Repeat(prefix + name + ", tail.txt", 8)));
+                    Assert.Equal(84, box.ActualHeight);
+                    Assert.True(host.ScrollableHeight > 0);
+                    var scrollableHeight = host.ScrollableHeight;
+                    box.ScrollToEnd();
+                    dialog.UpdateLayout();
+                    Assert.True(host.VerticalOffset > 0);
+                    Assert.Equal(0, host.ScrollableWidth);
+                    output.WriteLine($"Preferences: default 1 line at {oneLineHeight} DIP, left inset {left} DIP; uninterrupted filename {longNameLines} lines; mixed {mixedLines} lines (prefix y={firstLineY}, token y={tokenStartLineY}); capped at {box.ActualHeight} DIP, scrollable height {scrollableHeight} DIP.");
+
+                    SetText(preferences.WatchFolderPlaceholders);
+                    Assert.Equal(oneLineHeight, box.ActualHeight);
+                    Assert.Equal(0, host.ScrollableHeight);
+
+                    void SetText(string value)
+                    {
+                        box.Text = value;
+                        dialog.UpdateLayout();
+                        Assert.Equal(value, box.Text);
+                        Assert.Equal(0, host.ScrollableWidth);
+                    }
+
+                    void CheckLineBounds()
+                    {
+                        var bounds = host.TransformToAncestor(box).TransformBounds(new Rect(host.RenderSize));
+                        for (int line = 0; line < box.LineCount; ++line)
+                        {
+                            var start = box.GetCharacterIndexFromLineIndex(line);
+                            var end = start + box.GetLineLength(line) - 1;
+                            Assert.InRange(box.GetRectFromCharacterIndex(start).Left, bounds.Left, bounds.Right);
+                            Assert.InRange(box.GetRectFromCharacterIndex(end, trailingEdge: true).Right, bounds.Left, bounds.Right);
+                        }
+                    }
+                }
+                finally { dialog.Close(); }
+            }, DispatcherPriority.ApplicationIdle);
+            ClickAction(window, "Preferences");
+            inspect.Task.GetAwaiter().GetResult();
+        }
+        finally { window.Close(); }
+    });
+
     private sealed class AdministratorRunFixture : IDisposable
     {
         private readonly DirectoryInfo _folder = Directory.CreateTempSubdirectory("nodedir-admin-run-");
@@ -6207,7 +6434,7 @@ public sealed class EditorTests
                     Assert.NotNull(Assert.IsType<Image>(caption.FindName("ApplicationIcon")).Source);
                     Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(caption.FindName("TitleText")).FontWeight);
                     var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
-                    Assert.Equal("NodeDir version 0.0.039", message.Text);
+                    Assert.Equal("NodeDir version 0.0.040", message.Text);
                     Assert.Equal(FontWeights.Normal, message.FontWeight);
                     var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
                     Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);
@@ -6973,6 +7200,431 @@ public sealed class EditorTests
         var peer = new System.Windows.Automation.Peers.ButtonAutomationPeer(button);
         Assert.IsAssignableFrom<System.Windows.Automation.Provider.IInvokeProvider>(peer).Invoke();
     }
+
+    [Fact]
+    public Task BuildStringControlsKeepTypedInputsStableAndUndoRetyping() => RunOnSta(() =>
+    {
+        var window = new MainWindow { ShowActivated = false, Left = -10000, Top = -10000 };
+        var folder = Directory.CreateTempSubdirectory("nodedir-build-string-");
+        try
+        {
+            window.Show();
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            var matches = Assert.IsType<ListBox>(window.FindName("NodeMatches"));
+            window.OpenNodePalette(new Point(90, 100));
+            ClickPaletteRow(matches, "String");
+            var entry = Assert.Single(matches.Items.Cast<object>().OfType<NodeDefinition>(), item => item.Name == "Build String");
+            var palette = new ContentPresenter { Content = entry, ContentTemplate = matches.ItemTemplate };
+            Arrange(palette);
+            var icon = Assert.IsType<DrawingImage>(window.FindResource("NodeIcon.build-string"));
+            Assert.Same(icon, Assert.Single(VisualDescendants(palette).OfType<Image>()).Source);
+            ClickPaletteRow(matches, "Build String");
+            var node = Assert.Single(graph.Nodes);
+            PumpUntil(window.Dispatcher, () => VisualDescendants(editor).OfType<Button>().Any(IsAdd));
+            Assert.Contains(VisualDescendants(editor).OfType<Image>(), image => ReferenceEquals(icon, image.Source));
+            Assert.Equal(new[] { "input-a", "input-b" }, node.Inputs.Select(port => port.Id));
+            Assert.All(node.Inputs, port => Assert.Equal(PortType.String, port.Type));
+            var first = Assert.IsType<NodePort>(node.InputPort("input-a"));
+            var second = node.InputPort("input-b")!;
+            VerifyLayout();
+            AddInput("Input A");
+            Assert.Equal(new[] { "input-a", "input-c", "input-b" }, node.Inputs.Select(port => port.Id));
+            window.UpdateLayout();
+            Assert.Equal(new[] { "INPUT A", "INPUT C", "INPUT B" }, VisualDescendants(editor).OfType<TextBlock>()
+                .Where(text => text.IsVisible && text.Text.StartsWith("INPUT ", StringComparison.Ordinal))
+                .OrderBy(text => text.TranslatePoint(default, editor).Y).Select(text => text.Text));
+            Assert.Same(second, node.InputPort("input-b"));
+            AddInput("Input C");
+            for (var count = 4; count < 28; count++) AddInput(node.Inputs[^1].Label);
+            Assert.Same(first, node.InputPort("input-a"));
+            Assert.Equal("Input Z", node.InputPort("input-z")!.Label);
+            Assert.Equal("Input 0", node.InputPort("input-0")!.Label);
+            Assert.Equal("Input 1", node.InputPort("input-1")!.Label);
+            ClickAction(window, "Undo");
+            graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            node = Assert.Single(graph.Nodes);
+            Assert.Null(node.InputPort("input-1"));
+            ClickAction(window, "Redo");
+            graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            node = Assert.Single(graph.Nodes);
+            Assert.NotNull(node.InputPort("input-1"));
+            first = node.InputPort("input-a")!;
+            var type = FindType();
+            Assert.Equal(new[] { "String", "Number", "Boolean" }, type.Items.Cast<string>());
+            type.SelectedItem = "Number";
+            Assert.Same(first, node.InputPort("input-a"));
+            Assert.Equal(PortType.Number, first.Type);
+            var source = graph.Add(NodeKind.Variable);
+            source.VariableType = PortType.Number;
+            source.Value = "12";
+            var field = node.Fields.Single(item => item.Definition.Id == first.Id);
+            field.Value = "5";
+            Assert.True(graph.Connect(source.Output, first));
+            Assert.False(first.IsEditable);
+            node.Value = "$({InputA} + 1)";
+            type.SelectedItem = "Boolean";
+            Assert.Equal(PortType.Boolean, first.Type);
+            Assert.Empty(graph.Links);
+            ClickAction(window, "Undo");
+            graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            node = graph.Nodes[0];
+            var wire = Assert.Single(graph.Links);
+            Assert.Same(node.InputPort("input-a"), wire.To);
+            Assert.Equal(PortType.Number, wire.To.Type);
+            Assert.Equal("5", node.Fields.Single(item => item.Definition.Id == "input-a").Value);
+            var path = Path.Combine(folder.FullName, "built.ndir");
+            ProjectFile.Save(path, graph, new(), folder.FullName);
+            var restored = ProjectFile.Load(path).Graph;
+            var loaded = restored.Nodes[0];
+            Assert.Equal(28, loaded.Inputs.Count);
+            Assert.Equal(node.Inputs.Select(port => port.Id), loaded.Inputs.Select(port => port.Id));
+            Assert.Equal(new[] { "input-a", "input-c", "input-d", "input-b" }, loaded.Inputs.Take(4).Select(port => port.Id));
+            Assert.Equal("13", restored.Capture(folder.FullName)()[loaded].Scalar);
+            Assert.True(restored.Disconnect(loaded.InputPort("input-a")!));
+            Assert.Equal("6", restored.Capture(folder.FullName)()[loaded].Scalar);
+
+            PumpUntil(window.Dispatcher, () => VisualDescendants(editor).OfType<Button>().Any(IsAdd));
+            var add = Assert.Single(VisualDescendants(editor).OfType<Button>(), IsAdd);
+            Assert.Equal("Add after Input A", add.ToolTip);
+            Assert.IsType<System.Windows.Shapes.Path>(add.Content);
+            Assert.True(add.ActualWidth <= 24);
+            Assert.True(add.Focusable);
+            Assert.NotNull(add.FocusVisualStyle);
+            Assert.Equal(Colors.Transparent, Assert.IsType<SolidColorBrush>(add.Background).Color);
+
+            node.Fields.Single(item => item.Definition.Id == "input-b-type").Value = "Number";
+            node.Fields.Single(item => item.Definition.Id == "input-b").Value = "7";
+            Assert.True(graph.Connect(wire.From, node.InputPort("input-b")!));
+            node.Fields.Single(item => item.Definition.Id == "input-c").Value = "kept";
+            node.Value = "{InputA}/{InputB}/{InputC}";
+            Assert.Equal("12/12/kept", graph.Capture(folder.FullName)()[node].Scalar);
+            var survivor = node.InputPort("input-c")!;
+            RemoveInput("Input B");
+            Assert.Null(node.InputPort("input-b"));
+            Assert.DoesNotContain(node.Fields, item => item.Definition.Id is "input-b" or "input-b-type");
+            Assert.Same(survivor, node.InputPort("input-c"));
+            Assert.Same(wire, Assert.Single(graph.Links));
+            Assert.Equal("{InputA}/{InputB}/{InputC}", node.Value);
+            Assert.Contains("Unknown parameter reference {InputB}", graph.Capture(folder.FullName)()[node].Error);
+
+            ClickAction(window, "Undo");
+            graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            node = graph.Nodes[0];
+            Assert.Equal(PortType.Number, node.InputPort("input-b")!.Type);
+            Assert.Equal("7", node.Fields.Single(item => item.Definition.Id == "input-b").Value);
+            Assert.Equal(2, graph.Links.Count);
+            Assert.Equal("12/12/kept", graph.Capture(folder.FullName)()[node].Scalar);
+
+            ClickAction(window, "Redo");
+            graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            node = graph.Nodes[0];
+            Assert.Null(node.InputPort("input-b"));
+            RemoveInput("Input 1"); // Removing the last name must also survive a reload.
+            var expectedOrder = node.Inputs.Select(port => port.Id).ToArray();
+            ProjectFile.Save(path, graph, new(), folder.FullName);
+            restored = ProjectFile.Load(path).Graph;
+            loaded = restored.Nodes[0];
+            Assert.Equal(expectedOrder, loaded.Inputs.Select(port => port.Id));
+            Assert.Null(loaded.InputPort("input-b"));
+            Assert.Null(loaded.InputPort("input-1"));
+            Assert.Equal("input-a", Assert.Single(restored.Links).To.Id);
+            AddInput("Input C");
+            Assert.Equal(new[] { "input-a", "input-c", "input-b", "input-d" }, node.Inputs.Take(4).Select(port => port.Id));
+            Assert.Equal(PortType.String, node.InputPort("input-b")!.Type);
+            Assert.True(node.InputPort("input-b")!.IsEditable);
+            Assert.Equal("12//kept", graph.Capture(folder.FullName)()[node].Scalar);
+
+            void RemoveInput(string label)
+            {
+                string name = $"Remove {label}";
+                bool IsRemove(Button button) => button.IsVisible && System.Windows.Automation.AutomationProperties.GetName(button) == name;
+                var previous = node.Inputs.Count;
+                PumpUntil(window.Dispatcher, () => VisualDescendants(editor).OfType<Button>().Any(IsRemove));
+                var remove = Assert.Single(VisualDescendants(editor).OfType<Button>(), IsRemove);
+                Assert.Equal(name, remove.ToolTip);
+                Assert.IsType<System.Windows.Shapes.Path>(remove.Content);
+                Assert.True(remove.ActualWidth <= 24);
+                Assert.True(remove.Focusable);
+                Assert.NotNull(remove.FocusVisualStyle);
+                Assert.DoesNotContain(VisualDescendants(editor).OfType<Button>(), button => button.IsVisible &&
+                    System.Windows.Automation.AutomationProperties.GetName(button) == "Remove VALUE");
+                InvokeButton(remove);
+                PumpUntil(window.Dispatcher, () => node.Inputs.Count == previous - 1);
+            }
+
+            void AddInput(string label)
+            {
+                var previous = node.Inputs.Count;
+                var name = $"Add after {label}";
+                bool Match(Button button) => button.IsVisible && System.Windows.Automation.AutomationProperties.GetName(button) == name;
+                PumpUntil(window.Dispatcher, () => VisualDescendants(editor).OfType<Button>().Any(Match));
+                InvokeButton(Assert.Single(VisualDescendants(editor).OfType<Button>(), Match));
+                PumpUntil(window.Dispatcher, () => node.Inputs.Count == previous + 1);
+            }
+            bool IsAdd(Button button) => button.IsVisible && System.Windows.Automation.AutomationProperties.GetName(button) == "Add after Input A";
+            void VerifyLayout()
+            {
+                window.UpdateLayout();
+                var elements = VisualDescendants(editor).OfType<FrameworkElement>().Where(element => element.IsVisible).ToArray();
+                var card = Assert.Single(elements.OfType<ItemContainer>(), item => ReferenceEquals(item.DataContext, node));
+                Rect Bounds(FrameworkElement control) => control.TransformToAncestor(card).TransformBounds(new Rect(control.RenderSize));
+                static string? Name(DependencyObject control) => System.Windows.Automation.AutomationProperties.GetName(control);
+                var title = Bounds(Assert.Single(elements.OfType<TextBlock>(), text => text.Text == "Build String"));
+                var output = Bounds(Assert.Single(elements.OfType<TextBlock>(), text => text.Text == "Value"));
+                var outputPort = Assert.Single(elements.OfType<WireConnector>(), connector => ReferenceEquals(connector.DataContext, node.Output));
+                Assert.Equal(PortType.String, node.Output.Type);
+                Assert.True(title.Bottom <= output.Top);
+                Assert.InRange(output.Top + output.Height / 2, Bounds(outputPort).Top, Bounds(outputPort).Bottom);
+                var end = output.Bottom;
+                foreach (var suffix in new[] { "A", "B" })
+                {
+                    var label = $"INPUT {suffix}";
+                    var header = Bounds(Assert.Single(elements.OfType<TextBlock>(), text => text.Text == label));
+                    var port = node.InputPort($"input-{suffix.ToLowerInvariant()}");
+                    var connector = Bounds(Assert.Single(elements.OfType<WireConnector>(), item => ReferenceEquals(item.DataContext, port)));
+                    var plus = Bounds(Assert.Single(elements.OfType<Button>(), button => Name(button) == $"Add after Input {suffix}"));
+                    var minus = Assert.Single(elements.OfType<Button>(), button => Name(button) == $"Remove Input {suffix}");
+                    var value = Bounds(Assert.Single(elements.OfType<TextBox>(), box => Name(box) == label));
+                    var type = Bounds(Assert.Single(elements.OfType<ComboBox>(), box => Name(box) == $"{label} TYPE"));
+                    Assert.True(minus.IsEnabled);
+                    Assert.DoesNotContain(elements.OfType<TextBlock>(), text => text.Text == $"{label} TYPE");
+                    Assert.True(end <= header.Top && connector.Left < header.Left && header.Right < plus.Left);
+                    Assert.InRange(header.Top + header.Height / 2, connector.Top, connector.Bottom);
+                    Assert.InRange(header.Top + header.Height / 2, plus.Top, plus.Bottom);
+                    Assert.Equal(plus.Top, Bounds(minus).Top, 2);
+                    Assert.True(plus.Right <= Bounds(minus).Left);
+                    Assert.Equal(value.Right, Bounds(minus).Right, 2);
+                    Assert.True(plus.Bottom <= value.Top);
+                    Assert.InRange(type.Top - value.Bottom, 0, 5);
+                    end = type.Bottom;
+                }
+                var expression = Bounds(Assert.Single(elements.OfType<TextBlock>(), text => text.Text == "VALUE EXPRESSION"));
+                Assert.True(end <= expression.Top);
+            }
+            ComboBox FindType()
+            {
+                PumpUntil(window.Dispatcher, () => VisualDescendants(editor).OfType<ComboBox>().Any(IsType));
+                return Assert.Single(VisualDescendants(editor).OfType<ComboBox>(), IsType);
+                bool IsType(ComboBox box) => box.IsVisible && System.Windows.Automation.AutomationProperties.GetName(box) == "INPUT A TYPE";
+            }
+        }
+        finally
+        {
+            window.Dispatcher.BeginInvoke(() =>
+            {
+                var dialog = window.OwnedWindows.OfType<Window>().SingleOrDefault(item => item.IsVisible);
+                var discard = dialog is null ? null : VisualDescendants(dialog).OfType<Button>().SingleOrDefault(button => Equals(button.Content, "Discard and Quit"));
+                discard?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            });
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Fact]
+    public Task BuildStringKeyboardButtonsPreservePromotedSubnetInterface() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-build-string-promoted-");
+        var window = new MainWindow();
+        try
+        {
+            var graph = new WorkflowGraph();
+            var build = graph.Add("build-string", new Point(300, 100));
+            var subnet = graph.Collapse([build]);
+            build = Assert.Single(subnet.Network!.Nodes);
+            graph.Promote(subnet, build.InputPort("input-b")!, "Promoted input");
+            var promoted = Assert.Single(subnet.Fields);
+            promoted.Value = "fallback";
+            var source = graph.Add(NodeKind.Variable, new Point(40, 100));
+            source.Value = "wired";
+            Assert.True(graph.Connect(source.Output, promoted.Port));
+            var path = Path.Combine(folder.FullName, "promoted.ndir");
+            ProjectFile.Save(path, graph, new(), folder.FullName);
+            window.OpenProject(path);
+            window.Show();
+            window.UpdateLayout();
+
+            graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            subnet = Assert.Single(graph.Nodes, node => node.Network is not null);
+            var outerWire = Assert.Single(graph.Links);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            var card = Assert.Single(VisualDescendants(editor).OfType<ItemContainer>(), item => ReferenceEquals(item.DataContext, subnet));
+            card.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                { RoutedEvent = Control.MouseDoubleClickEvent });
+            var child = Assert.IsType<WorkflowGraph>(window.DataContext);
+            build = Assert.Single(child.Nodes, node => node.Definition.Id == "build-string");
+            bool IsRemove(Button button) => button.IsVisible && System.Windows.Automation.AutomationProperties.GetName(button) == "Remove Input B";
+            PumpUntil(window.Dispatcher, () => VisualDescendants(editor).OfType<Button>().Any(IsRemove));
+            var remove = Assert.Single(VisualDescendants(editor).OfType<Button>(), IsRemove);
+            Assert.True(remove.Focus());
+            Assert.True(remove.IsKeyboardFocused);
+            PressNativeKey(0x20, 0x039); // Space
+            Assert.Equal("input-a", Assert.Single(build.Inputs).Id);
+            Assert.Empty(child.Links);
+            Assert.Same(outerWire, Assert.Single(graph.Links));
+            Assert.Equal("fallback", Assert.Single(subnet.Fields).Value);
+            Assert.Contains(child.Nodes, node => node.Boundary?.Id == outerWire.To.Id);
+
+            ClickAction(window, "Save");
+            var loaded = ProjectFile.Load(path).Graph;
+            var loadedSubnet = Assert.Single(loaded.Nodes, node => node.Network is not null);
+            Assert.Single(loaded.Links);
+            Assert.Empty(loadedSubnet.Network!.Links);
+            Assert.Equal("fallback", Assert.Single(loadedSubnet.Fields).Value);
+
+            var add = Assert.Single(VisualDescendants(editor).OfType<Button>(), button => button.IsVisible &&
+                System.Windows.Automation.AutomationProperties.GetName(button) == "Add after Input A");
+            Assert.True(add.Focus());
+            PressNativeKey(0x20, 0x039); // Space
+            Assert.True(add.IsKeyboardFocused);
+            Assert.Equal(new[] { "input-a", "input-b" }, build.Inputs.Select(port => port.Id));
+            Assert.Empty(child.Links);
+            Assert.Same(outerWire, Assert.Single(graph.Links));
+        }
+        finally
+        {
+            window.Dispatcher.BeginInvoke(() =>
+            {
+                var dialog = window.OwnedWindows.OfType<Window>().SingleOrDefault(item => item.IsVisible);
+                var discard = dialog is null ? null : VisualDescendants(dialog).OfType<Button>().SingleOrDefault(button => Equals(button.Content, "Discard and Quit"));
+                discard?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            });
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Fact]
+    public Task BuildStringDeletesAllInputsAndRestartsFromOneAddButton() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-build-string-empty-");
+        var window = new MainWindow { ShowActivated = false, Left = -10000, Top = -10000 };
+        var path = Path.Combine(folder.FullName, "empty.ndir");
+        try
+        {
+            var graph = new WorkflowGraph();
+            var source = graph.Add(NodeKind.Variable, new Point(40, 100));
+            var build = graph.Add("build-string", new Point(300, 100));
+            build.Value = "literal";
+            Assert.True(graph.Connect(source.Output, build.InputPort("input-b")!));
+            ProjectFile.Save(path, graph, new(), folder.FullName);
+            window.OpenProject(path);
+            window.Show();
+            graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            build = graph.Nodes[1];
+            var wire = Assert.Single(graph.Links);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            editor.SelectedItem = build;
+
+            InvokeButton(FindButton("Remove Input A"));
+            PumpUntil(window.Dispatcher, () => build.Inputs.Count == 1);
+            Assert.Same(wire, Assert.Single(graph.Links));
+            Assert.Same(wire.To, Assert.Single(build.Inputs));
+            Assert.Equal("input-b", wire.To.Id);
+            Assert.Same(build, editor.SelectedItem);
+            InvokeButton(FindButton("Remove Input B"));
+            PumpUntil(window.Dispatcher, () => build.Inputs.Count == 0);
+            Assert.Empty(graph.Links);
+            VerifyEmptyCard();
+            ClickAction(window, "Save");
+            var loaded = ProjectFile.Load(path).Graph;
+            Assert.Empty(loaded.Nodes[1].Inputs);
+            Assert.Equal("literal", loaded.Capture(folder.FullName)()[loaded.Nodes[1]].Scalar);
+
+            ClickAction(window, "Undo");
+            graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            build = graph.Nodes[1];
+            Assert.Same(Assert.Single(build.Inputs), Assert.Single(graph.Links).To);
+            Assert.Equal("input-b", Assert.Single(build.Inputs).Id);
+            Assert.Same(build, editor.SelectedItem);
+            ClickAction(window, "Redo");
+            graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            build = graph.Nodes[1];
+            VerifyEmptyCard();
+
+            InvokeButton(FindButton("Add input"));
+            PumpUntil(window.Dispatcher, () => build.Inputs.Count == 1);
+            Assert.Equal("input-a", Assert.Single(build.Inputs).Id);
+            Assert.Equal(PortType.String, Assert.Single(build.Inputs).Type);
+            Assert.True(FindButton("Remove Input A").IsEnabled);
+            Assert.True(FindButton("Add after Input A").IsEnabled);
+            Assert.DoesNotContain(VisibleButtons(), button => Name(button) == "Add input");
+            Assert.Same(build, editor.SelectedItem);
+            ClickAction(window, "Undo");
+            graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            build = graph.Nodes[1];
+            VerifyEmptyCard();
+
+            Button FindButton(string name)
+            {
+                PumpUntil(window.Dispatcher, () => VisibleButtons().Any(button => Name(button) == name));
+                return Assert.Single(VisibleButtons(), button => Name(button) == name);
+            }
+            IEnumerable<Button> VisibleButtons() => VisualDescendants(editor).OfType<Button>().Where(button => button.IsVisible);
+            static string Name(Button button) => System.Windows.Automation.AutomationProperties.GetName(button);
+            void VerifyEmptyCard()
+            {
+                Assert.Empty(build.Inputs);
+                var add = FindButton("Add input");
+                Assert.Same(add, Assert.Single(VisibleButtons(), button =>
+                    Name(button).StartsWith("Add ", StringComparison.Ordinal) || Name(button).StartsWith("Remove ", StringComparison.Ordinal)));
+                Assert.IsType<System.Windows.Shapes.Path>(add.Content);
+                Assert.Equal(HorizontalAlignment.Left, add.HorizontalAlignment);
+                Assert.InRange(add.ActualWidth, 1, 24);
+                Assert.True(add.Focusable);
+                Assert.Equal(Colors.Transparent, Assert.IsType<SolidColorBrush>(add.Background).Color);
+                var card = Assert.Single(VisualDescendants(editor).OfType<ItemContainer>(), item => ReferenceEquals(item.DataContext, build));
+                Assert.Same(build.Output, Assert.Single(VisualDescendants(card).OfType<WireConnector>(), connector => connector.IsVisible).DataContext);
+                Assert.Contains(VisualDescendants(card).OfType<TextBlock>(), text => text.IsVisible && text.Text == "Value");
+                Assert.Contains(VisualDescendants(card).OfType<TextBlock>(), text => text.IsVisible && text.Text == "VALUE EXPRESSION");
+            }
+        }
+        finally
+        {
+            window.Dispatcher.BeginInvoke(() =>
+            {
+                var dialog = window.OwnedWindows.OfType<Window>().SingleOrDefault(item => item.IsVisible);
+                var discard = dialog is null ? null : VisualDescendants(dialog).OfType<Button>().SingleOrDefault(button => Equals(button.Content, "Discard and Quit"));
+                discard?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            });
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task BuildStringReloadPreservesSparseInputOrderWithoutAddingA(bool explicitOrder) => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-build-string-sparse-");
+        try
+        {
+            var path = Path.Combine(folder.FullName, "sparse.ndir");
+            var data = new GraphData([
+                new("variable", 0, 0, new() { ["value"] = "wired" }),
+                new("build-string", 0, 0, new() { ["value"] = "{InputC}/{InputE}",
+                    ["input-c-type"] = "String", ["input-c"] = "fallback",
+                    ["input-e-type"] = "Number", ["input-e"] = "8" })
+                    { BuildStringInputOrder = explicitOrder ? [4, 2] : null }
+            ], [new(0, 1, "value", "input-c")]);
+            NodeDir.Core.ProjectFile.Save(path, data, new(), folder.FullName);
+            var graph = ProjectFile.Load(path).Graph;
+            Verify(graph);
+            ProjectFile.Save(path, graph, new(), folder.FullName);
+            Verify(ProjectFile.Load(path).Graph);
+
+            void Verify(WorkflowGraph restored)
+            {
+                var card = restored.Nodes[1];
+                Assert.Equal(explicitOrder ? ["input-e", "input-c"] : new[] { "input-c", "input-e" }, card.Inputs.Select(port => port.Id));
+                Assert.Same(card.InputPort("input-c"), Assert.Single(restored.Links).To);
+                Assert.Equal("wired/8", restored.Capture(folder.FullName)()[card].Scalar);
+            }
+        }
+        finally { folder.Delete(recursive: true); }
+    });
 
     [Fact]
     public Task CompareUsesTheSameConditionTextEditorAsSplit() => RunOnSta(() =>
