@@ -12,7 +12,7 @@ public partial class MainWindow
             await RunOrKill(tab);
     }
 
-    private async Task RunOnceAsync(ProjectTab tab, GraphData snapshot, OpenWithAuthorization? permission)
+    private async Task RunOnceAsync(ProjectTab tab, GraphData snapshot, OpenWithAuthorization? permission, string projectFolder)
     {
         _refresh.Stop();
         if (_running || _closingDebug || _active != tab || tab.Closing || tab.DebugRestoring)
@@ -24,9 +24,12 @@ public partial class MainWindow
         try
         {
             var notices = new List<WorkflowNotice>();
-            var evaluate = tab.Graph.CaptureRun(_defaultFolder, request.Token, ProjectFolder(tab), notices.Add,
-                tab.Journal, snapshot, permission);
+            string? report = null;
+            var evaluate = tab.Graph.CaptureRun(_defaultFolder, request.Token, projectFolder, notices.Add,
+                tab.Journal, snapshot, permission, indexed => report = FormatRunReport(snapshot, indexed, notices));
             var results = await Task.Run(evaluate, request.Token);
+            if (report is not null && !_watchWindowClosed && _projects.Contains(tab))
+                AppendTerminal(tab, report);
             if (TryPublishResults(request, results))
             {
                 _runSummary = SummarizeRun(results.Values);
@@ -37,11 +40,14 @@ public partial class MainWindow
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested)
         {
-            // Quit can cancel a run while it waits for consent.
+            if (!_watchWindowClosed && _projects.Contains(tab))
+                AppendTerminalLine(tab, "Run stopped.");
         }
         catch (Exception error)
         {
             ReportEvaluationError(request, "run", error);
+            if (!_watchWindowClosed && _projects.Contains(tab))
+                AppendTerminalLine(tab, $"Could not finish project run: {error.GetBaseException().Message}");
         }
         finally
         {

@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.IO;
+using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -32,10 +33,14 @@ public partial class MainWindow
         _autosave.Tick += (_, _) =>
         {
             // Modal dialogs pump the dispatcher. Leave any queued autosave pending until the decision is complete.
-            if (_confirmingClose || _closingDebug || _projects.Any(tab => tab.DebugPending))
+            if (_confirmingClose || (_openingAdministratorProject && _administratorTransferTab is null) ||
+                _closingDebug || _projects.Any(tab => tab.DebugPending))
                 return;
-            _autosave.Stop();
-            foreach (var tab in _projects.Where(t => !t.Closing && t.Dirty && t.Options.Autosave && t.Path is not null &&
+            if (_administratorTransferTab is not { Dirty: true })
+                _autosave.Stop();
+            if (_runElevation.IsElevated)
+                return; // Do not perform automatic filesystem writes in the administrator editor.
+            foreach (var tab in _projects.Where(t => t != _administratorTransferTab && !t.Closing && t.Dirty && t.Options.Autosave && t.Path is not null &&
                          !_autosaveSuppressed.Contains(t)).ToArray())
                 SaveProject(tab, reportError: false);
         };
@@ -90,6 +95,7 @@ public partial class MainWindow
         finally { _switching = false; }
         UpdateSubnetNavigation();
         InvalidatePreview();
+        ShowTerminal();
 
         QueueAutomaticPreview();
         ShowPreview();
@@ -132,9 +138,14 @@ public partial class MainWindow
             ProjectTabs.SelectedItem = existing;
             return;
         }
+        AddProject(LoadProjectTab(path));
+    }
+
+    private static ProjectTab LoadProjectTab(string path)
+    {
         var (graph, options) = ProjectFile.Load(path);
-        AddProject(new ProjectTab(Path.GetFileNameWithoutExtension(path), graph)
-            { Path = path, Options = options, PreviewAuthorized = false });
+        return new ProjectTab(Path.GetFileNameWithoutExtension(path), graph)
+            { Path = path, Options = options, PreviewAuthorized = false };
     }
 
     private ProjectTab? FindProject(string path) => _projects.FirstOrDefault(t =>
@@ -142,6 +153,8 @@ public partial class MainWindow
 
     private bool SaveProject(ProjectTab tab, bool saveAs = false, bool reportError = true)
     {
+        if (tab == _administratorTransferTab)
+            return false;
         if (_projects.Any(project => project.DebugPending))
         {
             if (reportError) ReportErrors("Save Project", ["Undo pending Debug Mode file operations before saving."]);
@@ -253,11 +266,21 @@ public partial class MainWindow
 
     private void CloseProject() => CloseProject(_active);
 
-    private async void CloseProject(ProjectTab? tab)
+    private async void CloseProject(ProjectTab? tab) => await CloseProjectAsync(tab);
+
+    private async Task<bool> CloseProjectAsync(ProjectTab? tab, bool transferred = false)
     {
-        if (tab is null || _running || _closingDebug || tab.DebugRestoring || tab.Closing || _confirmingClose ||
+        if (tab is null || _closingDebug || tab.DebugRestoring || tab.Closing || _confirmingClose)
+            return false;
+        if (transferred)
+        {
+            // Only an already-saved, idle source can be removed after acknowledgment.
+            if (tab != _administratorTransferTab || tab.Dirty || tab.Journal is not null || tab.DebugPending || tab.Watcher is not null)
+                return false;
+        }
+        else if (_running || tab == _administratorTransferTab ||
             (tab.DebugPending && !await RestoreDebug(tab)) || !ConfirmClose([tab]))
-            return;
+            return false;
         if (tab.Watcher is { } session)
         {
             // Keep the tab attached until the worker stops owning its executable snapshot.
@@ -267,14 +290,15 @@ public partial class MainWindow
             var drain = session.StopAndDrain();
             ShowPreview();
             await drain;
-            if (_watchWindowClosed) return;
+            if (_watchWindowClosed) return false;
         }
         var wasActive = tab == _active;
         var index = _projects.IndexOf(tab);
         _autosaveSuppressed.Remove(tab);
-        _projects.Remove(tab);
+        if (!_projects.Remove(tab)) return false;
         if (wasActive && _projects.Count > 0)
             ProjectTabs.SelectedIndex = Math.Min(index, _projects.Count - 1);
+        return true;
     }
 
     private NodeCard[] SelectedNodes() => _selectedNodes.OfType<NodeCard>().Where(_graph.Nodes.Contains).ToArray() is { Length: > 0 } nodes
@@ -384,6 +408,7 @@ public partial class MainWindow
         public string? DebugError { get; set; }
         public string? WatchError { get; set; }
         public string? WatchSummary { get; set; }
+        public StringBuilder TerminalTranscript { get; } = new();
 
         public bool Dirty { get; private set; }
         public bool Visited { get; set; }

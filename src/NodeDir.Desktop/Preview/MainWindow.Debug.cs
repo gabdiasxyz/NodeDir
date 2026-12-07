@@ -57,7 +57,12 @@ public partial class MainWindow
 
     private async Task ToggleDebug()
     {
-        if (_active is not { } tab || _closingDebug || _running || _dragEdit is not null || tab.DebugRestoring || tab.Closing)
+        if (_runElevation.IsElevated)
+        {
+            ReportErrors("Debug Mode", ["Debug Mode is unavailable in the administrator editor."]);
+            return;
+        }
+        if (_active is not { } tab || CloseEditsLocked || _running || _dragEdit is not null || tab.DebugRestoring)
         {
             ShowPreview();
             return;
@@ -90,7 +95,7 @@ public partial class MainWindow
         PreviewDebugStatus.Foreground = RunDebugIndicator.Stroke = brush;
         PreviewDebugStatus.Visibility = RunDebugIndicator.Visibility = showIndicator ? Visibility.Visible : Visibility.Collapsed;
         RunOptionsChevron.Visibility = showIndicator ? Visibility.Collapsed : Visibility.Visible;
-        RunOptionsButton.IsEnabled = tab is { DebugRestoring: false, Closing: false } && !_running && !_closingDebug;
+        RunOptionsButton.IsEnabled = tab is { DebugRestoring: false } && !_running && !CloseEditsLocked;
         DebugMenuItem.IsChecked = enabled;
         if (enabled)
             RunOptionsButton.ContextMenu.IsOpen = false;
@@ -108,6 +113,8 @@ public partial class MainWindow
     private void ReportDebugFailure(ProjectTab tab, string error)
     {
         tab.DebugError = error;
+        if (!_watchWindowClosed && _projects.Contains(tab))
+            AppendTerminalLine(tab, $"Debug Mode: {error}");
         if (_active == tab)
             ReportError($"Debug Mode ({tab.Name})", error);
     }

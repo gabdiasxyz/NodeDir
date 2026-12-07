@@ -178,25 +178,26 @@ public sealed partial class WorkflowGraph
 
     // Capture editable settings on the UI thread; evaluation only uses that snapshot.
     public Func<IReadOnlyDictionary<NodeCard, NodeResult>> Capture(string defaultFolder, CancellationToken cancellationToken = default,
-        string? pathBase = null, string watchPlaceholders = WorkflowRunner.DefaultWatchPlaceholders) =>
-        Capture(defaultFolder, cancellationToken, pathBase, execute: false, watchPlaceholders: watchPlaceholders);
+        string? pathBase = null, string watchPlaceholders = WorkflowRunner.DefaultWatchPlaceholders)
+    {
+        var cards = _nodes.ToArray();
+        var snapshot = this.CaptureData(cards);
+        var baseFolder = pathBase ?? Environment.CurrentDirectory;
+        return () => WorkflowRunner.Preview(snapshot, defaultFolder, baseFolder, cancellationToken, watchPlaceholders)
+            .ToDictionary(pair => cards[pair.Key], pair => pair.Value);
+    }
 
     internal Func<IReadOnlyDictionary<NodeCard, NodeResult>> CaptureRun(string defaultFolder, CancellationToken cancellationToken, string pathBase,
         Action<WorkflowNotice>? reportNotice = null, DebugFileJournal? journal = null, GraphData? snapshot = null,
-        OpenWithAuthorization? openWith = null) =>
-        Capture(defaultFolder, cancellationToken, pathBase, execute: true, reportNotice, journal: journal,
-            snapshot: snapshot, openWith: openWith);
-
-    private Func<IReadOnlyDictionary<NodeCard, NodeResult>> Capture(string defaultFolder, CancellationToken cancellationToken, string? pathBase,
-        bool execute, Action<WorkflowNotice>? reportNotice = null, string watchPlaceholders = WorkflowRunner.DefaultWatchPlaceholders,
-        DebugFileJournal? journal = null, GraphData? snapshot = null, OpenWithAuthorization? openWith = null)
+        OpenWithAuthorization? openWith = null, Action<IReadOnlyDictionary<int, NodeResult>>? reportResults = null)
     {
         var cards = _nodes.ToArray();
         snapshot ??= this.CaptureData(cards);
-        var baseFolder = pathBase ?? Environment.CurrentDirectory;
-        return () => (execute
-            ? WorkflowRunner.Run(snapshot, defaultFolder, baseFolder, cancellationToken, reportNotice, journal, openWith)
-            : WorkflowRunner.Preview(snapshot, defaultFolder, baseFolder, cancellationToken, watchPlaceholders))
-            .ToDictionary(pair => cards[pair.Key], pair => pair.Value);
+        return () =>
+        {
+            var results = WorkflowRunner.Run(snapshot, defaultFolder, pathBase, cancellationToken, reportNotice, journal, openWith);
+            reportResults?.Invoke(results);
+            return results.ToDictionary(pair => cards[pair.Key], pair => pair.Value);
+        };
     }
 }

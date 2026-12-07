@@ -2649,11 +2649,18 @@ public sealed class EditorTests
             Assert.Same(oldPreview, list.ItemsSource);
             Assert.Equal("arrival", File.ReadAllText(copied));
 
+            var terminal = Assert.IsType<TextBox>(window.FindName("TerminalOutput"));
+            const string batchLine = "Copy (node 2): 1 copied.";
+            Assert.Contains("Watching.", terminal.Text);
+            Assert.Equal(1, terminal.Text.Split(batchLine).Length - 1);
+
             run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             PumpUntil(window.Dispatcher, () => title.Text.StartsWith("Watching", StringComparison.Ordinal));
             completed.Priority = DispatcherPriority.Background;
             PumpUntil(window.Dispatcher, () => completed.Status == DispatcherOperationStatus.Completed);
             Assert.DoesNotContain("1 copied", message.Text);
+            Assert.DoesNotContain(batchLine, terminal.Text);
+            Assert.DoesNotContain("Run stopped.", terminal.Text);
             run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             PumpUntil(window.Dispatcher, () => label.Text == "Run");
         }
@@ -2716,6 +2723,9 @@ public sealed class EditorTests
             completed.Priority = DispatcherPriority.Background;
             PumpUntil(window.Dispatcher, () => completed.Status == DispatcherOperationStatus.Completed);
             Assert.DoesNotContain("1 copied", message.Text);
+            var terminal = Assert.IsType<TextBox>(window.FindName("TerminalOutput"));
+            Assert.Contains("stopped because the graph changed", terminal.Text);
+            Assert.DoesNotContain("1 copied", terminal.Text);
             Assert.Equal("arrival", File.ReadAllText(copied));
             if (edit == "Undo")
             {
@@ -2770,6 +2780,8 @@ public sealed class EditorTests
             PumpUntil(window.Dispatcher, () => completed.Status == DispatcherOperationStatus.Completed);
             Assert.DoesNotContain(error, message.Text);
             Assert.Equal(Visibility.Collapsed, banner.Visibility);
+            var terminal = Assert.IsType<TextBox>(window.FindName("TerminalOutput"));
+            Assert.Empty(terminal.Text);
             File.Delete(copied);
 
             tabs.SelectedIndex = 0;
@@ -2777,9 +2789,13 @@ public sealed class EditorTests
             Assert.False(toggle.IsChecked);
             Assert.Contains("Node errors: 1.", message.Text);
             Assert.Contains("ERROR: " + error, message.Text);
+            var transcript = terminal.Text;
+            Assert.Contains("ERROR: " + error, transcript);
+            Assert.Contains("Run finished with errors.", transcript);
             run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             PumpUntil(window.Dispatcher, () => label.Text == "Run");
             Assert.Contains("ERROR: " + error, message.Text);
+            Assert.Equal(transcript + "Run stopped." + Environment.NewLine, terminal.Text);
             Assert.Equal(Visibility.Collapsed, banner.Visibility);
             Assert.False(File.Exists(copied));
         }
@@ -2827,6 +2843,10 @@ public sealed class EditorTests
             PumpUntil(window.Dispatcher, () => message.Text.Contains("Run finished.", StringComparison.Ordinal));
             Assert.Contains("Node errors: 1.", message.Text);
             Assert.Contains("Attribute 'Month' on 'sample.txt' is not String.", message.Text);
+            var terminal = Assert.IsType<TextBox>(window.FindName("TerminalOutput"));
+            Assert.Contains("Read Attribute (node 3) / ", terminal.Text);
+            Assert.Contains("Attribute 'Month' on 'sample.txt' is not String.", terminal.Text);
+            Assert.Contains("Run finished with errors.", terminal.Text);
         }
         finally
         {
@@ -5235,6 +5255,617 @@ public sealed class EditorTests
     });
 
     [Fact]
+    public Task WorkflowTerminalSplitRestoresBothRowsAfterEitherHeaderIsToggled() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var splitter = Assert.IsType<GridSplitter>(window.FindName("OutputDivider"));
+            var grid = Assert.IsType<Grid>(splitter.Parent);
+            var preview = Assert.IsType<ToggleButton>(window.FindName("PreviewPaneToggle"));
+            var terminal = Assert.IsType<ToggleButton>(window.FindName("TerminalPaneToggle"));
+            var previewBody = Assert.IsAssignableFrom<FrameworkElement>(window.FindName("PreviewPaneBody"));
+            var terminalBody = Assert.IsType<TextBox>(window.FindName("TerminalOutput"));
+            var size = new Size(430, 460);
+            Layout();
+            Assert.True(preview.IsChecked == true);
+            Assert.False(terminal.IsChecked == true);
+            Assert.Equal(Visibility.Collapsed, terminalBody.Visibility);
+            Assert.Equal(Visibility.Collapsed, splitter.Visibility);
+            Assert.True(previewBody.ActualHeight > size.Height / 2);
+            foreach (var header in new[] { preview, terminal })
+            {
+                header.ApplyTemplate();
+                var plate = Assert.IsType<Border>(header.Template.FindName("Plate", header));
+                Assert.Equal(new Thickness(0), plate.BorderThickness);
+            }
+
+            Toggle(terminal, true);
+            Assert.Equal(previewBody.ActualHeight, terminalBody.ActualHeight, 1);
+            var before = previewBody.ActualHeight;
+            splitter.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
+            splitter.RaiseEvent(new DragDeltaEventArgs(0, 65) { RoutedEvent = Thumb.DragDeltaEvent });
+            splitter.RaiseEvent(new DragCompletedEventArgs(0, 65, false) { RoutedEvent = Thumb.DragCompletedEvent });
+            Layout();
+            var split = previewBody.ActualHeight;
+            Assert.Equal(before + 65, split, 1);
+            Toggle(terminal, false);
+            Assert.Equal(Visibility.Collapsed, terminalBody.Visibility);
+            Assert.True(previewBody.ActualHeight > split);
+            Assert.True(terminal.ActualHeight > 0);
+            Assert.False(splitter.IsEnabled);
+            Toggle(preview, false);
+            Assert.True(preview.ActualHeight > 0);
+            Assert.True(terminal.ActualHeight > 0);
+            Toggle(terminal, true);
+            Assert.Equal(Visibility.Collapsed, previewBody.Visibility);
+            Assert.True(terminalBody.ActualHeight > split);
+            Toggle(preview, true);
+            Assert.True(splitter.IsEnabled);
+            Assert.Equal(split, previewBody.ActualHeight, 1);
+
+            void Layout()
+            {
+                grid.Measure(size);
+                grid.Arrange(new Rect(size));
+            }
+
+            void Toggle(ToggleButton button, bool open)
+            {
+                button.IsChecked = open;
+                button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                Layout();
+            }
+        }
+        finally { window.Close(); }
+    });
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task WorkflowTerminalShowsActualRunWithNoSelectionAndSurvivesPreviewAndTabs(bool clearTerminal) => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-terminal-run-");
+        var input = folder.CreateSubdirectory("input");
+        var output = folder.CreateSubdirectory("out");
+        File.WriteAllText(Path.Combine(input.FullName, "one.txt"), "actual input");
+        File.WriteAllText(Path.Combine(input.FullName, "existing.txt"), "do not overwrite");
+        File.WriteAllText(Path.Combine(output.FullName, "existing.txt"), "original destination");
+        var copied = Path.Combine(output.FullName, "one.txt");
+        var graph = new WorkflowGraph();
+        var source = graph.Add("goto");
+        source.Value = input.FullName;
+        var copy = graph.Add("copy");
+        copy.Value = output.FullName;
+        Assert.True(graph.Connect(source.Output, copy.Input));
+        var notice = graph.Add("throw-message");
+        notice.Fields.Single(field => field.Definition.Id == "message").Value = "Terminal warning text";
+        var path = Path.Combine(folder.FullName, "run.ndir");
+        ProjectFile.Save(path, graph, new(AutomaticPreview: false));
+        // Omit the setting for the default case, as in an older project file.
+        var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!;
+        if (clearTerminal)
+            json["options"]!.AsObject().Remove("automaticallyClearTerminal");
+        else
+            json["options"]!["automaticallyClearTerminal"] = false;
+        File.WriteAllText(path, json.ToJsonString());
+        if (!clearTerminal)
+        {
+            var (loadedGraph, options) = ProjectFile.Load(path);
+            ProjectFile.Save(path, loadedGraph, options);
+        }
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences());
+        try
+        {
+            window.OpenProjects([path]);
+            var terminal = Assert.IsType<TextBox>(window.FindName("TerminalOutput"));
+            Assert.True(terminal.IsReadOnly);
+            var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            var preview = Assert.IsType<MenuItem>(window.FindName("RunButton"));
+            var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+            PumpUntil(window.Dispatcher, () => editor.Items.Count == 3);
+            editor.SelectedItem = editor.Items[1];
+            preview.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            PumpUntil(window.Dispatcher, () => list.Items.Cast<PreviewRow>().Any(row => row.Name == "one.txt"));
+            Assert.False(File.Exists(copied));
+            Assert.Empty(terminal.Text);
+
+            editor.SelectedItem = null;
+            Assert.Null(editor.SelectedItem);
+            run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            PumpUntil(window.Dispatcher, () => terminal.Text.Contains("Run finished", StringComparison.Ordinal));
+            Assert.Equal("actual input", File.ReadAllText(copied));
+            Assert.Equal("original destination", File.ReadAllText(Path.Combine(output.FullName, "existing.txt")));
+            var report = terminal.Text;
+            Assert.Contains("Copy (node 2): 1 copied.", report);
+            Assert.Contains("Copy (node 2): Skipped:", report);
+            Assert.Contains("existing.txt", report);
+            Assert.Contains("Terminal warning text", report);
+
+            editor.SelectedItem = editor.Items[0];
+            preview.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            PumpUntil(window.Dispatcher, () => list.Items.Cast<PreviewRow>().Any(row => row.Name == "one.txt"));
+            Assert.Equal(report, terminal.Text);
+            var tabs = Assert.IsType<ListBox>(window.FindName("ProjectTabs"));
+            var active = tabs.SelectedIndex;
+            ClickAction(window, "New");
+            Assert.Empty(terminal.Text);
+            tabs.SelectedIndex = active;
+            Assert.Equal(report, terminal.Text);
+            var toggle = Assert.IsType<ToggleButton>(window.FindName("TerminalPaneToggle"));
+            toggle.IsChecked = false;
+            toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            toggle.IsChecked = true;
+            toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Assert.Equal(report, terminal.Text);
+
+            run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Assert.Equal(clearTerminal ? "" : report, terminal.Text);
+            PumpUntil(window.Dispatcher, () => terminal.Text.Length > (clearTerminal ? 0 : report.Length));
+            var nextReport = clearTerminal ? terminal.Text : terminal.Text[report.Length..];
+            Assert.DoesNotContain("Copy (node 2): 1 copied.", nextReport);
+            Assert.Contains("Run finished", nextReport);
+            Assert.Contains("Terminal warning text", terminal.Text);
+        }
+        finally
+        {
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Theory]
+    [InlineData(false, false, false, false)]
+    [InlineData(true, false, false, false)]
+    [InlineData(true, true, false, false)]
+    [InlineData(true, true, true, false)]
+    [InlineData(true, true, false, true)]
+    public Task AdministratorProjectMenuHandsOffOnlyAfterAnyRequiredSave(bool dirty, bool save, bool declineUac, bool saveFails) => RunOnSta(() =>
+    {
+        using var fixture = new AdministratorRunFixture();
+        var executable = Path.Combine(AppContext.BaseDirectory, "NodeDir.Desktop.exe");
+        var launches = new List<ProcessStartInfo>();
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences(), runElevation: new(false, () => executable, info =>
+        {
+            launches.Add(info);
+            if (declineUac) throw new System.ComponentModel.Win32Exception(1223);
+            if (info.ArgumentList.Count == 3)
+            {
+                using var acknowledged = EventWaitHandle.OpenExisting(info.ArgumentList[2]);
+                acknowledged.Set();
+            }
+        }));
+        try
+        {
+            var tabs = Assert.IsType<ListBox>(window.FindName("ProjectTabs"));
+            var otherTab = Assert.Single(tabs.Items);
+            window.OpenProjects([fixture.Path]);
+            var sourceTab = tabs.SelectedItem;
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var before = File.ReadAllBytes(fixture.Path);
+            var target = Path.Combine(Path.GetDirectoryName(fixture.Path)!, "unsaved output");
+            var item = ActionItem(window, "OpenAdministrator");
+            Assert.Equal("Open with Administrator Privileges", item.Header);
+            Assert.Equal("_Project", Assert.IsType<MenuItem>(item.Parent).Header);
+            Assert.True(item.IsEnabled);
+            if (dirty)
+            {
+                window.Show();
+                window.UpdateLayout();
+                var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+                var container = Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(graph.Nodes[1]));
+                var text = Assert.Single(VisualDescendants(container).OfType<NodeParameterTextBox>(), field => field.IsVisible);
+                text.SetCurrentValue(TextBox.TextProperty, target);
+                text.GetBindingExpression(TextBox.TextProperty)!.UpdateSource();
+                using var locked = saveFails ? File.Open(fixture.Path, FileMode.Open, FileAccess.Read, FileShare.Read) : null;
+                AdministratorRunFixture.ChooseInDialog(window, "Open with Administrator Privileges", "admin-request", save,
+                    () => ClickAction(window, "OpenAdministrator"), () =>
+                    {
+                        Assert.Empty(launches);
+                        Assert.Equal(before, File.ReadAllBytes(fixture.Path));
+                    });
+            }
+            else ClickAction(window, "OpenAdministrator");
+            PumpUntil(window.Dispatcher, () => Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor")).IsEnabled);
+            if (dirty && (!save || saveFails))
+            {
+                Assert.Empty(launches);
+                Assert.Equal(before, File.ReadAllBytes(fixture.Path));
+                Assert.Equal(target, graph.Nodes[1].Value);
+            }
+            else
+            {
+                var launch = Assert.Single(launches);
+                Assert.Equal(executable, launch.FileName);
+                Assert.Equal(Path.GetDirectoryName(executable), launch.WorkingDirectory);
+                Assert.True(launch.UseShellExecute);
+                Assert.Equal("runas", launch.Verb);
+                Assert.Equal(3, launch.ArgumentList.Count);
+                Assert.Equal("--administrator-open", launch.ArgumentList[0]);
+                Assert.Equal(fixture.Path, launch.ArgumentList[1]);
+                Assert.Matches(@"^Local\\NodeDir-Administrator-[a-f0-9]{32}$", launch.ArgumentList[2]);
+                Assert.Empty(launch.Arguments);
+                if (dirty) Assert.Equal(target, ProjectFile.Load(fixture.Path).Item1.Nodes[1].Value);
+                else Assert.Equal(before, File.ReadAllBytes(fixture.Path));
+                if (declineUac)
+                    Assert.Contains("Windows elevation was declined", Assert.IsType<Run>(window.FindName("ErrorBannerMessage")).Text);
+            }
+            if ((!dirty || (save && !saveFails)) && !declineUac)
+            {
+                // Do not mistake Process.Start returning for a successful transfer.
+                PumpUntil(window.Dispatcher, () => !tabs.Items.Contains(sourceTab));
+                Assert.Same(otherTab, Assert.Single(tabs.Items));
+            }
+            else Assert.Same(graph, window.DataContext);
+            Assert.False(File.Exists(fixture.Copied));
+            Assert.False(Directory.Exists(target));
+        }
+        finally
+        {
+            if (dirty && (!save || saveFails)) ClickAction(window, "Save"); // Leave no dirty tab for cleanup.
+            window.Close();
+        }
+    });
+
+    [Theory]
+    [InlineData("switched tab")]
+    [InlineData("changed source")]
+    [InlineData("no acknowledgment")]
+    [InlineData("launch failure")]
+    public Task AdministratorTransferClosesOnlyTheAcknowledgedUnchangedSource(string outcome) => RunOnSta(() =>
+    {
+        using var fixture = new AdministratorRunFixture();
+        var launched = new TaskCompletionSource<ProcessStartInfo>();
+        var timeout = TimeSpan.FromSeconds(outcome == "no acknowledgment" ? 1 : 5);
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences(), runElevation: new(false,
+            () => Path.Combine(AppContext.BaseDirectory, "NodeDir.Desktop.exe"), info =>
+            {
+                launched.SetResult(info);
+                if (outcome == "launch failure") throw new InvalidOperationException("Fake launch failure.");
+            }, timeout));
+        var tabs = Assert.IsType<ListBox>(window.FindName("ProjectTabs"));
+        var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+        var banner = Assert.IsType<Run>(window.FindName("ErrorBannerMessage"));
+        try
+        {
+            window.Show();
+            var otherTab = Assert.Single(tabs.Items);
+            var otherGraph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            window.OpenProjects([fixture.Path]);
+            var sourceTab = tabs.SelectedItem;
+            var sourceGraph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            ClickAction(window, "OpenAdministrator");
+            Assert.False(editor.IsEnabled);
+            Assert.True(tabs.IsEnabled);
+            PumpUntil(window.Dispatcher, () => launched.Task.IsCompleted);
+            var arguments = launched.Task.GetAwaiter().GetResult().ArgumentList.ToArray();
+            if (outcome == "switched tab")
+            {
+                tabs.SelectedItem = otherTab;
+                Assert.True(editor.IsEnabled);
+                Assert.Contains(sourceTab, tabs.Items.Cast<object>());
+                // Run the actual child startup protocol on a separate STA; never launch or elevate a process.
+                var child = RunOnSta(() =>
+                {
+                    var elevated = StartAdministratorFixture(true, arguments);
+                    try { Assert.Equal(2, Assert.IsType<WorkflowGraph>(elevated.DataContext).Nodes.Count); }
+                    finally { elevated.Close(); }
+                });
+                PumpUntil(window.Dispatcher, () => child.IsCompleted);
+                child.GetAwaiter().GetResult();
+                Assert.Same(otherGraph, window.DataContext);
+                Assert.Same(otherTab, Assert.Single(tabs.Items));
+            }
+            else
+            {
+                if (outcome == "changed source")
+                {
+                    sourceGraph.Nodes[1].Value = Path.Combine(Path.GetDirectoryName(fixture.Path)!, "changed output");
+                    using var loaded = EventWaitHandle.OpenExisting(arguments[2]);
+                    using var grant = EventWaitHandle.OpenExisting(arguments[2] + "-grant");
+                    loaded.Set();
+                    PumpUntil(window.Dispatcher, () => editor.IsEnabled);
+                    Assert.False(grant.WaitOne(0));
+                    Assert.Contains("could not be transferred safely", banner.Text);
+                }
+                else
+                {
+                    PumpUntil(window.Dispatcher, () => editor.IsEnabled);
+                    Assert.Contains(outcome == "launch failure" ? "Fake launch failure" : "did not confirm opening", banner.Text);
+                }
+                Assert.Same(sourceGraph, window.DataContext);
+                Assert.Same(sourceTab, tabs.SelectedItem);
+                Assert.Equal(2, tabs.Items.Count);
+            }
+            Assert.True(window.IsVisible);
+            Assert.False(File.Exists(fixture.Copied));
+        }
+        finally
+        {
+            if (outcome == "changed source") ClickAction(window, "Save");
+            window.Close();
+        }
+    });
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task AdministratorTransferRefusesAWatcherOrPendingDebugOperations(bool watching) => RunOnSta(() =>
+    {
+        using var fixture = new AdministratorRunFixture(watching ? "Watch Folder" : null);
+        var attempts = 0;
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences(), runElevation: new(false,
+            () => { Interlocked.Increment(ref attempts); return "unexpected.exe"; }, _ => { }));
+        try
+        {
+            window.OpenProjects([fixture.Path]);
+            var tabs = Assert.IsType<ListBox>(window.FindName("ProjectTabs"));
+            var sourceTab = tabs.SelectedItem;
+            var label = Assert.IsType<TextBlock>(window.FindName("RunProjectLabel"));
+            if (!watching) ClickDebugMode(window);
+            AdministratorRunFixture.Run(window);
+            var busyLabel = watching ? "Kill" : "Undo";
+            PumpUntil(window.Dispatcher, () => label.Text == busyLabel && File.Exists(fixture.Copied));
+            ClickAction(window, "OpenAdministrator");
+            Assert.Contains(watching ? "Stop Watch Folder" : "Undo pending Debug Mode file operations",
+                Assert.IsType<Run>(window.FindName("ErrorBannerMessage")).Text);
+            Assert.Equal(0, attempts);
+            Assert.Same(sourceTab, tabs.SelectedItem);
+            Assert.Equal(busyLabel, label.Text);
+            AdministratorRunFixture.Run(window);
+            PumpUntil(window.Dispatcher, () => label.Text == "Run");
+            Assert.Equal(watching, File.Exists(fixture.Copied));
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public Task AdministratorProjectMenuPromptsToSaveAnUntitledTab() => RunOnSta(() =>
+    {
+        var window = StartAdministratorFixture(false, []);
+        try
+        {
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            AdministratorRunFixture.ChooseInDialog(window, "Open with Administrator Privileges", "Untitled", approve: false,
+                () => ClickAction(window, "OpenAdministrator"));
+            Assert.Same(graph, window.DataContext);
+            Assert.Single(Assert.IsType<ListBox>(window.FindName("ProjectTabs")).Items);
+        }
+        finally { window.Close(); }
+    });
+
+    [Theory]
+    [InlineData(false, "valid", false)]
+    [InlineData(true, "none", false)]
+    [InlineData(true, "valid", true)]
+    [InlineData(true, "missing token", false)]
+    [InlineData(true, "bad token", false)]
+    [InlineData(true, "expired token", false)]
+    [InlineData(true, "invalid document", false)]
+    [InlineData(true, "extra", false)]
+    [InlineData(true, "wrong flag", false)]
+    [InlineData(true, "relative", false)]
+    [InlineData(true, "noncanonical", false)]
+    [InlineData(true, "UNC", false)]
+    public Task AdministratorStartupOnlyOpensAnExactElevatedHandoff(bool elevated, string input, bool opens) => RunOnSta(() =>
+    {
+        using var fixture = new AdministratorRunFixture();
+        var before = File.ReadAllBytes(fixture.Path);
+        var capability = @"Local\NodeDir-Administrator-" + Guid.NewGuid().ToString("N");
+        using var loaded = new EventWaitHandle(false, EventResetMode.ManualReset, capability);
+        using var grant = new EventWaitHandle(true, EventResetMode.ManualReset, capability + "-grant");
+        var invalid = Path.Combine(Path.GetDirectoryName(fixture.Path)!, "invalid.ndir");
+        File.WriteAllText(invalid, "not a project");
+        string[] args = input switch
+        {
+            "none" => [],
+            "missing token" => ["--administrator-open", fixture.Path],
+            "bad token" => ["--administrator-open", fixture.Path, capability + "-grant"],
+            "expired token" => ["--administrator-open", fixture.Path, @"Local\NodeDir-Administrator-" + Guid.NewGuid().ToString("N")],
+            "invalid document" => ["--administrator-open", invalid, capability],
+            "extra" => ["--administrator-open", fixture.Path, capability, "--run"],
+            "wrong flag" => ["--run", fixture.Path, capability],
+            "relative" => ["--administrator-open", Path.GetFileName(fixture.Path), capability],
+            "noncanonical" => ["--administrator-open", Path.GetDirectoryName(fixture.Path)! + @"\\" + Path.GetFileName(fixture.Path), capability],
+            "UNC" => ["--administrator-open", @"\\invalid.invalid\share\test.ndir", capability],
+            _ => ["--administrator-open", fixture.Path, capability]
+        };
+        var window = StartAdministratorFixture(elevated, args);
+        try
+        {
+            window.Show();
+            window.UpdateLayout();
+            var title = elevated ? "NodeDir (Administrator)" : "NodeDir";
+            Assert.Equal(title, window.Title);
+            var captionIcon = Assert.IsType<Image>(window.FindName("CaptionIcon"));
+            Assert.Equal(title, Assert.Single(Assert.IsType<DockPanel>(captionIcon.Parent).Children.OfType<TextBlock>()).Text);
+            Assert.Equal(!elevated, ActionItem(window, "OpenAdministrator").IsEnabled);
+            Assert.Single(Assert.IsType<ListBox>(window.FindName("ProjectTabs")).Items);
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            Assert.Equal(opens ? 2 : 0, graph.Nodes.Count);
+            Assert.Equal(opens, loaded.WaitOne(0));
+            if (elevated)
+                Assert.False(Assert.IsType<ToggleButton>(window.FindName("AutomaticPreviewToggle")).IsEnabled);
+            if (opens)
+            {
+                Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor")).SelectedItems!.Add(graph.Nodes[1]);
+                Assert.Empty(Assert.IsType<ListBox>(window.FindName("PreviewFiles")).Items);
+            }
+            Assert.Empty(fixture.Terminal(window));
+            Assert.False(File.Exists(fixture.Copied));
+            Assert.Equal(before, File.ReadAllBytes(fixture.Path));
+        }
+        finally { window.Close(); }
+    });
+
+    private static MainWindow StartAdministratorFixture(bool elevated, string[] args)
+    {
+        var elevation = new RunElevation(elevated,
+            () => throw new InvalidOperationException("Startup must not resolve a launcher."),
+            _ => throw new InvalidOperationException("Startup must not launch."));
+        return new MainWindow(new WatchFolderPlaceholderPreferences(), runElevation: elevation, startupArguments: args);
+    }
+
+    [Fact]
+    public Task ElevatedEditorRequiresConsentForEachManualSnapshotAndKeepsItsTerminalOutput() => RunOnSta(() =>
+    {
+        using var fixture = new AdministratorRunFixture();
+        var window = StartAdministratorFixture(true, []);
+        try
+        {
+            window.OpenProjects([fixture.Path]);
+            Assert.Contains("Administrator", window.Title);
+            Assert.False(Assert.IsType<ToggleButton>(window.FindName("AutomaticPreviewToggle")).IsEnabled);
+            Assert.IsType<MenuItem>(window.FindName("RunButton")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Assert.Contains("Preview is unavailable", Assert.IsType<Run>(window.FindName("ErrorBannerMessage")).Text);
+            Assert.Empty(fixture.Terminal(window));
+            Assert.False(File.Exists(fixture.Copied));
+            // A change while the modal is pumping invalidates the pending approval.
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var originalTarget = graph.Nodes[1].Value;
+            fixture.RunWithConsent(window, "Run project as administrator", approve: true,
+                inspect: () => graph.Nodes[1].Value = "");
+            Assert.Contains("project changed during confirmation", fixture.Terminal(window));
+            Assert.False(File.Exists(fixture.Copied));
+            graph.Nodes[1].Value = originalTarget;
+            fixture.RunWithConsent(window, "Run project as administrator", approve: true);
+            PumpUntil(window.Dispatcher, () => fixture.Terminal(window).Contains("Run finished", StringComparison.Ordinal));
+            Assert.Equal("test bytes", File.ReadAllText(fixture.Copied));
+            Assert.Contains("Copy (node 2): 1 copied.", fixture.Terminal(window));
+            File.Delete(fixture.Copied);
+            fixture.RunWithConsent(window, "Run project as administrator", approve: false);
+            Assert.False(File.Exists(fixture.Copied));
+            Assert.Contains("not approved", fixture.Terminal(window));
+        }
+        finally { window.Close(); }
+    });
+
+    [Theory]
+    [InlineData("Watch Folder")]
+    [InlineData("Debug Mode")]
+    [InlineData("Open With")]
+    public Task AdministratorRunRejectsUnsupportedModesBeforeLaunchingOrWriting(string feature) => RunOnSta(() =>
+    {
+        using var fixture = new AdministratorRunFixture(feature);
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences(), runElevation: new(true,
+            () => throw new InvalidOperationException("Unsupported mode must not resolve an executable."),
+            _ => throw new InvalidOperationException("Unsupported mode must not launch.")));
+        try
+        {
+            window.OpenProjects([fixture.Path]);
+            if (feature == "Debug Mode")
+            {
+                ClickDebugMode(window);
+                Assert.Contains("Debug Mode is unavailable", Assert.IsType<Run>(window.FindName("ErrorBannerMessage")).Text);
+                var menu = Assert.IsType<Button>(window.FindName("RunOptionsButton")).ContextMenu;
+                Assert.False(Assert.IsType<MenuItem>(Assert.Single(menu.Items)).IsChecked);
+            }
+            else
+            {
+                AdministratorRunFixture.Run(window);
+                Assert.Contains($"not supported with {feature}", fixture.Terminal(window));
+            }
+            Assert.False(File.Exists(fixture.Copied));
+            Assert.Equal("Run", Assert.IsType<TextBlock>(window.FindName("RunProjectLabel")).Text);
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public Task ProjectPreferencesSaveTerminalOptionAndOmitLegacyAdministratorOption() => RunOnSta(() =>
+    {
+        using var fixture = new AdministratorRunFixture();
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences());
+        try
+        {
+            window.OpenProjects([fixture.Path]);
+            new WindowInteropHelper(window).EnsureHandle();
+            var apply = window.Dispatcher.InvokeAsync(() =>
+            {
+                var dialog = Assert.Single(window.OwnedWindows.OfType<SettingsDialog>());
+                try
+                {
+                    var form = Assert.Single(VisualDescendants(dialog).OfType<PreferencesForm>());
+                    Assert.True(form.AutomaticallyClearTerminal.IsChecked);
+                    Assert.Null(form.FindName("RunAsAdministrator"));
+                    form.AutomaticallyClearTerminal.IsChecked = false;
+                    Assert.Single(VisualDescendants(dialog).OfType<Button>(), button => button.IsDefault)
+                        .RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                }
+                finally { if (dialog.IsVisible) dialog.Close(); }
+            }, DispatcherPriority.ApplicationIdle);
+            ClickAction(window, "Preferences");
+            apply.Task.GetAwaiter().GetResult();
+            ClickAction(window, "Save");
+            var (_, options) = ProjectFile.Load(fixture.Path);
+            Assert.False(options.AutomaticallyClearTerminal);
+            Assert.DoesNotContain("runAsAdministrator", File.ReadAllText(fixture.Path));
+        }
+        finally { window.Close(); }
+    });
+
+    private sealed class AdministratorRunFixture : IDisposable
+    {
+        private readonly DirectoryInfo _folder = Directory.CreateTempSubdirectory("nodedir-admin-run-");
+        internal string Path { get; }
+        internal string Copied { get; }
+
+        internal AdministratorRunFixture(string? feature = null)
+        {
+            var input = _folder.CreateSubdirectory("input");
+            File.WriteAllText(System.IO.Path.Combine(input.FullName, "file.txt"), "test bytes");
+            var output = _folder.CreateSubdirectory("out");
+            Copied = System.IO.Path.Combine(output.FullName, "file.txt");
+            var graph = new WorkflowGraph();
+            var source = graph.Add(feature == "Watch Folder" ? "watch-folder" : "goto", new Point(90, 100));
+            source.Value = input.FullName;
+            var copy = graph.Add("copy", new Point(400, 100));
+            copy.Value = output.FullName;
+            Assert.True(graph.Connect(source.Output, copy.Input));
+            Path = System.IO.Path.Combine(_folder.FullName, "admin-request with spaces.ndir");
+            if (feature == "Open With")
+                Assert.True(graph.Connect(source.Output, graph.Add("open-with").Input));
+            ProjectFile.Save(Path, graph, new(Autosave: true, FitOnOpen: false), _folder.FullName);
+            var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path))!;
+            json["options"]!["runAsAdministrator"] = true;
+            File.WriteAllText(Path, json.ToJsonString());
+        }
+
+        internal static void Run(MainWindow window) =>
+            Assert.IsType<Button>(window.FindName("RunProjectButton")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+
+        internal string Terminal(MainWindow window) => Assert.IsType<TextBox>(window.FindName("TerminalOutput")).Text;
+
+        internal void RunWithConsent(MainWindow window, string title, bool approve, Action? inspect = null) =>
+            ChooseInDialog(window, title, "admin-request", approve, () => Run(window), inspect);
+
+        internal static void ChooseInDialog(MainWindow window, string title, string projectName, bool approve, Action invoke, Action? inspect = null)
+        {
+            var ownerHandle = new WindowInteropHelper(window).EnsureHandle();
+            var confirm = window.Dispatcher.InvokeAsync(() =>
+            {
+                var dialog = ModalTestWindow.GetMessageDialog(window, ownerHandle);
+                try
+                {
+                    Assert.Equal(title, dialog.Title);
+                    Assert.True(Assert.IsType<Button>(dialog.FindName("CancelAction")).IsDefault);
+                    Assert.Contains(projectName, Assert.IsType<TextBlock>(dialog.FindName("MessageText")).Text);
+                    inspect?.Invoke();
+                    if (approve)
+                        Assert.IsType<Button>(dialog.FindName("PrimaryAction")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                }
+                finally { if (dialog.IsVisible) dialog.Close(); }
+            }, DispatcherPriority.ApplicationIdle);
+            invoke();
+            PumpUntil(window.Dispatcher, () => confirm.Task.IsCompleted);
+            confirm.Task.GetAwaiter().GetResult();
+        }
+
+        public void Dispose() => _folder.Delete(recursive: true);
+    }
+
+    [Fact]
     public Task PreviewDividerResizesThePanelAndRowsPreserveTreeText() => RunOnSta(() =>
     {
         var window = new MainWindow();
@@ -5506,7 +6137,7 @@ public sealed class EditorTests
                     Assert.NotNull(Assert.IsType<Image>(caption.FindName("ApplicationIcon")).Source);
                     Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(caption.FindName("TitleText")).FontWeight);
                     var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
-                    Assert.Equal("NodeDir version 0.0.037", message.Text);
+                    Assert.Equal("NodeDir version 0.0.038", message.Text);
                     Assert.Equal(FontWeights.Normal, message.FontWeight);
                     var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
                     Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);
@@ -5644,7 +6275,11 @@ public sealed class EditorTests
                             Assert.Contains("Editing", headings);
                             Assert.Contains("Watch Folder", headings);
                             var options = VisualDescendants(surface).OfType<CheckBox>().ToArray();
-                            Assert.Equal(3, options.Length);
+                            Assert.Equal(4, options.Length);
+                            var clearTerminal = Assert.Single(options, option => Equals(option.Content, "Automatically clears terminal after run"));
+                            Assert.True(clearTerminal.IsChecked);
+                            Assert.Contains("new Run or Watch session", Assert.IsType<string>(clearTerminal.ToolTip));
+                            Assert.DoesNotContain(options, option => Equals(option.Content, "Run with administrator privileges"));
                             Assert.True(options[0].IsKeyboardFocused);
                             Assert.All(options, option =>
                             {

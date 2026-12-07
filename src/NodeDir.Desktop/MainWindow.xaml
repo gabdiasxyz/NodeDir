@@ -397,6 +397,8 @@
             </MenuItem>
             <MenuItem Header="_Project" Style="{StaticResource CompactMenuHeader}">
                 <MenuItem x:Name="RunButton" Header="_Run Preview" Tag="Preview" Click="MenuAction" />
+                <MenuItem x:Name="OpenAdministratorMenu" Header="Open with Administrator Privileges"
+                          Tag="OpenAdministrator" Click="MenuAction" />
             </MenuItem>
             <MenuItem Header="_Help" Style="{StaticResource CompactMenuHeader}">
                 <MenuItem Header="_Documentation" />
@@ -648,8 +650,46 @@
                     </ControlTemplate>
                 </GridSplitter.Template>
             </GridSplitter>
-            <Border Grid.Column="2" Background="{StaticResource SurfaceRecessed}" Padding="10,8"
-                    TextElement.FontFamily="Consolas" TextElement.FontSize="12">
+            <Border Grid.Column="2" Background="{StaticResource SurfaceRecessed}">
+            <Grid>
+                <Grid.Resources>
+                    <Style x:Key="OutputPaneHeader" TargetType="ToggleButton">
+                        <Setter Property="Background" Value="{StaticResource Surface}" />
+                        <Setter Property="Foreground" Value="#DADADA" />
+                        <Setter Property="Cursor" Value="Hand" />
+                        <Setter Property="FontWeight" Value="SemiBold" />
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="ToggleButton">
+                                    <Border x:Name="Plate" Background="{TemplateBinding Background}" Padding="10,0">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Path x:Name="Chevron" Width="8" Margin="0,0,7,0" VerticalAlignment="Center"
+                                                  Data="M2,0 L6,4 2,8" Stroke="{TemplateBinding Foreground}" />
+                                            <ContentPresenter />
+                                        </StackPanel>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsChecked" Value="True">
+                                            <Setter TargetName="Chevron" Property="Data" Value="M0,2 L4,6 8,2" />
+                                        </Trigger>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="Plate" Property="Background" Value="{StaticResource SurfacePanel}" />
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </Grid.Resources>
+                <Grid.RowDefinitions>
+                    <RowDefinition x:Name="PreviewPaneRow" Height="*" MinHeight="26" />
+                    <RowDefinition x:Name="OutputDividerRow" Height="0" />
+                    <RowDefinition x:Name="TerminalPaneRow" Height="Auto" MinHeight="26" />
+                </Grid.RowDefinitions>
+                <DockPanel>
+                    <ToggleButton x:Name="PreviewPaneToggle" DockPanel.Dock="Top" Content="Preview" Height="26"
+                                  IsChecked="True" Style="{StaticResource OutputPaneHeader}" Click="ToggleOutputPane" />
+            <Border x:Name="PreviewPaneBody" Padding="10,8" TextElement.FontFamily="Consolas" TextElement.FontSize="12">
                 <Border.Resources>
                     <Style x:Key="PreviewAction" TargetType="Button">
                         <Setter Property="Cursor" Value="Hand" />
@@ -794,6 +834,33 @@
                 </DockPanel>
                 </Grid>
                 </DockPanel>
+            </Border>
+                </DockPanel>
+                <GridSplitter x:Name="OutputDivider" Grid.Row="1" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                              ResizeDirection="Rows" ResizeBehavior="PreviousAndNext" Cursor="SizeNS"
+                              Visibility="Collapsed" IsEnabled="False" AutomationProperties.Name="Resize Preview and Terminal">
+                    <GridSplitter.Template>
+                        <ControlTemplate TargetType="GridSplitter">
+                            <Border Background="Transparent">
+                                <Border x:Name="Handle" Height="1.6" VerticalAlignment="Center" Background="{StaticResource Line}"
+                                        UseLayoutRounding="False" SnapsToDevicePixels="False" />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Handle" Property="Background" Value="#BEBEBE" /></Trigger>
+                                <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Handle" Property="Background" Value="#BEBEBE" /></Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </GridSplitter.Template>
+                </GridSplitter>
+                <DockPanel Grid.Row="2">
+                    <ToggleButton x:Name="TerminalPaneToggle" DockPanel.Dock="Top" Content="Terminal" Height="26"
+                                  IsChecked="False" Style="{StaticResource OutputPaneHeader}" Click="ToggleOutputPane" />
+                    <TextBox x:Name="TerminalOutput" AutomationProperties.Name="Workflow run output"
+                             Visibility="Collapsed" IsReadOnly="True" IsUndoEnabled="False" BorderThickness="0" Background="Transparent"
+                             Foreground="#DADADA" Padding="10,8" FontFamily="Consolas" FontSize="12" TextWrapping="NoWrap"
+                             VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" />
+                </DockPanel>
+            </Grid>
             </Border>
         </Grid>
         <Border x:Name="ErrorBanner" Grid.Row="3" Panel.ZIndex="1" Margin="16" Padding="12,8"

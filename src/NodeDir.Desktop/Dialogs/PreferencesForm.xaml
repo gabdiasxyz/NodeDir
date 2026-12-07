@@ -18,10 +18,13 @@
         <StackPanel Margin="18,14,18,16">
             <StackPanel x:Name="ProjectOptions">
                 <TextBlock Text="Project" Style="{StaticResource SectionTitle}" />
-                <TextBlock Text="Applies to the current project." Style="{StaticResource SectionHelp}" Margin="0,0,0,9" />
+                <TextBlock x:Name="ProjectScope" Text="Applies to the current project." Style="{StaticResource SectionHelp}" Margin="0,0,0,9" />
                 <CheckBox x:Name="AutoPreview" Content="Automatically refresh preview" Style="{DynamicResource NodeBooleanField}" Foreground="{DynamicResource NodeIcon}" Margin="0,0,0,7" />
                 <CheckBox x:Name="Autosave" Content="Autosave after edits" Style="{DynamicResource NodeBooleanField}" Foreground="{DynamicResource NodeIcon}" Margin="0,0,0,7" />
-                <CheckBox x:Name="FitOnOpen" Content="Fit graph when opening this project" Style="{DynamicResource NodeBooleanField}" Foreground="{DynamicResource NodeIcon}" />
+                <CheckBox x:Name="FitOnOpen" Content="Fit graph when opening this project" Style="{DynamicResource NodeBooleanField}" Foreground="{DynamicResource NodeIcon}" Margin="0,0,0,7" />
+                <CheckBox x:Name="AutomaticallyClearTerminal" Content="Automatically clears terminal after run"
+                          ToolTip="Clears the Terminal when you start a new Run or Watch session, not when a run finishes or a file arrives."
+                          Style="{DynamicResource NodeBooleanField}" Foreground="{DynamicResource NodeIcon}" />
             </StackPanel>
             <StackPanel Margin="0,18,0,0">
                 <TextBlock Text="Editing" Style="{StaticResource SectionTitle}" />

@@ -44,6 +44,7 @@ public partial class MainWindow
         {
             case "New": AddProject(new ProjectTab($"Untitled {_nextUntitled++}", new WorkflowGraph())); break;
             case "Open": OpenProjects(); break;
+            case "OpenAdministrator": await OpenWithAdministratorPrivileges(); break;
             case "Save": if (_active is { } tab) SaveProject(tab); break;
             case "SaveAs": if (_active is { } copy) SaveProject(copy, saveAs: true); break;
             case "SaveSubnet":
@@ -67,7 +68,7 @@ public partial class MainWindow
             case "Preferences": ShowPreferences(); break;
             case "Hotkeys": ShowHotkeys(); break;
             case "PropertyReference": new PropertyReferenceWindow(this).ShowDialog(); break;
-            case "About": MessageDialog.Inform(this, "About NodeDir", "NodeDir version 0.0.037"); break;
+            case "About": MessageDialog.Inform(this, "About NodeDir", "NodeDir version 0.0.038"); break;
         }
     }
 
@@ -120,14 +121,20 @@ public partial class MainWindow
         form.Autosave.IsChecked = options.Autosave;
         form.AutoPreview.IsChecked = options.AutomaticPreview;
         form.FitOnOpen.IsChecked = options.FitOnOpen;
+        form.AutomaticallyClearTerminal.IsChecked = options.AutomaticallyClearTerminal;
         form.ProjectOptions.IsEnabled = tab is not null;
+        if (_runElevation.IsElevated)
+        {
+            form.ProjectScope.Text = "Applies to the current project. Preview and Autosave are unavailable in the administrator editor.";
+            form.AutoPreview.IsEnabled = form.Autosave.IsEnabled = false;
+        }
         form.UndoDepth.Text = _undoDepth.ToString();
         form.PlaceholderFiles.Text = _watchFolderPlaceholderPreferences.WatchFolderPlaceholders;
         form.DebugCache.Text = _watchFolderPlaceholderPreferences.MaxDebugCacheMiB.ToString();
         var preferences = _watchFolderPlaceholderPreferences;
         var depth = _undoDepth;
         var dialog = new SettingsDialog(this, "Project Preferences", form, 510, primary: "Save",
-            initialFocus: tab is not null ? form.AutoPreview : form.UndoDepth, canApply: TrySave);
+            initialFocus: tab is null ? form.UndoDepth : _runElevation.IsElevated ? form.FitOnOpen : form.AutoPreview, canApply: TrySave);
         if (dialog.ShowDialog() != true)
             return;
 
@@ -139,7 +146,8 @@ public partial class MainWindow
             ShowPreview();
         }
         SetUndoDepth(depth);
-        options = new ProjectOptions(form.Autosave.IsChecked == true, form.AutoPreview.IsChecked == true, form.FitOnOpen.IsChecked == true);
+        options = new ProjectOptions(form.Autosave.IsChecked == true, form.AutoPreview.IsChecked == true,
+            form.FitOnOpen.IsChecked == true, form.AutomaticallyClearTerminal.IsChecked == true);
         if (tab is not null && tab.Options != options)
         {
             tab.Options = options;

@@ -60,6 +60,15 @@ class ProjectRunTests(unittest.TestCase):
         self.assertEqual(1, result.returncode, result.stderr)
         self.assertIn('Application file does not exist', result.stderr)
 
+    def test_legacy_administrator_option_is_ignored_by_cli(self):
+        self.save([node('goto', './input'), node('copy', './output')], [link(0, 1)])
+        project = json.loads(self.project.read_bytes())
+        project['options']['runAsAdministrator'] = True
+        self.project.write_text(json.dumps(project), encoding='utf-8')
+        result = self.run_cli('run', self.project)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(b'original contents', (self.output / self.original.name).read_bytes())
+
     def test_open_with_cli_opt_in_applies_to_the_wired_application(self):
         application = self.folder / 'missing wired editor.exe'
         open_with = {'kind': 'open-with', 'parameters': {'application': 'invalid dormant literal'}}

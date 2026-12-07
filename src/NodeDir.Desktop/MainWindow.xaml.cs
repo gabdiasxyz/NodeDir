@@ -39,10 +39,12 @@ public partial class MainWindow : Window
     public MainWindow() : this(WatchFolderPlaceholderPreferences.Load()) { }
 
     internal MainWindow(WatchFolderPlaceholderPreferences preferences, string? shortcutPath = null,
-        Action<ProcessStartInfo>? openWithStart = null, Action<string>? copyParameterName = null)
+        Action<ProcessStartInfo>? openWithStart = null, Action<string>? copyParameterName = null,
+        RunElevation? runElevation = null, string[]? startupArguments = null)
     {
         _watchFolderPlaceholderPreferences = preferences;
         _openWithStart = openWithStart;
+        _runElevation = runElevation ?? RunElevation.ForCurrentProcess();
         _copyParameterName = copyParameterName ?? Clipboard.SetText;
         _shortcutPath = shortcutPath ?? DefaultShortcutPath;
         _shortcuts = LoadShortcuts(_shortcutPath);
@@ -69,6 +71,8 @@ public partial class MainWindow : Window
         StartDragCommand = new EditorCommand(_ => StartDrag());
         FinishDragCommand = new EditorCommand(_ => FinishDrag());
         InitializeComponent();
+        if (_runElevation.IsElevated)
+            Title = "NodeDir (Administrator)";
         ConfigureRunOptions();
         CaptionIcon.SetBinding(Image.SourceProperty, new Binding(nameof(Icon))
         {
@@ -86,7 +90,7 @@ public partial class MainWindow : Window
             CancelEvaluation();
         };
 
-        AddProject(new ProjectTab("Untitled", new WorkflowGraph()));
+        InitializeStartupProject(startupArguments);
         ShowPreview();
     }
 
@@ -180,13 +184,15 @@ public partial class MainWindow : Window
     private void QueueAutomaticPreview()
     {
         _refresh.Stop();
-        if (!_running && !_closingDebug && _active is { Closing: false, DebugRestoring: false, PreviewAuthorized: true, Options.AutomaticPreview: true })
+        if (!_runElevation.IsElevated && !_running && !_closingDebug &&
+            _active != _administratorTransferTab &&
+            _active is { Closing: false, DebugRestoring: false, PreviewAuthorized: true, Options.AutomaticPreview: true })
             _refresh.Start();
     }
 
     private void ToggleAutomaticPreview(object sender, RoutedEventArgs e)
     {
-        if (_running || CloseEditsLocked || _active is not { } tab)
+        if (_runElevation.IsElevated || _running || CloseEditsLocked || _active is not { } tab)
             return;
         var enabled = AutomaticPreviewToggle.IsChecked == true;
         if (tab.Options.AutomaticPreview != enabled)
@@ -205,7 +211,13 @@ public partial class MainWindow : Window
     private async Task RefreshPreview(bool explicitlyRequested = false)
     {
         _refresh.Stop();
-        if (_running || _closingDebug || _active is not { Closing: false, DebugRestoring: false } tab ||
+        if (_runElevation.IsElevated)
+        {
+            if (explicitlyRequested)
+                ReportErrors("Preview", ["Preview is unavailable in the administrator editor. Use the normal NodeDir editor to preview."]);
+            return;
+        }
+        if (_running || CloseEditsLocked || _active is not { DebugRestoring: false } tab ||
             (!explicitlyRequested && (!tab.PreviewAuthorized || !tab.Options.AutomaticPreview)))
             return;
         if (explicitlyRequested)
@@ -294,7 +306,8 @@ public partial class MainWindow : Window
         request?.Cancel();
     }
 
-    private bool CloseEditsLocked => _closingDebug || _active is { Closing: true };
+    private bool CloseEditsLocked => _closingDebug || _active is { Closing: true } ||
+        (_administratorTransferTab is not null && _active == _administratorTransferTab);
 
     private void UpdateEditingAvailability()
     {
@@ -314,11 +327,13 @@ public partial class MainWindow : Window
         if (PreviewTitle is null)
             return;
         UpdateEditingAvailability();
-        AutomaticPreviewToggle.IsChecked = _active is { PreviewAuthorized: true, Options.AutomaticPreview: true };
+        OpenAdministratorMenu.IsEnabled = !_runElevation.IsElevated && !_openingAdministratorProject && _active is not null;
+        AutomaticPreviewToggle.IsChecked = !_runElevation.IsElevated && _active is { PreviewAuthorized: true, Options.AutomaticPreview: true };
         var watcher = _active?.Watcher;
         UpdateDebugControls(_active);
-        AutomaticPreviewToggle.IsEnabled = _active is { DebugRestoring: false } && !_running && !CloseEditsLocked;
-        RunProjectButton.IsEnabled = AutomaticPreviewToggle.IsEnabled && watcher?.Stop.IsCancellationRequested != true;
+        var canRun = _active is { DebugRestoring: false } && !_running && !CloseEditsLocked;
+        AutomaticPreviewToggle.IsEnabled = canRun && !_runElevation.IsElevated;
+        RunProjectButton.IsEnabled = canRun && watcher?.Stop.IsCancellationRequested != true;
         var undoing = _active?.DebugRestoring == true;
         var undo = !undoing && !_running && watcher is null && _active?.DebugPending == true;
         RunProjectLabel.Text = undoing ? "Undoing…" : _running ? "Running…" : watcher is not null ? "Kill" : undo ? "Undo" : "Run";

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Windows.Threading;
 using System.Windows.Media;
@@ -43,7 +44,7 @@ public partial class MainWindow
 
     private async Task RunOrKill(ProjectTab tab)
     {
-        if (_closingDebug || tab.DebugRestoring || tab.Closing)
+        if (_closingDebug || _confirmingAdministratorRun || tab.DebugRestoring || tab.Closing || tab == _administratorTransferTab)
             return;
         if (tab.Watcher is { } active)
         {
@@ -57,36 +58,52 @@ public partial class MainWindow
             await RestoreDebug(tab);
             return;
         }
+        if (tab.Options.AutomaticallyClearTerminal)
+            ClearTerminal(tab);
         if (_projects.Any(other => other != tab && other.Journal is not null))
         {
-            ReportErrors("Run", ["Disable Debug Mode in the other project before running this one."]);
+            const string error = "Disable Debug Mode in the other project before running this one.";
+            ReportErrors("Run", [error]);
+            AppendTerminalLine(tab, error);
             return;
         }
 
         GraphData snapshot;
+        string projectFolder;
         OpenWithAuthorization? openWith = null;
         bool watching;
         try
         {
             CommitFocusedFieldEdit();
             snapshot = tab.Graph.CaptureData();
+            projectFolder = ProjectFolder(tab);
             watching = WatchWorkflow.ContainsWatcher(snapshot);
-            if (tab.Journal is null && OpenWithAuthorization.ContainsOpenWith(snapshot))
+            var hasOpenWith = OpenWithAuthorization.ContainsOpenWith(snapshot);
+            if (_runElevation.IsElevated && !PrepareAdministratorRun(tab, watching, hasOpenWith))
+                return;
+            if (tab.Journal is null && hasOpenWith)
             {
                 var applications = OpenWithAuthorization.ConfiguredApplications(snapshot);
                 if (applications.Count > 0)
                 {
                     if (!_openWithPrompt.Wait(0))
+                    {
+                        AppendTerminalLine(tab, "Another Open With confirmation is pending. Resolve it before choosing Run again.");
                         return;
+                    }
                     try
                     {
                         if (!MessageDialog.OptIn(this, "Allow Open With", OpenWithMessage(tab, watching, applications),
                             watching ? "Allow and Watch" : "Allow and Run"))
+                        {
+                            if (!_watchWindowClosed && _projects.Contains(tab))
+                                AppendTerminalLine(tab, "Run canceled: Open With was not approved.");
                             return;
+                        }
                     }
                     finally { _openWithPrompt.Release(); }
                 }
-                if (_watchWindowClosed || _active != tab || tab.Closing)
+                if (_watchWindowClosed || _active != tab || tab.Closing || tab == _administratorTransferTab)
                     return;
                 openWith = _openWithStart is null ? OpenWithAuthorization.ForSession(applications, ApproveResolved)
                     : new OpenWithAuthorization(applications, _openWithStart, ApproveResolved);
@@ -98,12 +115,13 @@ public partial class MainWindow
         catch (Exception error) when (IsDocumentError(error))
         {
             ReportError("Run", error);
+            AppendTerminalLine(tab, $"Could not start project run: {error.Message}");
             return;
         }
         tab.DebugPending = tab.Journal is not null;
         if (!watching)
         {
-            var run = RunOnceAsync(tab, snapshot, openWith);
+            var run = RunOnceAsync(tab, snapshot, openWith, projectFolder);
             _oneShotRun = run;
             try { await run; }
             finally { if (_oneShotRun == run) _oneShotRun = null; }
@@ -121,7 +139,7 @@ public partial class MainWindow
         {
             var folder = ProjectFolder(tab);
             await Task.Run(() => WatchWorkflow.RunAsync(snapshot, _defaultFolder, folder,
-                () => Publish(() =>
+                () => PublishReport("Watching." + Environment.NewLine, () =>
                 {
                     session.IsWatching = true;
                     if (_active == tab)
@@ -139,7 +157,7 @@ public partial class MainWindow
                     if (notices.FirstOrDefault(notice => notice.Severity == NoticeSeverity.Error) is { } errorNotice)
                         summary += "\n" + errorNotice.DisplayText;
                     session.LastCompletedSummary = summary;
-                    Publish(() =>
+                    PublishReport(FormatRunReport(snapshot, results, notices), () =>
                     {
                         tab.WatchSummary = summary;
                         if (_active == tab)
@@ -158,6 +176,7 @@ public partial class MainWindow
             if (tab.Journal is null && IsAttached() && !stop.IsCancellationRequested)
             {
                 tab.WatchError = error.Message;
+                session.PendingReports.Enqueue($"Could not finish project run: {error.Message}{Environment.NewLine}");
                 if (_active == tab)
                     ReportError($"Watch Folder ({tab.Name})", error);
             }
@@ -165,6 +184,15 @@ public partial class MainWindow
         finally
         {
             var attached = IsAttached();
+            // Only the dispatcher consumes this queue. Drain a valid stopped session before releasing it;
+            // any late completion posts then have neither ownership nor another copy of the report.
+            if (attached && !session.SnapshotInvalidated)
+            {
+                while (session.PendingReports.TryDequeue(out var report))
+                    AppendTerminal(tab, report);
+                if (stop.IsCancellationRequested)
+                    AppendTerminalLine(tab, "Run stopped.");
+            }
             if (tab.Watcher == session)
                 tab.Watcher = null;
             session.Finished.TrySetResult();
@@ -181,6 +209,17 @@ public partial class MainWindow
         }
 
         bool IsAttached() => !_watchWindowClosed && tab.Watcher == session && _projects.Contains(tab);
+
+        void PublishReport(string text, Action callback)
+        {
+            session.PendingReports.Enqueue(text);
+            Publish(() =>
+            {
+                if (session.PendingReports.TryDequeue(out var report))
+                    AppendTerminal(tab, report);
+                callback();
+            });
+        }
 
         void Publish(Action callback) => Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
         {
@@ -244,6 +283,7 @@ public partial class MainWindow
         session.Stop.Cancel();
         const string message = "Watch Folder stopped because the graph changed. Choose Run to watch again.";
         tab.WatchSummary = tab.WatchSummary is null ? message : tab.WatchSummary + "\n" + message;
+        AppendTerminalLine(tab, message);
     }
 
     private void UpdateWatchTitle()
@@ -272,6 +312,7 @@ public partial class MainWindow
         public bool IsWatching { get; set; }
         public bool SnapshotInvalidated { get; set; }
         public string? LastCompletedSummary { get; set; }
+        public ConcurrentQueue<string> PendingReports { get; } = new();
         public string? TerminalFailure { get; set; }
 
         public Task StopAndDrain()

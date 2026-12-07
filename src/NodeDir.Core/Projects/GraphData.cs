@@ -1,6 +1,7 @@
 namespace NodeDir.Core;
 
-public sealed record ProjectOptions(bool Autosave = false, bool AutomaticPreview = true, bool FitOnOpen = true);
+public sealed record ProjectOptions(bool Autosave = false, bool AutomaticPreview = true, bool FitOnOpen = true,
+    bool AutomaticallyClearTerminal = true);
 public sealed record SavedNode(string Kind, double X, double Y, Dictionary<string, string> Parameters,
     PortType VariableType = PortType.String, bool EncodedFolderPath = false, string? Name = null,
     GraphData? Network = null, BoundaryPort? Port = null, string? TemplateId = null, Guid? LoopId = null)
