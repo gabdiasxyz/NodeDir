@@ -3,6 +3,13 @@ namespace NodeDir.Core;
 /// <summary>Writes the console report for one completed execution of a graph snapshot.</summary>
 public sealed class RunReport(TextWriter standardOutput, TextWriter diagnostics)
 {
+    internal Action<RunToolExecution>? ReportToolOutput { get; init; }
+
+    internal static string NodeLabel(string name, int index) => $"{name} (node {index + 1})";
+
+    internal static string IterationLabel(int index, string name) =>
+        name.Length == 0 ? $"iteration {index}" : $"iteration {index} ({name})";
+
     public bool Write(GraphData graph, IReadOnlyDictionary<int, NodeResult> results, IReadOnlyList<WorkflowNotice> notices)
     {
         var failed = false;
@@ -26,7 +33,7 @@ public sealed class RunReport(TextWriter standardOutput, TextWriter diagnostics)
             if (result.IsIterationInspection)
                 continue;
             var node = network.Nodes[index];
-            var name = $"{prefix}{GraphPorts.Describe(node).Name} (node {index + 1})";
+            var name = prefix + NodeLabel(GraphPorts.Describe(node).Name, index);
             if (node.Kind is "for-each-out" or "for-loop-out" && result is { Error: null, IsInactive: false })
             {
                 failed |= ReportLoop(network, result, GraphPorts.Outputs(node, loopTypes.GetValueOrDefault(index, PortType.String))[0].Type, name, loopTypes);
@@ -84,9 +91,13 @@ public sealed class RunReport(TextWriter standardOutput, TextWriter diagnostics)
             var activeWarning = result.Warning ?? (node.Kind == "branch" ? result.Ports.GetValueOrDefault("false")?.Warning : null);
             if (activeWarning is { } warning && result is { Children: null, Notice: null })
                 diagnostics.WriteLine($"{name}: {warning}");
-            if (result.Effect is not { } effect)
+            var effect = result.Effect;
+            if (effect is not null)
+                standardOutput.WriteLine($"{name}: {effect.Succeeded} {effect.Verb}.");
+            if (node.Kind == RunToolNode.Id && result.ToolExecution is { } execution)
+                ReportToolOutput?.Invoke(execution);
+            if (effect is null)
                 continue;
-            standardOutput.WriteLine($"{name}: {effect.Succeeded} {effect.Verb}.");
             foreach (var diagnostic in effect.Diagnostics)
             {
                 diagnostics.WriteLine($"{name}: {(diagnostic.Skipped ? "Skipped" : "Failed")}: {diagnostic.Path}: {diagnostic.Reason}");
@@ -101,8 +112,7 @@ public sealed class RunReport(TextWriter standardOutput, TextWriter diagnostics)
         var failed = false;
         foreach (var iteration in result.Iterations)
         {
-            var label = iteration.Name.Length == 0 ? "" : $" ({iteration.Name})";
-            var item = $"{name} / iteration {iteration.Index}{label}";
+            var item = $"{name} / {IterationLabel(iteration.Index, iteration.Name)}";
             failed |= Report(network, iteration.Nodes, item + " / ", loopTypes);
             if (iteration.Failure is { } failure)
             {

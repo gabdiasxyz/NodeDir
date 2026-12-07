@@ -702,7 +702,7 @@ internal sealed partial class WorkflowEvaluation
         }
         else
         {
-            var evaluated = EvaluateOperator(scope.Plan, index, inputs, gateAncestry);
+            var evaluated = EvaluateOperator(scope.Plan, index, inputs, scope.ReportPrefix, gateAncestry);
             Complete(hasDisplayOverride && evaluated.Result.Error is { } error && !evaluated.Result.PreviewDeferred
                 ? new(Defer(data, $"Cannot apply the Preview-only input: {error}"), _epoch) : evaluated);
         }
@@ -803,7 +803,7 @@ internal sealed partial class WorkflowEvaluation
     }
 
     private sealed class Scope(Plan plan, Scope? parent = null, int parentIndex = -1, Scope? outer = null,
-        LoopScope? iteration = null, int? watchNode = null, Scope? basis = null, bool watchStartup = false)
+        LoopScope? iteration = null, int? watchNode = null, Scope? basis = null, bool watchStartup = false, string reportPrefix = "")
     {
         public HashSet<int>? EventNodes { get; } = watchNode is { } root ? EventReach(plan, [root])
             : parent?.EventNodes is { } parentNodes ? EventReach(plan, BoundarySeeds(plan, parent, parentIndex, parentNodes)) : outer?.EventNodes;
@@ -845,6 +845,8 @@ internal sealed partial class WorkflowEvaluation
         public Plan Plan { get; } = plan;
         public Scope? Parent { get; } = parent;
         public int ParentIndex { get; } = parentIndex;
+        public string ReportPrefix { get; } = parent is null ? reportPrefix
+            : parent.ReportPrefix + RunReport.NodeLabel(parent.Plan.Nodes[parentIndex].Definition.Name, parentIndex) + " / ";
         public int? WatchTrigger { get; } = watchNode;
         // Keep already-resolved selections, including per-occurrence sample identity.
         // Never publish new values from this private copy back to the active scope.

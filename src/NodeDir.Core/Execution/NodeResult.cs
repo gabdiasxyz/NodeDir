@@ -53,7 +53,7 @@ public sealed record NodeResult(IReadOnlyList<string> Files, string? Error = nul
 
     internal NodeResult AsSelection() => this with
     {
-        Effect = null, PreviewEffects = null, PreviewDisplayRows = null, InvalidatedPaths = [], PlannedRemovals = [], PreviewRemovalOccurrences = null, PlannedRemovalAttributes = [], PlaceholderRemovals = null, Children = null,
+        Effect = null, ToolExecution = null, PreviewEffects = null, PreviewDisplayRows = null, InvalidatedPaths = [], PlannedRemovals = [], PreviewRemovalOccurrences = null, PlannedRemovalAttributes = [], PlaceholderRemovals = null, Children = null,
         Ports = new Dictionary<string, NodeResult>(), Iterations = [], IsIterationInspection = false, IsPreviewInspection = false
             };
     public IReadOnlyList<IterationFailure> IterationFailures { get; init; } = [];
@@ -99,6 +99,7 @@ public sealed record NodeResult(IReadOnlyList<string> Files, string? Error = nul
     };
 
     public NodeEffect? Effect { get; init; }
+    internal RunToolExecution? ToolExecution { get; init; }
     public IReadOnlyList<string> InvalidatedPaths { get; init; } = [];
     public IReadOnlyDictionary<string, NodeResult> Ports { get; init; } = new Dictionary<string, NodeResult>();
     public IReadOnlyDictionary<int, NodeResult>? Children { get; init; }

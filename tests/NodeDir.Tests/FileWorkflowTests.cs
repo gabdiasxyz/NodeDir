@@ -535,6 +535,125 @@ public class FileWorkflowTests
     }
 
     [Fact]
+    public void RunToolBindsOpaqueArgumentsAndRetainsOnlySuccessfulInputOccurrences()
+    {
+        using var fixture = new FolderFixture();
+        var first = fixture.File("input", "a & b.txt");
+        var failure = fixture.File("input", "middle.txt");
+        var last = fixture.File("input", "z.txt");
+        var app = fixture.File("apps", "Fixture Tool.exe");
+        var alternate = fixture.File("apps", "Other Tool.exe");
+        var copy = Path.Combine(fixture.Root, "output");
+        var command = $"\"{app}\"\n\"fixed argument\" pre={{A}} {{FilesIn}} \"\"";
+        var opaque = "a b\"c & | > {FilesIn}";
+        var tool = new SavedNode("run-tool", 0, 0, new() { ["expression"] = command, ["input-a"] = "unused", ["input-a-type"] = "String" });
+        var graph = new GraphData([Node("goto", "input"), Node("copy", "output"),
+            new("set-attribute", 0, 0, new() { ["attribute"] = "Tag", ["type"] = "String", ["value"] = "kept" }),
+            Node("variable", opaque.Replace("{FilesIn}", "{{FilesIn}}")), tool],
+            [new(0, 1, "files", "files"), new(0, 2, "files", "files"), new(2, 4, "files", "files"), new(3, 4, "value", "input-a")]);
+        var attempts = new List<string>();
+        var permission = new RunToolAuthorization([app], (start, _) =>
+        {
+            Assert.False(start.UseShellExecute);
+            Assert.Equal(app, start.FileName);
+            var path = start.ArgumentList[2];
+            Assert.Equal(["fixed argument", "pre=" + opaque, path, ""], start.ArgumentList);
+            Assert.True(Path.IsPathFullyQualified(path));
+            attempts.Add(path);
+            return path == failure ? 740 : 0; // A child exit code is not a Win32 launch error.
+        });
+
+        var preview = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root)[4];
+        Assert.Equal([first, failure, last], preview.Files);
+        Assert.Null(preview.Effect);
+        Assert.Contains("did not launch", preview.Warning);
+        Assert.Throws<InvalidOperationException>(() => WorkflowRunner.Run(graph, fixture.Root, fixture.Root));
+        Assert.Throws<InvalidOperationException>(() => WorkflowRunner.Run(graph, fixture.Root, fixture.Root, runTool: new([alternate])));
+        var debug = Record.Exception(() => WorkflowRunner.Run(graph, fixture.Root, fixture.Root,
+            journal: new DebugFileJournal(1024 * 1024), runTool: permission));
+        Assert.Contains("not reversible", debug?.Message);
+        Assert.False(Directory.Exists(copy));
+        Assert.Empty(attempts);
+
+        var run = WorkflowRunner.Run(graph, fixture.Root, fixture.Root, runTool: permission)[4];
+        Assert.Equal([first, failure, last], attempts);
+        Assert.Equal([first, last], run.Files);
+        Assert.Equal("kept", Assert.Single(run.AttributesAt(0)).Value);
+        var failed = Assert.Single(run.Effect!.Diagnostics);
+        Assert.Equal(failure, failed.Path);
+        Assert.Contains("exit code 740", failed.Reason);
+        Assert.False(failed.Skipped);
+    }
+
+    [Fact]
+    public void RunToolPowerShellApprovalIsSeparateFromExecutableApprovalAndExact()
+    {
+        using var fixture = new FolderFixture();
+        var file = fixture.File("input", "document.txt");
+        var app = fixture.File("apps", "Fixture Tool.exe");
+        const string script = "Write-Output 'approval probe'";
+        var tool = new SavedNode("run-tool", 0, 0, new() { ["expression"] = script, ["use-shell"] = "true" });
+        var graph = new GraphData([Node("goto", "input"), Node("copy", "output"), tool],
+            [new(0, 1, "files", "files"), new(0, 2, "files", "files")]);
+        Assert.Empty(RunToolAuthorization.ConfiguredExecutables(graph));
+        Assert.Equal([script], RunToolAuthorization.ConfiguredPowerShellCommands(graph));
+        foreach (var permission in new RunToolAuthorization[]
+        {
+            new([app]),
+            new([app], approvedPowerShellCommands: [script + " "]),
+            new([app], approvedPowerShellCommands: [script.ToUpperInvariant()])
+        })
+        {
+            var error = Assert.Throws<InvalidOperationException>(() => WorkflowRunner.Run(graph, fixture.Root, fixture.Root, runTool: permission));
+            Assert.Contains("approval for the exact authored command", error.Message);
+            Assert.False(Directory.Exists(Path.Combine(fixture.Root, "output")));
+        }
+        var debug = Record.Exception(() => WorkflowRunner.Run(graph, fixture.Root, fixture.Root,
+            journal: new DebugFileJournal(1024 * 1024), runTool: new([], approvedPowerShellCommands: [script])));
+        Assert.Contains("not reversible", debug?.Message);
+        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "output")));
+        var preview = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root)[2];
+        Assert.Equal([file], preview.Files);
+        Assert.Contains("did not launch", preview.Warning);
+    }
+
+    [Fact]
+    public void RunToolMatchesWiredAttributesToReorderedFilesAndSkipsMissingValues()
+    {
+        using var fixture = new FolderFixture();
+        var first = fixture.File("input", "a.txt");
+        var missing = fixture.File("input", "b.txt");
+        var last = fixture.File("input", "c.txt");
+        var app = fixture.File("apps", "Fixture Tool.exe");
+        var graph = new GraphData([
+            Node("goto", "input"),
+            new("select-range", 0, 0, new() { ["value"] = "0", ["end"] = "2", ["interval"] = "2" }),
+            new("set-attribute", 0, 0, new() { ["attribute"] = "Tag", ["type"] = "String", ["value"] = "value {##} {{FilesIn}}" }),
+            new("read-attribute", 0, 0, new() { ["attribute"] = "Tag", ["type"] = "String" }),
+            new("sort", 0, 0, new() { ["value"] = "System.FileName", ["descending"] = "true" }),
+            new("run-tool", 0, 0, new() { ["expression"] = $"\"{app}\" {{InputA}} {{FilesIn}}", ["input-a"] = "fallback", ["input-a-type"] = "String" })],
+            [new(0, 1, "files", "files"), new(1, 2, "files", "files"), new(2, 3, "files", "files"),
+             new(0, 4, "files", "files"), new(4, 5, "files", "files"), new(3, 5, "attribute", "input-a")]);
+        var commands = new List<string[]>();
+        var permission = new RunToolAuthorization([app], (start, _) =>
+        {
+            commands.Add(start.ArgumentList.ToArray());
+            return 0;
+        });
+
+        var result = WorkflowRunner.Run(graph, fixture.Root, fixture.Root, runTool: permission)[5];
+
+        Assert.Null(result.Error);
+        Assert.Collection(commands,
+            args => Assert.Equal(["value 01 {FilesIn}", last], args),
+            args => Assert.Equal(["value 00 {FilesIn}", first], args));
+        Assert.Equal([last, first], result.Files);
+        var diagnostic = Assert.Single(result.Effect!.Diagnostics);
+        Assert.Equal(missing, diagnostic.Path);
+        Assert.Contains("No value for {InputA}", diagnostic.Reason);
+    }
+
+    [Fact]
     public void OpenWithRunPassesOnlySuccessfulRowsToTheNextNode()
     {
         using var fixture = new FolderFixture();

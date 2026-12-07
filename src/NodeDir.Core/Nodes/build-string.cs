@@ -29,7 +29,9 @@ internal static class BuildStringNode
         name.StartsWith("Input", StringComparison.Ordinal) && SuffixIndex(name.AsSpan(5), 'A') >= 0;
 
     internal static bool HasValidOrder(SavedNode node) => node.BuildStringInputOrder is not { } order ||
-        (node.Kind == Id && order.Length <= MaxSavedInputs && order.Order().SequenceEqual(StoredIndices(node.Parameters).Order()));
+        (HasDynamicInputs(node.Kind) && order.Length <= MaxSavedInputs && order.Order().SequenceEqual(StoredIndices(node.Parameters).Order()));
+
+    internal static bool HasDynamicInputs(string kind) => kind is Id or RunToolNode.Id;
 
     internal static int[]? ExplicitOrder(int[] order) => order.SequenceEqual(order.Order()) ? null : order;
 
@@ -48,7 +50,7 @@ internal static class BuildStringNode
         settings.Add(input.Id, input.DefaultValue);
     }
 
-    private static IEnumerable<NodeParameter> DynamicParameters(SavedNode node)
+    internal static IEnumerable<NodeParameter> DynamicParameters(SavedNode node)
     {
         IEnumerable<int> order = node.BuildStringInputOrder is { } saved ? saved : StoredIndices(node.Parameters).Order();
         foreach (var index in order.Take(MaxSavedInputs))

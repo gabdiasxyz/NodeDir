@@ -7,7 +7,7 @@ public static class NodeRegistry
         VariableNode.Definition, BuildPathNode.Definition, CreateFolderNode.Definition, CopyNode.Definition, ZipNode.Definition, UnzipNode.Definition, RenameNode.Definition, RunQueueNode.Definition, RemoveNode.Definition,
         InputNode.Definition, OutputNode.Definition, SplitNode.Definition, FileSetOperationsNode.Definition, ReadPropertyNode.Definition, ReadTextNode.Definition, EditJsonNode.Definition, ExtractJsonFieldNode.Definition, ValidateJsonNode.Definition, AddNode.Definition, AggregateNode.Definition,
         ReadAttributeNode.Definition, HasAttributeNode.Definition, AttributeToValueNode.Definition, RenameAttributeNode.Definition, SetAttributeNode.Definition, DefaultAttributeNode.Definition, SetPlaceholderAttributeNode.Definition, RemoveAttributeNode.Definition, PlaceholderVisibilityNode.Definition, HashFilesNode.Definition, ConcatNode.Definition,
-        ReplaceTextNode.Definition, OpenWithNode.Definition, CheckApplicationNode.Definition, ReplaceMatchNode.Definition, RegexReplaceNode.Definition,
+        ReplaceTextNode.Definition, OpenWithNode.Definition, RunToolNode.Definition, CheckApplicationNode.Definition, ReplaceMatchNode.Definition, RegexReplaceNode.Definition,
         MultiplyNode.Definition, DivideNode.Definition, SubtractNode.Definition, FloorNode.Definition,
         MinNode.Definition, MaxNode.Definition, ModuloNode.Definition, AbsNode.Definition, RegexNode.Definition, ContainsNode.Definition, StartsWithNode.Definition, EndsWithNode.Definition, RegexMatchNode.Definition, FormatStringNode.Definition, BuildStringNode.Definition, TrimStringNode.Definition,
         IsStringNode.Definition, IsNumberNode.Definition, IsBoolNode.Definition,

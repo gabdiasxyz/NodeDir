@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\NodeDir.Core\NodeDir.Core.csproj" />
+    <ProjectReference Include="..\NodeDir.RunToolTreeFixture\NodeDir.RunToolTreeFixture.csproj" />
   </ItemGroup>
 
 </Project>

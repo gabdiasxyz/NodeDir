@@ -4,7 +4,7 @@ namespace NodeDir.Core;
 
 internal sealed partial class WorkflowEvaluation(string defaultFolder, string pathBase, bool execute, CancellationToken token,
     Action<WorkflowNotice>? reportNotice = null, WatchRun? watch = null, string watchPlaceholders = WorkflowRunner.DefaultWatchPlaceholders,
-    DebugFileJournal? journal = null, OpenWithAuthorization? openWith = null)
+    DebugFileJournal? journal = null, OpenWithAuthorization? openWith = null, RunToolAuthorization? runTool = null)
 {
     private readonly FileEntryKeys _keys = new();
     private PathReservations? _preview;
@@ -66,7 +66,9 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             var child = node.Network is { } network
                 ? Compile(network, token, conditional, includePreviewParameters, watchPreview, resolvingWatchPaths, savedWatchPaths?.Child) : null;
             var settings = new Settings(node, definition, inputs, GraphPorts.Outputs(node, type), child) { WatchPath = savedWatchPaths?.WatchPath };
-            if (settings.ReferencedParameters is { } referenced)
+            if (includePreviewParameters && node.Kind == RunToolNode.Id)
+                inputs = inputs.Where(port => port.Id == definition.InputId).ToArray();
+            else if (settings.ReferencedParameters is { } referenced)
             {
                 var wired = incomingParameters[index].ToHashSet();
                 var needed = referenced.SelectMany(id => settings.ParameterValues.WiredDependencies(id, wired.Contains)).ToHashSet();
@@ -96,7 +98,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         // must not promote its supplier (or that supplier's inputs) to a Run root.
         var dormantLinks = graph.Links.Where(link => watchLinks.Contains(link) ||
             (link.Target == SplitNode.Expression && booleanSplits.Contains(link.To)) ||
-            (nodes[link.To].Node.Kind == BuildStringNode.Id && !nodes[link.To].Inputs.Any(port => port.Id == link.Target)) ||
+            (BuildStringNode.HasDynamicInputs(nodes[link.To].Node.Kind) && !nodes[link.To].Inputs.Any(port => port.Id == link.Target)) ||
             nodes[link.To].Child?.DormantInputs.Contains(link.Target) == true &&
             !nodes[link.To].Inputs.Any(port => port.Id == link.Target)).ToHashSet();
         // Propagate dormancy through Input boundaries, but not preview-only exclusions:
@@ -294,7 +296,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         }
     }
 
-    private NetworkResult Run(Plan plan, IReadOnlyDictionary<string, Signal> external, Predicate<int>? includeRoot = null)
+    private NetworkResult Run(Plan plan, IReadOnlyDictionary<string, Signal> external, Predicate<int>? includeRoot = null, string reportPrefix = "")
     {
         var results = new Dictionary<int, NodeResult>();
         var values = new Dictionary<(int, string), Signal>();
@@ -377,14 +379,14 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                 foreach (var port in data.Inputs)
                     if (!bindings.ContainsKey(port.Id))
                         bindings.Add(port.Id, ResolveBinding(data, port, frame.Inputs));
-                var inner = Run(child, bindings);
+                var inner = Run(child, bindings, reportPrefix: reportPrefix + RunReport.NodeLabel(data.Definition.Name, frame.Node) + " / ");
                 var primary = data.Outputs.FirstOrDefault() is { } first ? inner.Exports[first.Id].Result : new NodeResult([]);
                 var result = SubnetResult(primary, inner.Results, inner.Exports);
                 Complete(data, result, _epoch, inner.Exports);
                 return;
             }
 
-            var evaluated = EvaluateOperator(plan, frame.Node, frame.Inputs);
+            var evaluated = EvaluateOperator(plan, frame.Node, frame.Inputs, reportPrefix);
             Complete(data, evaluated.Result, evaluated.Epoch, ancestry: evaluated.Ancestry, template: evaluated.Template);
         }
     }
@@ -408,7 +410,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         };
     }
 
-    private Signal EvaluateOperator(Plan plan, int index, IReadOnlyDictionary<string, Signal> inputs, MutationAncestry? gateAncestry = null)
+    private Signal EvaluateOperator(Plan plan, int index, IReadOnlyDictionary<string, Signal> inputs, string reportPrefix, MutationAncestry? gateAncestry = null)
     {
         var data = plan.Nodes[index];
         var node = data.Node;
@@ -416,7 +418,9 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             return new(new([], pathError) { PreviewDeferred = data.WatchPath.Deferred }, _epoch);
         var file = inputs.GetValueOrDefault(data.Definition.InputId);
         var isQueue = node.Kind == RunQueueNode.Id;
-        if (!execute && (data.Definition.HasEffects || node.Kind == BranchNode.Id) &&
+        var previewRunTool = !execute && node.Kind == RunToolNode.Id;
+        var toolExecution = execute && node.Kind == RunToolNode.Id ? new RunToolExecution(reportPrefix + RunReport.NodeLabel(data.Definition.Name, index)) : null;
+        if (!execute && !previewRunTool && (data.Definition.HasEffects || node.Kind == BranchNode.Id) &&
             inputs.Any(input => input.Value.Result.HasLocalPreviewValues && (data.Definition.HasEffects || input.Key == BranchNode.Condition)))
             return new(Defer(data, LocalPreviewOnly), _epoch);
 
@@ -431,7 +435,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         if (bindings.BindWiredValues() is { } wiredError)
             return new(MarkIfLocal(new([], wiredError)), _epoch);
         var ancestry = execute ? null : MutationAncestry.Combine(inputs.Values, gateAncestry);
-        var observe = !execute && !data.Definition.HasEffects;
+        var observe = !execute && (!data.Definition.HasEffects || previewRunTool);
         HashSet<int>? ancestorEpochs = null;
         Func<string, int, bool> isCurrent = observe ? IsCurrentForObservation : IsCurrent;
         Signal evaluated;
@@ -440,7 +444,9 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             // Validate wired values before the Debug guard, but resolve templates only after it.
             if (execute && journal is not null && data.Definition.HasEffects && !DebugFileJournal.SupportsEffect(data.Definition.Id))
                 throw journal.Refuse($"{data.Definition.Name} cannot run in Debug Mode because its effects are not reversible.");
-            if (bindings.BindTemplates(token, out var templates, out var templateWarnings) is { } templateError)
+            IReadOnlyDictionary<string, ParameterReferences.Part[]> templates = new Dictionary<string, ParameterReferences.Part[]>();
+            List<string> templateWarnings = [];
+            if (!previewRunTool && bindings.BindTemplates(token, out templates, out templateWarnings) is { } templateError)
                 return new(MarkIfLocal(new([], templateError)), _epoch);
             var selection = observe && file is not null ? file.Result with { SelectionEpoch = file.Epoch } : file?.Result;
             var result = data.Definition.Evaluate(new(defaultFolder, pathBase, bindings.Parameters, selection, _preview, token,
@@ -452,6 +458,8 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                 CheckWatchDestination = _checkWatchDestination,
                 Journal = execute ? journal : null,
                 OpenWith = execute ? openWith : null,
+                RunTool = execute ? runTool : null,
+                ToolExecution = toolExecution,
                 ValueTypes = bindings.ResolveValueTypes(plan, index),
                 SeriesInputs = bindings.SeriesInputs,
                 StringTemplates = templates,
@@ -470,6 +478,8 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                     .ToDictionary(port => port.Id, port => port.Type == PortType.Files
                         ? CurrentSelection(inputs[port.Id], isCurrent, observe) : inputs[port.Id].Result)
             });
+            if (toolExecution is not null)
+                result = result with { ToolExecution = toolExecution };
             if (templateWarnings.Count > 0)
             {
                 if (result.Warning is { } warning) templateWarnings.Add(warning);
@@ -519,11 +529,11 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         }
         catch (Exception error) when (error is FormatException or ArithmeticException)
         {
-            return new(MarkIfLocal(new([], error.Message)), _epoch);
+            return new(MarkIfLocal(new([], error.Message) { ToolExecution = toolExecution }), _epoch);
         }
         catch (Exception error) when (IsFileError(error))
         {
-            return new(MarkIfLocal(new([], error.GetBaseException().Message)), _epoch);
+            return new(MarkIfLocal(new([], error.GetBaseException().Message) { ToolExecution = toolExecution }), _epoch);
         }
         if (execute && evaluated.Result.Notice is { } notice)
             reportNotice?.Invoke(notice);

@@ -195,13 +195,13 @@ public sealed partial class WorkflowGraph
 
     internal Func<IReadOnlyDictionary<NodeCard, NodeResult>> CaptureRun(string defaultFolder, CancellationToken cancellationToken, string pathBase,
         Action<WorkflowNotice>? reportNotice = null, DebugFileJournal? journal = null, GraphData? snapshot = null,
-        OpenWithAuthorization? openWith = null, Action<IReadOnlyDictionary<int, NodeResult>>? reportResults = null)
+        OpenWithAuthorization? openWith = null, Action<IReadOnlyDictionary<int, NodeResult>>? reportResults = null, RunToolAuthorization? runTool = null)
     {
         var cards = _nodes.ToArray();
         snapshot ??= this.CaptureData(cards);
         return () =>
         {
-            var results = WorkflowRunner.Run(snapshot, defaultFolder, pathBase, cancellationToken, reportNotice, journal, openWith);
+            var results = WorkflowRunner.Run(snapshot, defaultFolder, pathBase, cancellationToken, reportNotice, journal, openWith, runTool);
             reportResults?.Invoke(results);
             return results.ToDictionary(pair => cards[pair.Key], pair => pair.Value);
         };

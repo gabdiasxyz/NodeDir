@@ -1,7 +1,6 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.IO;
-using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -408,7 +407,7 @@ public partial class MainWindow
         public string? DebugError { get; set; }
         public string? WatchError { get; set; }
         public string? WatchSummary { get; set; }
-        public StringBuilder TerminalTranscript { get; } = new();
+        public List<TerminalEntry> TerminalTranscript { get; } = [];
 
         public bool Dirty { get; private set; }
         public bool Visited { get; set; }

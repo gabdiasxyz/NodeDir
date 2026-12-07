@@ -9,6 +9,7 @@ internal sealed class RunElevation(bool isElevated, Func<string> editorPath, Act
     TimeSpan? handoffTimeout = null)
 {
     internal const string OpenArgument = "--administrator-open";
+    internal const string OpenAfterToolFailureArgument = "--administrator-open-after-tool-failure";
     internal const string EventPrefix = @"Local\NodeDir-Administrator-";
     private static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(30);
     internal bool IsElevated { get; } = isElevated;
@@ -63,7 +64,7 @@ internal sealed class RunElevation(bool isElevated, Func<string> editorPath, Act
             throw new IOException(message);
     }
 
-    internal async Task OpenEditor(string projectPath, Func<Task<bool>> releaseSource)
+    internal async Task OpenEditor(string projectPath, Func<Task<bool>> releaseSource, bool afterToolFailure = false)
     {
         RequireLocalProject(projectPath);
         var executable = editorPath();
@@ -79,7 +80,7 @@ internal sealed class RunElevation(bool isElevated, Func<string> editorPath, Act
             WorkingDirectory = Path.GetDirectoryName(executable)!,
             UseShellExecute = true,
             Verb = "runas",
-            ArgumentList = { OpenArgument, projectPath, capability }
+            ArgumentList = { afterToolFailure ? OpenAfterToolFailureArgument : OpenArgument, projectPath, capability }
         };
         var timeout = handoffTimeout ?? DefaultTimeout;
         var elapsed = Stopwatch.StartNew();
@@ -102,6 +103,7 @@ internal sealed class RunElevation(bool isElevated, Func<string> editorPath, Act
 
 public partial class MainWindow
 {
+    private const string RestartAfterToolFailure = "Start Run manually in the administrator editor after reviewing any earlier changes. The workflow was not restarted.";
     private readonly RunElevation _runElevation;
     private bool _confirmingAdministratorRun;
     private bool _openingAdministratorProject;
@@ -110,7 +112,7 @@ public partial class MainWindow
     private void InitializeStartupProject(string[]? args)
     {
         string? errorMessage = null;
-        if (_runElevation.IsElevated && args is [RunElevation.OpenArgument, var path, var capability] &&
+        if (_runElevation.IsElevated && args is [RunElevation.OpenArgument or RunElevation.OpenAfterToolFailureArgument, var path, var capability] &&
             RunElevation.IsTransferCapability(capability))
         {
             try
@@ -123,6 +125,8 @@ public partial class MainWindow
                     }))
                 {
                     AddProject(project!);
+                    if (args[0] == RunElevation.OpenAfterToolFailureArgument)
+                        AppendTerminalLine(project!, RestartAfterToolFailure);
                     return;
                 }
                 errorMessage = "The original editor did not complete the transfer.";
@@ -137,10 +141,11 @@ public partial class MainWindow
             ReportErrors("Open administrator project", [errorMessage]);
     }
 
-    private async Task OpenWithAdministratorPrivileges()
+    private async Task OpenWithAdministratorPrivileges(ProjectTab? stoppedRun = null)
     {
         const string title = "Open with Administrator Privileges";
-        if (_runElevation.IsElevated || _openingAdministratorProject || _confirmingClose || _active is not { } tab)
+        if (_runElevation.IsElevated || _openingAdministratorProject || _confirmingClose || _active is not { } tab ||
+            (stoppedRun is not null && stoppedRun != tab))
             return;
 
         _openingAdministratorProject = true;
@@ -154,7 +159,11 @@ public partial class MainWindow
                 if (!MessageDialog.OptIn(this, title,
                     $"Save {tab.Name} before moving it to an administrator editor? The project will not run automatically.", "Save") ||
                     _active != tab || !CanHandOff() || !IdleForTransfer() || !SaveProject(tab))
+                {
+                    if (stoppedRun is not null && CanHandOff())
+                        AppendTerminalLine(tab, "The project was not transferred to the administrator editor.");
                     return;
+                }
             }
             if (_active != tab || !CanHandOff() || !IdleForTransfer() || tab.Dirty || tab.Path is not { } path)
                 return;
@@ -165,17 +174,15 @@ public partial class MainWindow
             await _runElevation.OpenEditor(path, async () =>
                 CanHandOff() && !_confirmingClose && tab.Watcher is null && tab.Journal is null &&
                 !tab.Dirty && tab.Path == path && tab.Graph == graph && tab.Revision == revision && tab.Options == options &&
-                await CloseProjectAsync(tab, transferred: true));
+                await CloseProjectAsync(tab, transferred: true), afterToolFailure: stoppedRun is not null);
         }
         catch (Win32Exception error) when (error.NativeErrorCode == 1223) // ERROR_CANCELLED
         {
-            if (!_watchWindowClosed)
-                ReportErrors(title, ["Windows elevation was declined. The administrator editor was not opened."]);
+            ReportTransferError("Windows elevation was declined. The administrator editor was not opened.");
         }
         catch (Exception error) when (error is Win32Exception or InvalidOperationException || IsDocumentError(error))
         {
-            if (!_watchWindowClosed)
-                ReportErrors(title, [error.Message]);
+            ReportTransferError(error.Message);
         }
         finally
         {
@@ -186,6 +193,15 @@ public partial class MainWindow
         }
 
         bool CanHandOff() => !_watchWindowClosed && _projects.Contains(tab) && !tab.Closing && !_closingDebug;
+
+        void ReportTransferError(string message)
+        {
+            if (_watchWindowClosed)
+                return;
+            ReportErrors(title, [message]);
+            if (stoppedRun is not null && _projects.Contains(tab))
+                AppendTerminalLine(tab, message);
+        }
 
         bool IdleForTransfer()
         {

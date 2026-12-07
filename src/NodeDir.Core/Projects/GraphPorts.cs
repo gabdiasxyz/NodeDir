@@ -90,7 +90,8 @@ public static class GraphPorts
                 _ => throw new InvalidOperationException("Subnets require a workflow context."), HasEffects: true);
         var definition = NodeRegistry.Get(node.Kind);
         if (definition.AdditionalParameters is { } additional)
-            definition = definition with { Parameters = [.. additional(node), .. definition.Parameters] };
+            definition = definition with { Parameters = definition.DynamicParametersAfterFields
+                ? [.. definition.Parameters, .. additional(node)] : [.. additional(node), .. definition.Parameters] };
         if (node.Port is { } port)
             return definition with { Name = $"{definition.Name}: {port.Label}" };
         if (node.Kind == SplitNode.Id && node.LegacySplitExpressionInput)

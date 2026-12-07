@@ -47,12 +47,13 @@ internal sealed partial class WorkflowEvaluation
         var successes = new List<Signal>();
         var failures = new List<IterationFailure>();
         var iterations = new List<LoopIteration>();
+        var reportPrefix = outer.ReportPrefix + RunReport.NodeLabel(outer.Plan.Nodes[loop.Out].Definition.Name, loop.Out) + " / ";
         for (var index = 0; index < total; index++)
         {
             token.ThrowIfCancellationRequested();
-            var scope = new Scope(outer.Plan, outer: outer, iteration: loop);
             var group = !counted && groups ? collection.Result.Groups[index] : null;
             var name = counted ? "" : group?.Name ?? Path.GetFileName(collection.Result.Files[index]);
+            var scope = new Scope(outer.Plan, outer: outer, iteration: loop, reportPrefix: reportPrefix + RunReport.IterationLabel(index, name) + " / ");
             var item = countedInput ?? (group is null
                 ? collection.Result.SelectRows([index]).AsSelection() with { SelectionEpoch = collection.Epoch }
                 : new NodeResult([]) { Groups = [group] });

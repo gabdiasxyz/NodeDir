@@ -249,7 +249,7 @@
                                       SelectedItem="{Binding VariableType, Mode=TwoWay, NotifyOnSourceUpdated=True}"
                                       Visibility="{Binding IsVariable, Converter={StaticResource ShowWhenTrue}}" AutomationProperties.Name="Variable type" />
                             <Button Style="{StaticResource BuildStringInputButton}" Click="AddBuildStringInput" HorizontalAlignment="Left"
-                                    Visibility="{Binding CanAddFirstInput, Converter={StaticResource ShowWhenTrue}}"
+                                    Visibility="{Binding CanAddFirstInputAboveFields, Converter={StaticResource ShowWhenTrue}}"
                                     ToolTip="Add input" AutomationProperties.Name="Add input">
                                 <Path Data="M1,5 H9 M5,1 V9" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                                       StrokeThickness="1.25" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
@@ -399,6 +399,12 @@
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
+                            <Button Style="{StaticResource BuildStringInputButton}" Click="AddBuildStringInput" HorizontalAlignment="Left"
+                                    Margin="0,6,0,0" Visibility="{Binding CanAddFirstInputBelowFields, Converter={StaticResource ShowWhenTrue}}"
+                                    ToolTip="Add input" AutomationProperties.Name="Add input">
+                                <Path Data="M1,5 H9 M5,1 V9" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                      StrokeThickness="1.25" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                            </Button>
 
                         </StackPanel>
                     </StackPanel>
@@ -927,10 +933,15 @@
                 <DockPanel Grid.Row="2">
                     <ToggleButton x:Name="TerminalPaneToggle" DockPanel.Dock="Top" Content="Terminal" Height="26"
                                   IsChecked="False" Style="{StaticResource OutputPaneHeader}" Click="ToggleOutputPane" />
-                    <TextBox x:Name="TerminalOutput" AutomationProperties.Name="Workflow run output"
-                             Visibility="Collapsed" IsReadOnly="True" IsUndoEnabled="False" BorderThickness="0" Background="Transparent"
-                             Foreground="#DADADA" Padding="10,8" FontFamily="Consolas" FontSize="12" TextWrapping="NoWrap"
-                             VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" />
+                    <RichTextBox x:Name="TerminalOutput" AutomationProperties.Name="Workflow run output"
+                                 Visibility="Collapsed" IsReadOnly="True" IsUndoEnabled="False" BorderThickness="0" Background="Transparent"
+                                 Foreground="#DADADA" Padding="7,8" FontFamily="Consolas" FontSize="12"
+                                 VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto">
+                        <FlowDocument PagePadding="0" FontFamily="Consolas" FontSize="12" FontWeight="Normal"
+                                      FontStyle="Normal" FontStretch="Normal" TextAlignment="Left" LineStackingStrategy="MaxHeight">
+                            <Paragraph Margin="0" />
+                        </FlowDocument>
+                    </RichTextBox>
                 </DockPanel>
             </Grid>
             </Border>

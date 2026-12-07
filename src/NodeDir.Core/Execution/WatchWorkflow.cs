@@ -20,6 +20,8 @@ public static class WatchWorkflow
         Action? onFolderChanged = null, DebugFileJournal? journal = null, OpenWithAuthorization? openWith = null)
     {
         graph.Validate();
+        if (RunToolAuthorization.ContainsRunTool(graph))
+            throw new InvalidOperationException("Run Tool cannot run with Watch Folder. Use a project without Watch Folder for manual Run.");
         if (journal is not null && OpenWithAuthorization.ContainsOpenWith(graph))
             throw journal.Refuse("Open With cannot run in Debug Mode because its effects are not reversible.");
         foreach (var application in OpenWithAuthorization.ConfiguredApplications(graph))

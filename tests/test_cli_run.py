@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import struct
 import signal
+import shutil
 import time
 import subprocess
 from tempfile import TemporaryDirectory
@@ -80,6 +81,291 @@ class ProjectRunTests(unittest.TestCase):
         result = self.run_cli('run', self.project, '--allow-open-with')
         self.assertEqual(1, result.returncode, result.stderr)
         self.assertIn('Application file does not exist', result.stderr)
+
+    @unittest.skipUnless(os.name == 'nt', 'Uses the Windows findstr executable')
+    def test_run_tool_cli_requires_its_own_opt_in_and_reports_row_failures(self):
+        finder = Path(os.environ['SystemRoot']) / 'System32' / 'findstr.exe'
+        self.original.unlink()
+        (self.source / '01 & first.txt').write_text('node-dir-fixture first\n')
+        (self.source / '02 missing.txt').write_text('no match\n')
+        (self.source / '03 last.txt').write_text('node-dir-fixture last\n')
+        tool = {'kind': 'run-tool', 'parameters': {'expression': 'findstr /L /C:{InputA} {FilesIn}',
+                                                   'input-a': 'node-dir-fixture', 'input-a-type': 'String'}}
+        self.save([node('goto', './input'), node('copy', './output'), tool], [link(0, 1), link(0, 2)], version=4)
+        blocked = self.run_cli('run', self.project, '--allow-open-with')
+        self.assertEqual(1, blocked.returncode, blocked.stderr)
+        self.assertIn('requires --allow-run-tool', blocked.stderr)
+        self.assertFalse(self.output.exists())
+
+        for expression, error in ((f'"{finder}" {{FilesIn}} | ignored', 'does not support pipes'),
+                                  (f'"{finder}" "{{FilesIn}}', 'unclosed double quote'),
+                                  ('"{InputA}" {FilesIn}', 'executable path must be literal'),
+                                  ('nodedir-missing-run-tool.exe {FilesIn}', 'not found on PATH'),
+                                  (f'"{self.root / "missing.exe"}" {{FilesIn}}', 'Executable file does not exist')):
+            with self.subTest(expression=expression):
+                malformed = {'kind': 'run-tool', 'parameters': {**tool['parameters'], 'expression': expression}}
+                self.save([node('goto', './input'), node('copy', './output'), malformed],
+                          [link(0, 1), link(0, 2)], version=4)
+                invalid = self.run_cli('run', self.project, '--allow-run-tool')
+                self.assertEqual(1, invalid.returncode, invalid.stderr)
+                self.assertIn(error, invalid.stderr)
+                self.assertFalse(self.output.exists())
+
+        self.save([node('goto', './input'), node('copy', './output'), tool], [link(0, 1), link(0, 2)], version=4)
+        result = self.run_cli('run', self.project, '--allow-run-tool')
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn('2 succeeded', result.stdout)
+        self.assertIn('node-dir-fixture first', result.stdout)
+        self.assertIn('node-dir-fixture last', result.stdout)
+        self.assertLess(result.stdout.index('node-dir-fixture first'), result.stdout.index('node-dir-fixture last'))
+        self.assertIn('02 missing.txt', result.stderr)
+        self.assertIn('exit code 1', result.stderr)
+
+        self.save([node('watch-folder', './input'), tool], [link(0, 1)], version=4)
+        watching = self.run_cli('run', self.project, '--allow-run-tool')
+        self.assertEqual(1, watching.returncode, watching.stderr)
+        self.assertIn('cannot run with Watch Folder', watching.stderr)
+        self.assertNotIn('Watching.', watching.stdout)
+
+    @unittest.skipUnless(os.name == 'nt', 'Uses a Windows directory junction')
+    def test_run_tool_direct_path_skips_junction_and_uses_later_ordinary_candidate(self):
+        finder = Path(os.environ['SystemRoot']) / 'System32' / 'findstr.exe'
+        linked, ordinary, junction = (self.root / name for name in ('linked', 'ordinary', 'junction'))
+        for folder in (linked, ordinary):
+            folder.mkdir()
+            shutil.copyfile(finder, folder / 'nodedir-fixture.exe')
+        created = subprocess.run([str(finder.with_name('cmd.exe')), '/d', '/c', 'mklink', '/J',
+                                  str(junction), str(linked)], capture_output=True, text=True)
+        self.assertEqual(0, created.returncode, created.stderr)
+        self.addCleanup(junction.rmdir)
+        env = {**os.environ, 'PATH': os.pathsep.join((str(junction), str(ordinary), os.environ['PATH']))}
+        tool = {'kind': 'run-tool', 'parameters': {'expression': 'nodedir-fixture /L original {FilesIn}'}}
+        self.save([node('goto', './input'), tool], [link(0, 1)], version=4)
+        result = self.run_cli('run', self.project, '--allow-run-tool', env=env)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn('1 succeeded', result.stdout)
+        self.assertIn('original contents', result.stdout)
+
+    @unittest.skipUnless(os.name == 'nt', 'Uses Windows PowerShell')
+    def test_run_tool_shell_cli_requires_separate_consent_and_runs_native_commands(self):
+        shim_folder = self.root / 'shim with spaces'
+        shim_folder.mkdir()
+        (shim_folder / 'code.cmd').write_text('@echo off\nif not "%~2"=="" exit /b 7\necho code-shim %~1\n', encoding='ascii')
+        self.original.rename(self.source / 'first document.txt')
+        (self.source / 'second document.txt').write_bytes(b'second')
+        # The interpreter is never resolved from PATH or the project directory.
+        (shim_folder / 'powershell.cmd').write_text('@echo wrong-shell\n', encoding='ascii')
+        flags = ('--allow-run-tool', '--allow-run-tool-shell')
+        env = {**os.environ, 'PATH': str(shim_folder) + os.pathsep + os.environ['PATH']}
+        for command, expected in (
+            ('code {FilesIn}', ('code-shim ', str(self.source / 'first document.txt'), str(self.source / 'second document.txt'))),
+            ('code.cmd {InputA}', ('code-shim ', 'two words')),
+            ("& { Write-Output 'ps-probe & literal' } | ForEach-Object { $_ }", ('ps-probe & literal',)),
+            ('Write-Output {InputA}', ('two words',)),
+            ("'redirection-probe' > shell-marker.txt; Get-Content -LiteralPath shell-marker.txt", ('redirection-probe',)),
+        ):
+            with self.subTest(command=command):
+                tool = {'kind': 'run-tool', 'parameters': {'expression': command, 'use-shell': 'true',
+                                                           'input-a': 'two words', 'input-a-type': 'String'}}
+                before = self.save([node('goto', './input'), node('copy', './output'), tool], [link(0, 1), link(0, 2)], version=4)
+                for allowed, missing in ((flags[:1], flags[1]), (flags[1:], flags[0])):
+                    blocked = self.run_cli('run', self.project, *allowed, env=env)
+                    self.assertEqual(1, blocked.returncode, blocked.stderr)
+                    self.assertIn(f'requires {missing} ', blocked.stderr)
+                    self.assertFalse(self.output.exists())
+                    self.assertFalse((self.folder / 'shell-marker.txt').exists())
+                    self.assertEqual(before, self.project.read_bytes())
+                result = self.run_cli('run', self.project, *flags, env=env)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertIn('2 succeeded', result.stdout)
+                self.assertEqual(2, result.stdout.count(expected[0]), result.stdout)
+                for text in expected:
+                    self.assertIn(text, result.stdout)
+                self.assertNotIn('wrong-shell', result.stdout)
+                if 'redirection-probe' in command:
+                    marker = self.folder / 'shell-marker.txt'
+                    self.assertEqual('redirection-probe\n', marker.read_text(encoding='utf-16'))
+                    marker.unlink()
+                for copied in self.output.iterdir():
+                    copied.unlink()
+                self.output.rmdir()
+
+    @unittest.skipUnless(os.name == 'nt', 'Uses Windows PowerShell')
+    def test_run_tool_shell_rejects_unsafe_row_text_and_template_contexts(self):
+        self.original.rename(self.source / '02 & echo unsafe-file.txt')
+        (self.source / '01 good file.txt').write_text('good')
+        flags = ('--allow-run-tool', '--allow-run-tool-shell')
+        simple = 'Write-Output {FilesIn}'
+        unsafe_contexts = ('& { Write-Output {FilesIn} }', 'Write-Output "{FilesIn}"',
+                           'Write-Output {FilesIn} | Write-Output', 'iex {InputA}', 'cmd /c {InputA}')
+        for expression, input_a in ((simple, 'unused'), (simple.replace('FilesIn', 'InputA'), 'unsafe% ! & " caret^'),
+                                     *((context, 'unused') for context in unsafe_contexts)):
+            with self.subTest(expression=expression):
+                tool = {'kind': 'run-tool', 'parameters': {'expression': expression, 'use-shell': 'true',
+                                                           'input-a': input_a, 'input-a-type': 'String'}}
+                self.save([node('goto', './input'), tool], [link(0, 1)], version=4)
+                result = self.run_cli('run', self.project, *flags)
+                self.assertEqual(1, result.returncode, result.stdout)
+                if expression in unsafe_contexts:
+                    self.assertIn('standalone arguments in a simple command', result.stderr)
+                    self.assertNotIn('succeeded', result.stdout)
+                else:
+                    self.assertIn('unsupported characters', result.stderr)
+                    self.assertIn('1 succeeded' if expression == simple else '0 succeeded', result.stdout)
+                    self.assertNotIn('unsafe', result.stdout)
+                    if expression == simple:
+                        self.assertIn('01 good file.txt', result.stdout)
+
+    @unittest.skipUnless(os.name == 'nt', 'Uses Windows PowerShell')
+    def test_run_tool_shell_rejects_statement_placeholders_before_other_effects(self):
+        for statement in ('exit', 'ReTuRn', 'if'):
+            with self.subTest(statement=statement):
+                destination = self.folder / statement
+                tool = {'kind': 'run-tool', 'parameters': {'expression': f'{statement} {{A}}', 'use-shell': 'true',
+                                                           'input-a': '7', 'input-a-type': 'String'}}
+                self.save([node('goto', './input'), node('copy', f'./{statement}'), tool],
+                          [link(0, 1), link(0, 2)], version=4)
+                result = self.run_cli('run', self.project, '--allow-run-tool', '--allow-run-tool-shell')
+                self.assertFalse(destination.exists(), result.stdout + result.stderr)
+                self.assertEqual(1, result.returncode, result.stdout)
+                self.assertIn('standalone arguments in a simple command', result.stderr)
+
+    @unittest.skipUnless(os.name == 'nt', 'Uses Windows PowerShell')
+    def test_run_tool_shell_preserves_unicode_on_redirected_streams(self):
+        for expression, text, exit_code in (
+            ("Write-Output 'shell Unicode: Ω漢😀'", 'shell Unicode: Ω漢😀', 0),
+            ("@('shell Unicode: Ω漢😀')", 'shell Unicode: Ω漢😀', 0),
+            ("<# comment #>\nWrite-Output 'shell Unicode: Ω漢😀'", 'shell Unicode: Ω漢😀', 0),
+            ("Write-Error 'shell Unicode: Ω漢'", 'shell Unicode: Ω漢', 1),
+        ):
+            with self.subTest(expression=expression):
+                tool = {'kind': 'run-tool', 'parameters': {'expression': expression, 'use-shell': 'true'}}
+                self.save([node('goto', './input'), tool], [link(0, 1)], version=4)
+                result = self.run_cli('run', self.project, '--allow-run-tool', '--allow-run-tool-shell',
+                                      creationflags=subprocess.CREATE_NO_WINDOW)
+                self.assertEqual(exit_code, result.returncode, result.stdout + result.stderr)
+                self.assertIn(text, result.stderr if exit_code else result.stdout)
+                if exit_code:
+                    self.assertIn('Tool exited with exit code 1.', result.stderr)
+
+    @unittest.skipUnless(os.name == 'nt', 'Uses Windows PowerShell')
+    def test_run_tool_shell_preserves_top_level_native_failure(self):
+        tool = {'kind': 'run-tool', 'parameters': {'expression': 'cmd.exe /d /c exit 7', 'use-shell': 'true'}}
+        self.save([node('goto', './input'), tool], [link(0, 1)], version=4)
+        result = self.run_cli('run', self.project, '--allow-run-tool', '--allow-run-tool-shell',
+                              creationflags=subprocess.CREATE_NO_WINDOW)
+        self.assertEqual(1, result.returncode, result.stdout)
+        self.assertIn('Tool exited with exit code 1.', result.stderr)  # -EncodedCommand maps native nonzero to 1.
+
+    @unittest.skipUnless(os.name == 'nt', 'Uses Windows PowerShell')
+    def test_run_tool_shell_preserves_script_headers(self):
+        for expression, text in (
+            ("param([string]$p = 'header param') Write-Output $p", 'header param'),
+            ('# comment\nusing namespace System.Text\n[UTF8Encoding]::new().WebName', 'utf-8'),
+            ("[CmdletBinding()] param() Write-Output 'advanced header'", 'advanced header'),
+            ("begin { 'header begin' } process { 'unexpected process block' } end { 'header end' }", 'header begin'),
+        ):
+            with self.subTest(expression=expression):
+                tool = {'kind': 'run-tool', 'parameters': {'expression': expression, 'use-shell': 'true'}}
+                self.save([node('goto', './input'), tool], [link(0, 1)], version=4)
+                result = self.run_cli('run', self.project, '--allow-run-tool', '--allow-run-tool-shell',
+                                      creationflags=subprocess.CREATE_NO_WINDOW)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertIn(text, result.stdout.splitlines())
+                self.assertNotIn('unexpected process block', result.stdout)
+
+    @unittest.skipUnless(os.name == 'nt', 'Uses Windows PowerShell')
+    def test_run_tool_shell_runs_authored_exit_statement(self):
+        tool = {'kind': 'run-tool', 'parameters': {'expression': 'exit 7', 'use-shell': 'true'}}
+        self.save([node('goto', './input'), tool], [link(0, 1)], version=4)
+        result = self.run_cli('run', self.project, '--allow-run-tool', '--allow-run-tool-shell')
+        self.assertEqual(1, result.returncode, result.stdout)
+        self.assertIn('Tool exited with exit code 7.', result.stderr)
+
+    @unittest.skipUnless(os.name == 'nt', 'Uses Windows PowerShell')
+    def test_run_tool_shell_binds_wired_values_to_their_files_without_reparsing(self):
+        self.original.unlink()
+        (self.source / '01.txt').write_text('first wired value')
+        (self.source / '02.txt').write_text('unsafe%value')
+        (self.source / '03.txt').write_text('last wired value')
+        tool = {'kind': 'run-tool', 'parameters': {'expression': 'Write-Output {A}', 'use-shell': 'true',
+                                                   'input-a': 'dormant literal', 'input-a-type': 'String'}}
+        self.save([node('goto', './input'), {'kind': 'read-text', 'parameters': {}}, tool],
+                  [link(0, 1), link(1, 2), link(1, 2, 'text', 'input-a')], version=4)
+        result = self.run_cli('run', self.project, '--allow-run-tool', '--allow-run-tool-shell')
+        self.assertEqual(1, result.returncode, result.stdout)
+        self.assertIn('2 succeeded', result.stdout)
+        self.assertIn('first wired value', result.stdout)
+        self.assertIn('last wired value', result.stdout)
+        self.assertNotIn('dormant literal', result.stdout)
+        self.assertNotIn('unsafe%value', result.stdout)
+        self.assertIn('02.txt', result.stderr)
+        self.assertIn('unsupported characters', result.stderr)
+
+    def shell_argument_shim(self):
+        shim_folder = self.root / 'shim with spaces'
+        shim_folder.mkdir()
+        (shim_folder / 'nodedir-argv-probe.cmd').write_text(
+            '@echo off\necho [%~1][%~2][%~3][%~4]>>shell-argv.txt\n', encoding='ascii')
+        return self.folder / 'shell-argv.txt', {**os.environ, 'PATH': str(shim_folder) + os.pathsep + os.environ['PATH']}
+
+    @unittest.skipUnless(os.name == 'nt', 'Uses Windows PowerShell')
+    def test_run_tool_shell_rejects_an_empty_wired_argument_without_shifting_slots(self):
+        recorded, env = self.shell_argument_shim()
+        self.original.unlink()
+        (self.source / '01.txt').write_text('first value')
+        (self.source / '02 empty.txt').write_bytes(b'')
+        (self.source / '03.txt').write_text('last value')
+        tool = {'kind': 'run-tool', 'parameters': {'expression': 'nodedir-argv-probe before {A} after',
+                                                   'use-shell': 'true', 'input-a': 'dormant literal',
+                                                   'input-a-type': 'String'}}
+        self.save([node('goto', './input'), {'kind': 'read-text', 'parameters': {}}, tool],
+                  [link(0, 1), link(1, 2), link(1, 2, 'text', 'input-a')], version=4)
+        result = self.run_cli('run', self.project, '--allow-run-tool', '--allow-run-tool-shell', env=env)
+        self.assertEqual(['[before][first value][after][]', '[before][last value][after][]'],
+                         recorded.read_text(encoding='ascii').splitlines())
+        self.assertEqual(1, result.returncode, result.stdout)
+        self.assertIn('2 succeeded', result.stdout)
+        self.assertIn('02 empty.txt', result.stderr)
+        self.assertIn('value for {A} is empty', result.stderr)
+
+    @unittest.skipUnless(os.name == 'nt', 'Uses Windows PowerShell')
+    def test_run_tool_shell_rejects_authored_empty_simple_arguments_before_launch(self):
+        recorded, env = self.shell_argument_shim()
+        for empty in ("''", '""'):
+            for following in ('{FilesIn}', 'after'):
+                with self.subTest(empty=empty, following=following):
+                    expression = f'nodedir-argv-probe before {empty} {following}'
+                    tool = {'kind': 'run-tool', 'parameters': {'expression': expression, 'use-shell': 'true'}}
+                    self.save([node('goto', './input'), tool], [link(0, 1)], version=4)
+                    result = self.run_cli('run', self.project, '--allow-run-tool', '--allow-run-tool-shell', env=env)
+                    argv = recorded.read_text(encoding='ascii') if recorded.exists() else None
+                    recorded.unlink(missing_ok=True)
+                    self.assertIsNone(argv, 'The shim must not start for an empty argument')
+                    self.assertEqual(1, result.returncode, result.stdout)
+                    self.assertIn('empty quoted arguments', result.stderr)
+
+    @unittest.skipUnless(os.name == 'nt', 'Uses Windows PowerShell')
+    def test_run_tool_shell_keeps_empty_strings_in_authored_scripts(self):
+        for expression, expected in (
+            ("Write-Output '' | ForEach-Object { if ($_ -eq '') { 'empty-string-probe' } }", 'empty-string-probe'),
+            ("return ''", '1 succeeded'),
+        ):
+            with self.subTest(expression=expression):
+                tool = {'kind': 'run-tool', 'parameters': {'expression': expression, 'use-shell': 'true'}}
+                self.save([node('goto', './input'), tool], [link(0, 1)], version=4)
+                result = self.run_cli('run', self.project, '--allow-run-tool', '--allow-run-tool-shell')
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertIn(expected, result.stdout)
+
+    @unittest.skipUnless(os.name == 'nt', 'Uses Windows PowerShell')
+    def test_run_tool_shell_refuses_a_command_with_hidden_direction_controls(self):
+        tool = {'kind': 'run-tool', 'parameters': {'expression': "Write-Output 'a\u202eb'", 'use-shell': 'true'}}
+        before = self.save([node('goto', './input'), node('copy', './output'), tool], [link(0, 1), link(0, 2)], version=4)
+        result = self.run_cli('run', self.project, '--allow-run-tool', '--allow-run-tool-shell')
+        self.assertEqual(1, result.returncode, result.stdout)
+        self.assertIn('hidden control or formatting characters', result.stderr)
+        self.assert_no_effects(before)
 
     def test_legacy_administrator_option_is_ignored_by_cli(self):
         self.save([node('goto', './input'), node('copy', './output')], [link(0, 1)])
@@ -1064,10 +1350,10 @@ class ProjectRunTests(unittest.TestCase):
         self.assertEqual(existing.read_text(encoding='utf-8'), 'keep destination')
         self.assertEqual(self.project.read_bytes(), before)
 
-    def run_cli(self, *args):
+    def run_cli(self, *args, env=None, creationflags=0):
         self.assertTrue(CLI.is_file(), 'Run dotnet build first.')
-        return subprocess.run(['dotnet', str(CLI), *map(str, args)], cwd=self.root, capture_output=True,
-                              text=True, encoding='utf-8', errors='replace', timeout=20)
+        return subprocess.run(['dotnet', str(CLI), *map(str, args)], cwd=self.root, capture_output=True, env=env,
+                              text=True, encoding='utf-8', errors='replace', timeout=20, creationflags=creationflags)
 
     def assert_no_effects(self, project_contents):
         self.assertFalse(self.output.exists())

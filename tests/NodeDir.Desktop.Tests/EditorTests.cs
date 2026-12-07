@@ -2864,18 +2864,18 @@ public sealed class EditorTests(ITestOutputHelper output)
             Assert.Same(oldPreview, list.ItemsSource);
             Assert.Equal("arrival", File.ReadAllText(copied));
 
-            var terminal = Assert.IsType<TextBox>(window.FindName("TerminalOutput"));
+            var terminal = Assert.IsType<RichTextBox>(window.FindName("TerminalOutput"));
             const string batchLine = "Copy (node 2): 1 copied.";
-            Assert.Contains("Watching.", terminal.Text);
-            Assert.Equal(1, terminal.Text.Split(batchLine).Length - 1);
+            Assert.Contains("Watching.", TerminalText(terminal));
+            Assert.Equal(1, TerminalText(terminal).Split(batchLine).Length - 1);
 
             run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             PumpUntil(window.Dispatcher, () => title.Text.StartsWith("Watching", StringComparison.Ordinal));
             completed.Priority = DispatcherPriority.Background;
             PumpUntil(window.Dispatcher, () => completed.Status == DispatcherOperationStatus.Completed);
             Assert.DoesNotContain("1 copied", message.Text);
-            Assert.DoesNotContain(batchLine, terminal.Text);
-            Assert.DoesNotContain("Run stopped.", terminal.Text);
+            Assert.DoesNotContain(batchLine, TerminalText(terminal));
+            Assert.DoesNotContain("Run stopped.", TerminalText(terminal));
             run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             PumpUntil(window.Dispatcher, () => label.Text == "Run");
         }
@@ -2938,9 +2938,9 @@ public sealed class EditorTests(ITestOutputHelper output)
             completed.Priority = DispatcherPriority.Background;
             PumpUntil(window.Dispatcher, () => completed.Status == DispatcherOperationStatus.Completed);
             Assert.DoesNotContain("1 copied", message.Text);
-            var terminal = Assert.IsType<TextBox>(window.FindName("TerminalOutput"));
-            Assert.Contains("stopped because the graph changed", terminal.Text);
-            Assert.DoesNotContain("1 copied", terminal.Text);
+            var terminal = Assert.IsType<RichTextBox>(window.FindName("TerminalOutput"));
+            Assert.Contains("stopped because the graph changed", TerminalText(terminal));
+            Assert.DoesNotContain("1 copied", TerminalText(terminal));
             Assert.Equal("arrival", File.ReadAllText(copied));
             if (edit == "Undo")
             {
@@ -2995,8 +2995,8 @@ public sealed class EditorTests(ITestOutputHelper output)
             PumpUntil(window.Dispatcher, () => completed.Status == DispatcherOperationStatus.Completed);
             Assert.DoesNotContain(error, message.Text);
             Assert.Equal(Visibility.Collapsed, banner.Visibility);
-            var terminal = Assert.IsType<TextBox>(window.FindName("TerminalOutput"));
-            Assert.Empty(terminal.Text);
+            var terminal = Assert.IsType<RichTextBox>(window.FindName("TerminalOutput"));
+            Assert.Empty(TerminalText(terminal));
             File.Delete(copied);
 
             tabs.SelectedIndex = 0;
@@ -3004,13 +3004,13 @@ public sealed class EditorTests(ITestOutputHelper output)
             Assert.False(toggle.IsChecked);
             Assert.Contains("Node errors: 1.", message.Text);
             Assert.Contains("ERROR: " + error, message.Text);
-            var transcript = terminal.Text;
+            var transcript = TerminalText(terminal);
             Assert.Contains("ERROR: " + error, transcript);
             Assert.Contains("Run finished with errors.", transcript);
             run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             PumpUntil(window.Dispatcher, () => label.Text == "Run");
             Assert.Contains("ERROR: " + error, message.Text);
-            Assert.Equal(transcript + "Run stopped." + Environment.NewLine, terminal.Text);
+            Assert.Equal(transcript + "Run stopped." + Environment.NewLine, TerminalText(terminal));
             Assert.Equal(Visibility.Collapsed, banner.Visibility);
             Assert.False(File.Exists(copied));
         }
@@ -3058,10 +3058,10 @@ public sealed class EditorTests(ITestOutputHelper output)
             PumpUntil(window.Dispatcher, () => message.Text.Contains("Run finished.", StringComparison.Ordinal));
             Assert.Contains("Node errors: 1.", message.Text);
             Assert.Contains("Attribute 'Month' on 'sample.txt' is not String.", message.Text);
-            var terminal = Assert.IsType<TextBox>(window.FindName("TerminalOutput"));
-            Assert.Contains("Read Attribute (node 3) / ", terminal.Text);
-            Assert.Contains("Attribute 'Month' on 'sample.txt' is not String.", terminal.Text);
-            Assert.Contains("Run finished with errors.", terminal.Text);
+            var terminal = Assert.IsType<RichTextBox>(window.FindName("TerminalOutput"));
+            Assert.Contains("Read Attribute (node 3) / ", TerminalText(terminal));
+            Assert.Contains("Attribute 'Month' on 'sample.txt' is not String.", TerminalText(terminal));
+            Assert.Contains("Run finished with errors.", TerminalText(terminal));
         }
         finally
         {
@@ -3665,7 +3665,7 @@ public sealed class EditorTests(ITestOutputHelper output)
             var container = Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(source));
             editor.SelectedItem = source;
             Assert.True(container.Focus());
-            Assert.True(RaiseEditorKey(container, Key.Tab));
+            WithUnmodifiedInput(() => Assert.True(RaiseEditorKey(container, Key.Tab)));
             var search = Assert.IsType<TextBox>(window.FindName("NodeSearch"));
             PumpUntil(window.Dispatcher, () => search.IsKeyboardFocused);
             Assert.True(RaisePaletteKey(search, PresentationSource.FromVisual(search)!, Key.Escape));
@@ -3675,8 +3675,7 @@ public sealed class EditorTests(ITestOutputHelper output)
             var viewport = editor.ViewportLocation;
             var popup = Assert.IsType<Popup>(window.FindName("NodePalette"));
             var hwnd = ((HwndSource)PresentationSource.FromVisual(editor)!).Handle;
-            SendMessage(hwnd, 0x0100 /* WM_KEYDOWN */, 0x09 /* VK_TAB */, 0x000F0001);
-            SendMessage(hwnd, 0x0101 /* WM_KEYUP */, 0x09 /* VK_TAB */, unchecked((int)0xC00F0001));
+            SendUnmodifiedTab(hwnd);
             Assert.True(popup.IsOpen);
             Assert.True(connector.IsPendingConnection);
             Assert.True(Assert.Single(VisualDescendants(editor).OfType<PendingConnection>()).IsVisible);
@@ -3736,14 +3735,14 @@ public sealed class EditorTests(ITestOutputHelper output)
             var hwnd = ((HwndSource)PresentationSource.FromVisual(editor)!).Handle;
 
             Assert.True(property.Focus());
-            SendTab();
+            SendUnmodifiedTab(hwnd);
             window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
             Assert.False(popup.IsOpen);
 
             Assert.True(checkbox.Focus());
             Assert.Same(checkbox, Keyboard.FocusedElement);
             var viewport = (editor.ViewportLocation, editor.ViewportZoom);
-            SendTab();
+            SendUnmodifiedTab(hwnd);
             Assert.True(popup.IsOpen);
             window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
             Assert.True(search.IsKeyboardFocused, $"Focused: {Keyboard.FocusedElement}");
@@ -3753,12 +3752,6 @@ public sealed class EditorTests(ITestOutputHelper output)
                 SendMessage(keyboardHwnd, 0x0102 /* WM_CHAR */, letter, 1);
             Assert.Equal("multiply", search.Text);
             Assert.Equal(viewport, (editor.ViewportLocation, editor.ViewportZoom));
-
-            void SendTab()
-            {
-                SendMessage(hwnd, 0x0100 /* WM_KEYDOWN */, 0x09 /* VK_TAB */, 0x000F0001);
-                SendMessage(hwnd, 0x0101 /* WM_KEYUP */, 0x09 /* VK_TAB */, unchecked((int)0xC00F0001));
-            }
         }
         finally { window.Close(); }
     });
@@ -3859,7 +3852,7 @@ public sealed class EditorTests(ITestOutputHelper output)
             Assert.Equal(onOutput, output.IsPendingConnection);
 
             var popup = Assert.IsType<Popup>(window.FindName("NodePalette"));
-            Assert.True(RaiseEditorKey(origin, Key.Tab));
+            WithUnmodifiedInput(() => Assert.True(RaiseEditorKey(origin, Key.Tab)));
             Assert.False(popup.IsOpen);
             Assert.False(output.IsPendingConnection);
             if (!onOutput)
@@ -3994,13 +3987,13 @@ public sealed class EditorTests(ITestOutputHelper output)
             ResetCanvasViewport(editor);
             var output = BoundConnector(editor, node.Output);
             ClickCanvas(output);
-            Assert.True(RaiseEditorKey(output, Key.Tab));
+            WithUnmodifiedInput(() => Assert.True(RaiseEditorKey(output, Key.Tab)));
             Choose("sort", "Sort");
             Assert.False(output.IsPendingConnection);
             Assert.Empty(graph.Links);
             Assert.Contains(graph.Nodes, item => item.Definition.Id == "sort");
 
-            Assert.True(RaiseEditorKey(editor, Key.Tab));
+            WithUnmodifiedInput(() => Assert.True(RaiseEditorKey(editor, Key.Tab)));
             Choose("multiply", "Multiply");
             Assert.Contains(graph.Nodes, item => item.Definition.Id == "multiply");
             Assert.Empty(graph.Links);
@@ -4162,21 +4155,42 @@ public sealed class EditorTests(ITestOutputHelper output)
             MouseButton.Right => 2,
             _ => throw new ArgumentOutOfRangeException(nameof(button))
         };
-        var keys = new byte[256];
-        Assert.True(GetKeyboardState(keys));
-        keys[key] = pressed ? (byte)0x80 : (byte)0;
-        Assert.True(SetKeyboardState(keys));
-        var args = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, button)
-            { RoutedEvent = pressed ? Mouse.PreviewMouseDownEvent : Mouse.PreviewMouseUpEvent };
-        Assert.Equal(pressed ? MouseButtonState.Pressed : MouseButtonState.Released, args.ButtonState);
-        target.RaiseEvent(args);
-        if (!args.Handled)
+        WithUnmodifiedInput(() =>
         {
-            args.RoutedEvent = pressed ? Mouse.MouseDownEvent : Mouse.MouseUpEvent;
+            var args = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, button)
+                { RoutedEvent = pressed ? Mouse.PreviewMouseDownEvent : Mouse.PreviewMouseUpEvent };
+            Assert.Equal(pressed ? MouseButtonState.Pressed : MouseButtonState.Released, args.ButtonState);
             target.RaiseEvent(args);
-        }
+            if (!args.Handled)
+            {
+                args.RoutedEvent = pressed ? Mouse.MouseDownEvent : Mouse.MouseUpEvent;
+                target.RaiseEvent(args);
+            }
+        }, key, pressed);
         if (Mouse.Captured is null)
             ReleaseCapture();
+    }
+
+    private static void SendUnmodifiedTab(nint hwnd) => WithUnmodifiedInput(() =>
+    {
+        SendMessage(hwnd, 0x0100 /* WM_KEYDOWN */, 0x09 /* VK_TAB */, 0x000F0001);
+        SendMessage(hwnd, 0x0101 /* WM_KEYUP */, 0x09 /* VK_TAB */, unchecked((int)0xC00F0001));
+    });
+
+    private static void WithUnmodifiedInput(Action dispatch, int button = 0, bool pressed = false)
+    {
+        var original = new byte[256];
+        Assert.True(GetKeyboardState(original));
+        // Keep the simulated button state between events, but never inherit physical modifiers.
+        if (button != 0)
+            original[button] = pressed ? (byte)0x80 : (byte)0;
+        var input = (byte[])original.Clone();
+        Array.Clear(input, 0x10 /* VK_SHIFT */, 3); // Shift, Control, Alt
+        Array.Clear(input, 0x5B /* VK_LWIN */, 2);
+        Array.Clear(input, 0xA0 /* VK_LSHIFT */, 6); // Left/right Shift, Control, Alt
+        Assert.True(SetKeyboardState(input));
+        try { dispatch(); }
+        finally { Assert.True(SetKeyboardState(original)); }
     }
 
 
@@ -5480,7 +5494,7 @@ public sealed class EditorTests(ITestOutputHelper output)
             var preview = Assert.IsType<ToggleButton>(window.FindName("PreviewPaneToggle"));
             var terminal = Assert.IsType<ToggleButton>(window.FindName("TerminalPaneToggle"));
             var previewBody = Assert.IsAssignableFrom<FrameworkElement>(window.FindName("PreviewPaneBody"));
-            var terminalBody = Assert.IsType<TextBox>(window.FindName("TerminalOutput"));
+            var terminalBody = Assert.IsType<RichTextBox>(window.FindName("TerminalOutput"));
             var size = new Size(430, 460);
             Layout();
             Assert.True(preview.IsChecked == true);
@@ -5573,7 +5587,7 @@ public sealed class EditorTests(ITestOutputHelper output)
         try
         {
             window.OpenProjects([path]);
-            var terminal = Assert.IsType<TextBox>(window.FindName("TerminalOutput"));
+            var terminal = Assert.IsType<RichTextBox>(window.FindName("TerminalOutput"));
             Assert.True(terminal.IsReadOnly);
             var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
             var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
@@ -5584,15 +5598,15 @@ public sealed class EditorTests(ITestOutputHelper output)
             preview.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             PumpUntil(window.Dispatcher, () => list.Items.Cast<PreviewRow>().Any(row => row.Name == "one.txt"));
             Assert.False(File.Exists(copied));
-            Assert.Empty(terminal.Text);
+            Assert.Empty(TerminalText(terminal));
 
             editor.SelectedItem = null;
             Assert.Null(editor.SelectedItem);
             run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-            PumpUntil(window.Dispatcher, () => terminal.Text.Contains("Run finished", StringComparison.Ordinal));
+            PumpUntil(window.Dispatcher, () => TerminalText(terminal).Contains("Run finished", StringComparison.Ordinal));
             Assert.Equal("actual input", File.ReadAllText(copied));
             Assert.Equal("original destination", File.ReadAllText(Path.Combine(output.FullName, "existing.txt")));
-            var report = terminal.Text;
+            var report = TerminalText(terminal);
             Assert.Contains("Copy (node 2): 1 copied.", report);
             Assert.Contains("Copy (node 2): Skipped:", report);
             Assert.Contains("existing.txt", report);
@@ -5601,27 +5615,27 @@ public sealed class EditorTests(ITestOutputHelper output)
             editor.SelectedItem = editor.Items[0];
             preview.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             PumpUntil(window.Dispatcher, () => list.Items.Cast<PreviewRow>().Any(row => row.Name == "one.txt"));
-            Assert.Equal(report, terminal.Text);
+            Assert.Equal(report, TerminalText(terminal));
             var tabs = Assert.IsType<ListBox>(window.FindName("ProjectTabs"));
             var active = tabs.SelectedIndex;
             ClickAction(window, "New");
-            Assert.Empty(terminal.Text);
+            Assert.Empty(TerminalText(terminal));
             tabs.SelectedIndex = active;
-            Assert.Equal(report, terminal.Text);
+            Assert.Equal(report, TerminalText(terminal));
             var toggle = Assert.IsType<ToggleButton>(window.FindName("TerminalPaneToggle"));
             toggle.IsChecked = false;
             toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             toggle.IsChecked = true;
             toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-            Assert.Equal(report, terminal.Text);
+            Assert.Equal(report, TerminalText(terminal));
 
             run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-            Assert.Equal(clearTerminal ? "" : report, terminal.Text);
-            PumpUntil(window.Dispatcher, () => terminal.Text.Length > (clearTerminal ? 0 : report.Length));
-            var nextReport = clearTerminal ? terminal.Text : terminal.Text[report.Length..];
+            Assert.Equal(clearTerminal ? "" : report, TerminalText(terminal));
+            PumpUntil(window.Dispatcher, () => TerminalText(terminal).Length > (clearTerminal ? 0 : report.Length));
+            var nextReport = clearTerminal ? TerminalText(terminal) : TerminalText(terminal)[report.Length..];
             Assert.DoesNotContain("Copy (node 2): 1 copied.", nextReport);
             Assert.Contains("Run finished", nextReport);
-            Assert.Contains("Terminal warning text", terminal.Text);
+            Assert.Contains("Terminal warning text", TerminalText(terminal));
         }
         finally
         {
@@ -6123,6 +6137,18 @@ public sealed class EditorTests(ITestOutputHelper output)
             Path = System.IO.Path.Combine(_folder.FullName, "admin-request with spaces.ndir");
             if (feature == "Open With")
                 Assert.True(graph.Connect(source.Output, graph.Add("open-with").Input));
+            if (feature == "Run Tool")
+            {
+                var tool = graph.Add("run-tool");
+                var runtime = new DirectoryInfo(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory());
+                var app = System.IO.Path.Combine(runtime.Parent!.Parent!.Parent!.FullName, "dotnet.exe");
+                tool.Fields.Single(field => field.Definition.Id == "expression").Value = $"\"{app}\" --version";
+                Assert.True(graph.Connect(source.Output, tool.Input));
+                File.WriteAllText(System.IO.Path.Combine(input.FullName, "second.txt"), "second row");
+                var later = graph.Add("copy");
+                later.Value = System.IO.Path.Combine(_folder.FullName, "later");
+                Assert.True(graph.Connect(source.Output, later.Input));
+            }
             ProjectFile.Save(Path, graph, new(Autosave: true, FitOnOpen: false), _folder.FullName);
             var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path))!;
             json["options"]!["runAsAdministrator"] = true;
@@ -6132,7 +6158,7 @@ public sealed class EditorTests(ITestOutputHelper output)
         internal static void Run(MainWindow window) =>
             Assert.IsType<Button>(window.FindName("RunProjectButton")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
 
-        internal string Terminal(MainWindow window) => Assert.IsType<TextBox>(window.FindName("TerminalOutput")).Text;
+        internal string Terminal(MainWindow window) => TerminalText(Assert.IsType<RichTextBox>(window.FindName("TerminalOutput")));
 
         internal void RunWithConsent(MainWindow window, string title, bool approve, Action? inspect = null) =>
             ChooseInDialog(window, title, "admin-request", approve, () => Run(window), inspect);
@@ -6434,7 +6460,7 @@ public sealed class EditorTests(ITestOutputHelper output)
                     Assert.NotNull(Assert.IsType<Image>(caption.FindName("ApplicationIcon")).Source);
                     Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(caption.FindName("TitleText")).FontWeight);
                     var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
-                    Assert.Equal("NodeDir version 0.0.040", message.Text);
+                    Assert.Equal("NodeDir version 0.0.041", message.Text);
                     Assert.Equal(FontWeights.Normal, message.FontWeight);
                     var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
                     Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);
@@ -7200,6 +7226,628 @@ public sealed class EditorTests(ITestOutputHelper output)
         var peer = new System.Windows.Automation.Peers.ButtonAutomationPeer(button);
         Assert.IsAssignableFrom<System.Windows.Automation.Provider.IInvokeProvider>(peer).Invoke();
     }
+
+    [Fact]
+    public Task ElevatedRunToolStillRequiresSeparateConsent() => RunOnSta(() =>
+    {
+        using var fixture = new AdministratorRunFixture("Run Tool");
+        var window = StartAdministratorFixture(true, []);
+        try
+        {
+            window.OpenProjects([fixture.Path]);
+            AdministratorRunFixture.ChooseInDialog(window, "Allow Run Tool", "admin-request", approve: false,
+                () => AdministratorRunFixture.Run(window));
+            Assert.Contains("Run Tool was not approved", fixture.Terminal(window));
+            Assert.False(File.Exists(fixture.Copied));
+        }
+        finally { window.Close(); }
+    });
+
+    [Theory]
+    [InlineData(false, 740, false)]
+    [InlineData(false, 740, true)]
+    [InlineData(false, 5, false)]
+    [InlineData(true, 740, false)]
+    [InlineData(true, 0, false)]
+    public Task RunToolOnlyHandsOffAnUnelevatedStartFailure740(bool elevated, int startError, bool acceptTransfer) => RunOnSta(() =>
+    {
+        using var fixture = new AdministratorRunFixture("Run Tool");
+        var attemptedUac = new TaskCompletionSource<ProcessStartInfo>();
+        var toolAttempts = 0;
+        var uacAttempts = 0;
+        var elevation = new RunElevation(elevated, () => typeof(MainWindow).Assembly.Location.Replace(".dll", ".exe"), start =>
+        {
+            Interlocked.Increment(ref uacAttempts);
+            attemptedUac.TrySetResult(start);
+            if (!acceptTransfer) throw new System.ComponentModel.Win32Exception(1223);
+        });
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences(), runElevation: elevation, runToolStart: start =>
+        {
+            Interlocked.Increment(ref toolAttempts);
+            Assert.False(start.UseShellExecute);
+            Assert.Equal(["--version"], start.ArgumentList);
+            if (startError != 0) throw new System.ComponentModel.Win32Exception(startError);
+            return Process.Start(start);
+        });
+        try
+        {
+            window.OpenProjects([fixture.Path]);
+            var graph = window.DataContext;
+            var later = Path.Combine(Path.GetDirectoryName(fixture.Path)!, "later");
+            DispatcherOperation? administrator = null;
+            fixture.RunWithConsent(window, "Allow Run Tool", approve: true, inspect: () =>
+            {
+                if (elevated)
+                    administrator = window.Dispatcher.InvokeAsync(() =>
+                        AdministratorRunFixture.ChooseInDialog(window, "Run project as administrator", "admin-request",
+                            approve: true, invoke: () => { }), DispatcherPriority.ApplicationIdle);
+            });
+            administrator?.Task.GetAwaiter().GetResult();
+
+            var needsUac = !elevated && startError == 740;
+            if (needsUac && acceptTransfer)
+            {
+                PumpUntil(window.Dispatcher, () => attemptedUac.Task.IsCompleted);
+                var start = attemptedUac.Task.GetAwaiter().GetResult();
+                Assert.Equal("runas", start.Verb);
+                Assert.True(start.UseShellExecute);
+                Assert.Equal("NodeDir.Desktop.exe", Path.GetFileName(start.FileName));
+                Assert.Equal(fixture.Path, start.ArgumentList[1]);
+                Assert.Contains("Start Run manually", fixture.Terminal(window));
+                var child = RunOnSta(() =>
+                {
+                    var editor = StartAdministratorFixture(true, start.ArgumentList.ToArray());
+                    try
+                    {
+                        Assert.Equal(4, Assert.IsType<WorkflowGraph>(editor.DataContext).Nodes.Count);
+                        Assert.Contains("Start Run manually", fixture.Terminal(editor));
+                        Assert.False(Directory.Exists(later));
+                    }
+                    finally { editor.Close(); }
+                });
+                PumpUntil(window.Dispatcher, () => child.IsCompleted);
+                child.GetAwaiter().GetResult();
+                Assert.NotSame(graph, window.DataContext);
+            }
+            else
+            {
+                var status = needsUac ? "Windows elevation was declined" : startError == 740 ? "already elevated" : "Run finished";
+                PumpUntil(window.Dispatcher, () => fixture.Terminal(window).Contains(status));
+                Assert.Same(graph, window.DataContext);
+                if (needsUac) Assert.Contains("Start Run manually", fixture.Terminal(window));
+            }
+            Assert.Equal(needsUac ? 1 : 0, uacAttempts);
+            Assert.Equal(startError == 740 ? 1 : 2, toolAttempts);
+            Assert.Equal("test bytes", File.ReadAllText(fixture.Copied));
+            Assert.Equal(startError != 740, Directory.Exists(later));
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public Task RunToolShellConsentShowsTheExactPowerShellScriptBeforeEffects() => RunOnSta(() =>
+    {
+        using var fixture = new AdministratorRunFixture("Run Tool");
+        var (graph, options) = ProjectFile.Load(fixture.Path);
+        var folder = Path.GetDirectoryName(fixture.Path)!;
+        var tool = Assert.Single(graph.Nodes, node => node.Definition.Id == "run-tool");
+        const string script = "& { Write-Output 'desktop-shell & literal' } | ForEach-Object { $_ }";
+        tool.Fields.Single(field => field.Definition.Id == "expression").Value = script;
+        tool.Fields.Single(field => field.Definition.Id == "use-shell").Checked = true;
+        ProjectFile.Save(fixture.Path, graph, options, folder);
+        var attempts = 0;
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences(), runToolStart: start =>
+        {
+            Interlocked.Increment(ref attempts);
+            Assert.Equal(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"), start.FileName);
+            Assert.Equal(folder, start.WorkingDirectory);
+            Assert.Equal(["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand"], start.ArgumentList.Take(4));
+            var executed = System.Text.Encoding.Unicode.GetString(Convert.FromBase64String(start.ArgumentList[4]));
+            Assert.Equal("[System.Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);\n" + script, executed);
+            return Process.Start(start);
+        });
+        try
+        {
+            window.OpenProjects([fixture.Path]);
+            fixture.RunWithConsent(window, "Allow Run Tool PowerShell Commands", approve: false, inspect: Inspect);
+            Assert.Contains("PowerShell commands were not approved", fixture.Terminal(window));
+            Assert.False(File.Exists(fixture.Copied));
+            Assert.Equal(0, attempts);
+
+            fixture.RunWithConsent(window, "Allow Run Tool PowerShell Commands", approve: true, inspect: Inspect);
+            PumpUntil(window.Dispatcher, () => fixture.Terminal(window).Contains("Run finished"));
+            Assert.Contains("desktop-shell & literal", fixture.Terminal(window));
+            Assert.Equal(2, attempts);
+            Assert.Equal("test bytes", File.ReadAllText(fixture.Copied));
+
+            void Inspect()
+            {
+                var handle = new WindowInteropHelper(window).EnsureHandle();
+                var dialog = ModalTestWindow.GetMessageDialog(window, handle);
+                Assert.Contains(script, Assert.IsType<TextBlock>(dialog.FindName("MessageText")).Text, StringComparison.Ordinal);
+                Assert.False(File.Exists(fixture.Copied));
+            }
+        }
+        finally { window.Close(); }
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RunToolTerminalKeepsOutputFromIndependentCursors(bool nextInvocation)
+    {
+        var output = new ToolTerminalOutput();
+        var first = new object();
+        var cr = Environment.NewLine[0];
+        if (nextInvocation)
+        {
+            output.Append(first, "\x1b[31mfirst file (no newline)\x1b[", false);
+            output.Append(new object(), $"{cr}second\x1b[K\n", false);
+            Assert.Equal(new[] { "first file (no newline)", "second" }, output.Lines.Select(line => line.GetText()));
+            Assert.All(output.Lines[0].Cells, cell => Assert.NotNull(cell.Foreground));
+            Assert.All(output.Lines[1].Cells, cell => Assert.Null(cell.Foreground));
+        }
+        else
+        {
+            output.Append(first, $"stdout marker{cr}", false);
+            output.Append(first, "stderr marker" + Environment.NewLine, true);
+            output.Append(first, "\n", false);
+            Assert.Equal(new[] { "stdout marker", "stderr marker" }, output.Lines.Select(line => line.GetText()));
+        }
+    }
+
+    [Theory]
+    [InlineData("A\tB\u000d\x1b[2G", "X\n", "AX      B")]
+    [InlineData("A\tB\u000d", "X\n", "X       B")]
+    [InlineData("A\t\tB\u000d\x1b[10G", "X\n", "A        X      B")]
+    [InlineData("A\tB\u000d\x1b[4C", "\x1b[K\n", "A   ")]
+    [InlineData("A\tB\u000d\x1b[8C", "\x1b[6D\x1b[1K\n", "        B")]
+    [InlineData("A\tB\u000d", "\n", "A\tB")]
+    [InlineData("A\tB\u000d", "\x1b[2G\t\n", "A\tB")]
+    [InlineData("ABCDEFGHIZ\u000d", "\tX\n", "ABCDEFGHXZ")]
+    [InlineData(" \tA\t", "\x1b[31m \u000d\n", " \tA\t ")]
+    [InlineData("e", "\u0301\bX\n", "X")]
+    [InlineData("e\u0301B\u000d\x1b[2G", "X\n", "e\u0301X")]
+    [InlineData("e\u0301B\u000d", "\x1b[K\n", "")]
+    [InlineData("A界B\u000d\x1b[3G", "X\n", "A XB")]
+    [InlineData("A界B\u000d\x1b[3G", "\x1b[K\n", "A ")]
+    [InlineData("A界B\u000d\x1b[2G", "\x1b[1K\n", "   B")]
+    [InlineData("A界\tB\u000d\x1b[4G", "X\n", "A界X    B")]
+    [InlineData("A\tB\u000d\x1b[2G", "\x1b[2KX\n", " X")]
+    [InlineData("A\t❤", "\uFE0F\n", "A\t❤️")]
+    [InlineData("👩\u200d", "💻B\u000d\x1b[3GX\n", "👩\u200d💻X")]
+    [InlineData("🟢B\u000d", "\x1b[3GX\n", "🟢X")]
+    public void RunToolTerminalRedrawUsesVisualColumns(string first, string second, string expected)
+    {
+        var output = new ToolTerminalOutput();
+        var invocation = new object();
+        Assert.Null(output.Append(invocation, first, false));
+        Assert.Equal(0, output.Append(invocation, second, false));
+        var line = Assert.Single(output.Lines);
+        Assert.True(line.Terminated);
+        Assert.Equal(expected, line.GetText());
+    }
+
+    [Fact]
+    public void RunToolTerminalRedrawPreservesSurrogateSplitAcrossChunks()
+    {
+        const string text = "A\U00010400B";
+        var output = new ToolTerminalOutput();
+        var invocation = new object();
+        Assert.Null(output.Append(invocation, "\x1b[31m" + text[..2], false));
+        Assert.Equal("A", Assert.Single(output.Lines).GetText());
+        Assert.Null(output.Append(invocation, "e\u0301\n", true));
+        Assert.Equal(0, output.Append(invocation, text[2..] + "\u000d\x1b[3G\x1b[0mX\n", false));
+        Assert.Equal(new[] { "A\U00010400X", "e\u0301" }, output.Lines.Select(line => line.GetText()));
+        Assert.NotNull(output.Lines[0].Cells[1].Foreground);
+        Assert.Null(output.Lines[0].Cells[2].Foreground);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task RunToolGroupsLiveMutedOutputUnderItsOwnStatus(bool killAfterStdout) => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-run-tool-");
+        var window = new MainWindow { ShowActivated = false, ShowInTaskbar = false, Left = -10000, Top = -10000 };
+        var release = Path.Combine(folder.FullName, "child-can-exit.flag");
+        var releaseSecond = Path.Combine(folder.FullName, "second-child-can-exit.flag");
+        var childPid = Path.Combine(folder.FullName, "child.pid");
+        try
+        {
+            var input = folder.CreateSubdirectory("input");
+            File.WriteAllLines(Path.Combine(input.FullName, "note.txt"), ["fixture marker"]);
+            var dotnetRoot = new DirectoryInfo(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory()).Parent!.Parent!.Parent!;
+            var application = Path.Combine(dotnetRoot.FullName, "dotnet.exe");
+            var fixture = typeof(NodeDir.RunToolFixture.Program).Assembly.Location;
+            var runtime = Path.ChangeExtension(typeof(EditorTests).Assembly.Location, ".runtimeconfig.json");
+            var graph = new WorkflowGraph();
+            var source = graph.Add(NodeKind.GoTo);
+            source.Value = input.FullName;
+            var copy = graph.Add("copy");
+            var copies = folder.CreateSubdirectory("copies");
+            copy.Value = copies.FullName;
+            Assert.True(graph.Connect(source.Output, copy.Input));
+            var tool = graph.Add("run-tool");
+            tool.Fields.Single(field => field.Definition.Id == "expression").Value = $"\"{application}\" exec --runtimeconfig \"{runtime}\" \"{fixture}\" \"{release}\" \"{childPid}\" {{FilesIn}}";
+            Assert.True(graph.Connect(copy.Output, tool.Input));
+            var secondTool = graph.Add("run-tool");
+            secondTool.Fields.Single(field => field.Definition.Id == "expression").Value = tool.Fields.Single(field => field.Definition.Id == "expression").Value.Replace(release, releaseSecond, StringComparison.Ordinal);
+            Assert.True(graph.Connect(copy.Output, secondTool.Input));
+            graph.Collapse([secondTool]);
+            var zip = graph.Add("zip");
+            zip.Value = Path.Combine(folder.FullName, "result.zip");
+            Assert.True(graph.Connect(copy.Output, zip.Input));
+            var project = Path.Combine(folder.FullName, "Run Tool.ndir");
+            ProjectFile.Save(project, graph, new(AutomaticPreview: true), folder.FullName);
+            window.Show();
+            window.OpenProject(project);
+            var active = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
+            var terminal = Assert.IsType<RichTextBox>(window.FindName("TerminalOutput"));
+            var message = Assert.IsType<TextBlock>(window.FindName("PreviewMessage"));
+            PumpUntil(window.Dispatcher, () => editor.Items.Contains(active.Nodes[2]));
+            editor.SelectedItem = active.Nodes[2];
+            Assert.IsType<MenuItem>(window.FindName("RunButton")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            PumpUntil(window.Dispatcher, () => message.Text.Contains("did not launch"));
+            Assert.Empty(window.OwnedWindows.OfType<MessageDialog>());
+            Assert.Empty(TerminalText(terminal));
+
+            Confirm(allow: false);
+            Assert.Contains("Run Tool was not approved", TerminalText(terminal));
+            Assert.DoesNotContain("[stdout fixture]", TerminalText(terminal));
+            var tabs = Assert.IsType<ListBox>(window.FindName("ProjectTabs"));
+            var original = tabs.SelectedIndex;
+            ClickAction(window, "New");
+            var other = tabs.SelectedIndex;
+            tabs.SelectedIndex = original;
+            Confirm(allow: true);
+            try
+            {
+                PumpUntil(window.Dispatcher, () => TerminalText(terminal).Contains("starting progress"));
+                Assert.Equal("Run Tool (node 3): output\r\nstarting progress", TerminalText(terminal));
+                var toggle = Assert.IsType<ToggleButton>(window.FindName("TerminalPaneToggle"));
+                toggle.IsChecked = true;
+                toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                window.UpdateLayout();
+                AssertOriginalTerminalTypography(terminal);
+                Assert.False(tabs.IsEnabled);
+                File.WriteAllText(release + ".redraw", "release");
+                PumpUntil(window.Dispatcher, () => TerminalText(terminal).EndsWith("default!"));
+                Assert.Equal("Run Tool (node 3): output\r\n" + NodeDir.RunToolFixture.Program.RenderedProgress[..^2], TerminalText(terminal));
+                var muted = BrushAt(terminal, "default!");
+                Assert.True(BrushAt(terminal, "red").R > BrushAt(terminal, "red").G);
+                Assert.True(BrushAt(terminal, "bright").G > BrushAt(terminal, "bright").R);
+                Assert.True(BrushAt(terminal, "indexed").R > BrushAt(terminal, "indexed").G);
+                Assert.True(BrushAt(terminal, "rgb").B > BrushAt(terminal, "rgb").R);
+                Assert.Equal(muted, BrushAt(terminal, "default!"));
+                File.WriteAllText(release + ".line", "release");
+                PumpUntil(window.Dispatcher, () => TerminalText(terminal).Contains(NodeDir.RunToolFixture.Program.StdoutEnd));
+                Assert.EndsWith(NodeDir.RunToolFixture.Program.StandardOutput, TerminalText(terminal));
+                Assert.Equal(1, TerminalText(terminal).Split("[stdout fixture]", StringSplitOptions.None).Length - 1);
+                Assert.DoesNotContain("[stderr fixture]", TerminalText(terminal));
+                terminal.Width = 220;
+                window.UpdateLayout();
+                Assert.True(terminal.ExtentWidth > terminal.ViewportWidth);
+                terminal.Width = double.NaN;
+                if (killAfterStdout)
+                {
+                    using var child = Process.GetProcessById(int.Parse(File.ReadAllText(childPid), System.Globalization.CultureInfo.InvariantCulture));
+                    Assert.True(run.IsEnabled);
+                    Assert.Equal("Kill", System.Windows.Automation.AutomationProperties.GetName(run));
+                    InvokeButton(run);
+                    PumpUntil(window.Dispatcher, () => child.HasExited && TerminalText(terminal).Contains("Run stopped."));
+                    Assert.DoesNotContain("[stderr fixture]", TerminalText(terminal));
+                    Assert.Equal("Run Tool (node 3): output" + Environment.NewLine + NodeDir.RunToolFixture.Program.RenderedProgress +
+                        NodeDir.RunToolFixture.Program.StandardOutput + Environment.NewLine + "Run stopped." + Environment.NewLine,
+                        TerminalText(terminal));
+                    return;
+                }
+            }
+            finally { File.WriteAllText(release, "release"); }
+            var fixtureText = NodeDir.RunToolFixture.Program.RenderedProgress + NodeDir.RunToolFixture.Program.StandardOutput + Environment.NewLine + NodeDir.RunToolFixture.Program.StandardError;
+            try
+            {
+                PumpUntil(window.Dispatcher, () => TerminalText(terminal).EndsWith(NodeDir.RunToolFixture.Program.StderrEnd));
+                Assert.Equal("Run Tool (node 3): output" + Environment.NewLine + fixtureText, TerminalText(terminal));
+            }
+            finally { File.WriteAllText(release + ".finish", "release"); }
+            try
+            {
+                File.WriteAllText(releaseSecond + ".redraw", "release");
+                File.WriteAllText(releaseSecond + ".line", "release");
+                PumpUntil(window.Dispatcher, () => TerminalText(terminal).Contains("Subnet (node 4) / Run Tool (node 1): output") &&
+                    TerminalText(terminal).EndsWith(NodeDir.RunToolFixture.Program.StdoutEnd));
+                Assert.Equal(2, TerminalText(terminal).Split("[stdout fixture]", StringSplitOptions.None).Length - 1);
+                Assert.Equal(1, TerminalText(terminal).Split("[stderr fixture]", StringSplitOptions.None).Length - 1);
+            }
+            finally
+            {
+                File.WriteAllText(releaseSecond, "release");
+                File.WriteAllText(releaseSecond + ".finish", "release");
+            }
+            PumpUntil(window.Dispatcher, () => TerminalText(terminal).Contains("Run finished with errors."));
+            var report = TerminalText(terminal);
+            Assert.StartsWith("Copy (node 2): 1 copied." + Environment.NewLine + "Run Tool (node 3): 0 succeeded." + Environment.NewLine +
+                fixtureText + Environment.NewLine + "Run Tool (node 3): Failed:", report);
+            const string second = "Subnet (node 4) / Run Tool (node 1): ";
+            Assert.Contains(second + "0 succeeded." + Environment.NewLine + fixtureText + Environment.NewLine + second + "Failed:", report);
+            Assert.EndsWith("Zip (node 5): 1 created.\r\nRun finished with errors.\r\n", report);
+            Assert.Contains("exit code 7", report);
+            Assert.Equal(2, report.Split("[stdout fixture]", StringSplitOptions.None).Length - 1);
+            Assert.Equal(2, report.Split("[stderr fixture]", StringSplitOptions.None).Length - 1);
+            var status = BrushAt(terminal, "0 succeeded.");
+            var output = BrushAt(terminal, "[stdout fixture]");
+            Assert.True(output.ScR < status.ScR);
+            Assert.Equal(output, BrushAt(terminal, "[stderr fixture]"));
+            Assert.Equal(output, BrushAt(terminal, "default!"));
+            Assert.Equal(status, BrushAt(terminal, "Zip (node 5)"));
+
+            tabs.SelectedIndex = other;
+            Assert.Empty(TerminalText(terminal));
+            tabs.SelectedIndex = original;
+            Assert.Equal(report, TerminalText(terminal));
+            Assert.Equal(output, BrushAt(terminal, "[stdout fixture]"));
+
+            void Confirm(bool allow)
+            {
+                var owner = new WindowInteropHelper(window).EnsureHandle();
+                var inspect = window.Dispatcher.InvokeAsync(() =>
+                {
+                    var dialog = ModalTestWindow.GetMessageDialog(window, owner);
+                    try
+                    {
+                        Assert.Equal("Allow Run Tool", dialog.Title);
+                        Assert.Contains(application, Assert.IsType<TextBlock>(dialog.FindName("MessageText")).Text);
+                        Assert.True(Assert.IsType<Button>(dialog.FindName("CancelAction")).IsDefault);
+                        if (allow)
+                            Assert.IsType<Button>(dialog.FindName("PrimaryAction")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                    }
+                    finally { if (dialog.IsVisible) dialog.Close(); }
+                }, DispatcherPriority.ApplicationIdle);
+                run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                Assert.True(inspect.Task.IsCompleted);
+                inspect.Task.GetAwaiter().GetResult();
+            }
+        }
+        finally
+        {
+            try
+            {
+                // Unblock both invocations even when an assertion fails before their next gate.
+                foreach (var gate in new[] { release, releaseSecond })
+                    foreach (var suffix in new[] { ".redraw", ".line", "", ".finish" })
+                        File.WriteAllText(gate + suffix, "release");
+                if (window.FindName("RunProjectButton") is Button run)
+                    PumpUntil(window.Dispatcher, () => System.Windows.Automation.AutomationProperties.GetName(run) == "Run");
+            }
+            finally
+            {
+                window.Close();
+                folder.Delete(recursive: true);
+            }
+        }
+    });
+
+    [Fact]
+    public Task RunToolTerminalRetainsScopedIterationHeadersOnKill() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-scoped-tool-");
+        var completed = Path.Combine(folder.FullName, "completed");
+        var blocked = Path.Combine(folder.FullName, "blocked");
+        var launches = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences(), runToolStart: start =>
+        {
+            var first = launches.IsEmpty;
+            launches.Enqueue(Path.GetFileName(start.ArgumentList[^1]));
+            if (!first) start.ArgumentList[4] = blocked;
+            return Process.Start(start);
+        }) { ShowActivated = false, ShowInTaskbar = false, Left = -10000, Top = -10000 };
+        try
+        {
+            foreach (var suffix in new[] { ".redraw", ".line" })
+                File.WriteAllText(completed + suffix, "release");
+            var input = folder.CreateSubdirectory("input");
+            File.WriteAllText(Path.Combine(input.FullName, "first.txt"), "first");
+            File.WriteAllText(Path.Combine(input.FullName, "second.txt"), "second");
+            var application = Path.Combine(new DirectoryInfo(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory()).Parent!.Parent!.Parent!.FullName, "dotnet.exe");
+            var fixture = typeof(NodeDir.RunToolFixture.Program).Assembly.Location;
+            var runtime = Path.ChangeExtension(typeof(EditorTests).Assembly.Location, ".runtimeconfig.json");
+            var pid = Path.Combine(folder.FullName, "child.pid");
+            var expression = $"\"{application}\" exec --runtimeconfig \"{runtime}\" \"{fixture}\" \"{completed}\" \"{pid}\" {{FilesIn}}";
+            var graph = new WorkflowGraph();
+            var start = graph.AddLoop(NodePaletteCatalog.ForEachFile, default);
+            var end = graph.Nodes[2];
+            var source = graph.Add(NodeKind.GoTo);
+            source.Value = input.FullName;
+            var tool = graph.AddSaved(new(GraphPorts.Subnet, 0, 0, new(), Name: "Process File", Network: new(
+            [
+                new("run-tool", 0, 0, new() { ["expression"] = expression }),
+                new(GraphPorts.Input, 0, 0, new(), Port: new("files-in", "Files In", PortType.Files)),
+                new(GraphPorts.Output, 0, 0, new(), Port: new("files", "Files", PortType.Files))
+            ], [new(1, 0, GraphPorts.Boundary, NodeDefinition.FilesPort), new(0, 2, NodeDefinition.FilesPort, GraphPorts.Boundary)])), default);
+            Assert.True(graph.Connect(source.Output, start.Input));
+            Assert.True(graph.Connect(start.Output, tool.Input));
+            Assert.True(graph.Connect(tool.Output, end.Input));
+            var project = Path.Combine(folder.FullName, "Scoped Tool.ndir");
+            ProjectFile.Save(project, graph, new(AutomaticPreview: false), folder.FullName);
+            window.Show();
+            window.OpenProject(project);
+            var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
+            var terminal = Assert.IsType<RichTextBox>(window.FindName("TerminalOutput"));
+            AdministratorRunFixture.ChooseInDialog(window, "Allow Run Tool", "Scoped Tool", approve: true, () => InvokeButton(run));
+            PumpUntil(window.Dispatcher, () => TerminalText(terminal).EndsWith(NodeDir.RunToolFixture.Program.StdoutEnd, StringComparison.Ordinal));
+            File.WriteAllText(completed, "release");
+            PumpUntil(window.Dispatcher, () => TerminalText(terminal).EndsWith(NodeDir.RunToolFixture.Program.StderrEnd, StringComparison.Ordinal));
+            File.WriteAllText(completed + ".finish", "release");
+            PumpUntil(window.Dispatcher, () => launches.Count == 2 && TerminalText(terminal).EndsWith("starting progress", StringComparison.Ordinal));
+            var live = TerminalText(terminal);
+            InvokeButton(run);
+            PumpUntil(window.Dispatcher, () => TerminalText(terminal).Contains("Run stopped."));
+            var names = launches.ToArray();
+            Assert.Equal(2, names.Length);
+            var expected = $"{Header(0)}\r\n{NodeDir.RunToolFixture.Program.RenderedProgress}";
+            Assert.StartsWith(expected, live);
+            Assert.EndsWith($"{Header(1)}\r\nstarting progress", live);
+            Assert.Equal(live + "\r\nRun stopped.\r\n", TerminalText(terminal));
+            Assert.Single(live.Split("[stdout fixture]", StringSplitOptions.None).Skip(1));
+            Assert.Single(live.Split("[stderr fixture]", StringSplitOptions.None).Skip(1));
+            var red = BrushAt(terminal, "red");
+            Assert.True(red.R > red.G);
+
+            string Header(int index) => $"For Each Out (node 3) / iteration {index} ({names[index]}) / Process File (node 5) / Run Tool (node 1): output";
+        }
+        finally
+        {
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
+    private static void AssertOriginalTerminalTypography(RichTextBox terminal)
+    {
+        var previous = new TextBox
+        {
+            Text = TerminalText(terminal), FontFamily = new("Consolas"), FontSize = 12, Padding = new(10, 8, 10, 8),
+            IsReadOnly = true, BorderThickness = new(0), TextWrapping = TextWrapping.NoWrap
+        };
+        var host = new Window { Content = previous, Width = 300, Height = 100, Left = -10000, Top = -10000, ShowActivated = false, ShowInTaskbar = false };
+        try
+        {
+            host.Show();
+            host.UpdateLayout();
+            CheckMetrics();
+        }
+        finally { host.Close(); }
+
+        void CheckMetrics()
+        {
+            var status = RunAt(terminal, "Run Tool (node 3)");
+            var output = RunAt(terminal, "starting progress");
+            foreach (var run in new[] { status, output })
+            {
+                Assert.Equal(previous.FontFamily.Source, run.FontFamily.Source);
+                Assert.Equal(previous.FontSize, run.FontSize);
+                Assert.Equal(previous.FontWeight, run.FontWeight);
+                Assert.Equal(previous.FontStretch, run.FontStretch);
+                Assert.Equal(previous.FontStyle, run.FontStyle);
+            }
+            Assert.Equal(previous.TextAlignment, Assert.IsType<Paragraph>(terminal.Document.Blocks.FirstBlock).TextAlignment);
+            var oldFirst = previous.GetRectFromCharacterIndex(0);
+            var oldSecond = previous.GetRectFromCharacterIndex(previous.Text.IndexOf("starting progress", StringComparison.Ordinal));
+            var newFirst = status.ContentStart.GetCharacterRect(LogicalDirection.Forward);
+            var newSecond = output.ContentStart.GetCharacterRect(LogicalDirection.Forward);
+            Assert.True(Math.Abs(oldFirst.X - newFirst.X) <= 0.5, $"Original origin {oldFirst}; rich origin {newFirst}.");
+            Assert.InRange(Math.Abs(oldFirst.Y - newFirst.Y), 0, 0.5);
+            Assert.InRange(Math.Abs(oldFirst.Height - newFirst.Height), 0, 0.5);
+            Assert.InRange(Math.Abs((oldSecond.Y - oldFirst.Y) - (newSecond.Y - newFirst.Y)), 0, 0.5);
+        }
+    }
+
+    private static Color BrushAt(RichTextBox terminal, string text) => Assert.IsType<SolidColorBrush>(RunAt(terminal, text).Foreground).Color;
+
+    private static Run RunAt(RichTextBox terminal, string text)
+    {
+        for (var position = terminal.Document.ContentStart; position is not null; position = position.GetNextContextPosition(LogicalDirection.Forward))
+            if (position.GetTextInRun(LogicalDirection.Forward).Contains(text, StringComparison.Ordinal))
+                return Assert.IsType<Run>(position.Parent);
+        throw new InvalidOperationException($"Could not find '{text}' in the Terminal document.");
+    }
+
+    private static string TerminalText(RichTextBox terminal) =>
+        new TextRange(terminal.Document.ContentStart, terminal.Document.ContentEnd).Text[..^2];
+
+    [Fact]
+    public Task RunToolPaletteAndDynamicControlsKeepTheFilesWireAndExpression() => RunOnSta(() =>
+    {
+        var window = new MainWindow { ShowActivated = false, Left = -10000, Top = -10000 };
+        try
+        {
+            window.Show();
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            var matches = Assert.IsType<ListBox>(window.FindName("NodeMatches"));
+            window.OpenNodePalette(new Point(290, 100));
+            Assert.IsType<TextBox>(window.FindName("NodeSearch")).Text = "Run Tool";
+            var entry = Assert.Single(matches.Items.Cast<object>().OfType<NodeDefinition>(), item => item.Name == "Run Tool");
+            var palette = new ContentPresenter { Content = entry, ContentTemplate = matches.ItemTemplate };
+            Arrange(palette);
+            var icon = Assert.IsType<DrawingImage>(window.FindResource("NodeIcon.run-tool"));
+            Assert.Same(icon, Assert.Single(VisualDescendants(palette).OfType<Image>()).Source);
+            ClickPaletteRow(matches, "Run Tool");
+            var tool = Assert.Single(graph.Nodes);
+            Assert.Same(tool.Input, Assert.Single(tool.Inputs));
+            Assert.Equal("Files In", tool.Input.Label);
+            Assert.Equal("Files", tool.Output.Label);
+            var expression = Assert.Single(tool.Fields, field => field.Definition.Id == "expression");
+            var useShell = Assert.Single(tool.Fields, field => field.Definition.Id == "use-shell");
+            Assert.False(useShell.Checked);
+            Assert.False(useShell.Definition.Connectable);
+            var add = FindButton("Add input");
+            var text = Assert.Single(VisualDescendants(editor).OfType<TextBox>(), box => box.IsVisible && box.DataContext == expression);
+            Assert.True(text.AcceptsReturn);
+            var shellToggle = Assert.Single(VisualDescendants(editor).OfType<CheckBox>(), check => check.IsVisible && check.DataContext == useShell);
+            Assert.Equal(false, shellToggle.IsChecked);
+            Assert.True(shellToggle.TranslatePoint(default, editor).Y >= text.TranslatePoint(new Point(0, text.ActualHeight), editor).Y);
+            Assert.Equal(HorizontalAlignment.Left, add.HorizontalAlignment);
+            var gap = add.TranslatePoint(default, editor).Y - shellToggle.TranslatePoint(new Point(0, shellToggle.ActualHeight), editor).Y;
+            Assert.True(gap >= 5, $"Expected room between Expression and the Add input hover area, got {gap}.");
+            Assert.Contains(VisualDescendants(editor).OfType<Image>(), image => ReferenceEquals(icon, image.Source));
+            var files = graph.Add(NodeKind.GoTo, new Point(45, 100));
+            Assert.True(graph.Connect(files.Output, tool.Input));
+            var filesWire = Assert.Single(graph.Links);
+            InvokeButton(add);
+            PumpUntil(window.Dispatcher, () => tool.InputPort("input-a") is not null);
+            var parameter = Assert.IsType<NodePort>(tool.InputPort("input-a"));
+            var value = graph.Add(NodeKind.Variable, new Point(45, 260));
+            Assert.True(graph.Connect(value.Output, parameter));
+            Assert.False(parameter.IsEditable);
+            InvokeButton(FindButton("Remove Input A"));
+            PumpUntil(window.Dispatcher, () => tool.InputPort("input-a") is null);
+            Assert.Same(filesWire, Assert.Single(graph.Links));
+            Assert.Same(filesWire.To, Assert.Single(tool.Inputs));
+            Assert.Same(expression, Assert.Single(tool.Fields, field => field.Definition.Id == "expression"));
+            Assert.True(FindButton("Add input").IsEnabled);
+            ClickAction(window, "Undo");
+            var restored = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var restoredTool = Assert.Single(restored.Nodes, node => node.Definition.Id == "run-tool");
+            Assert.Contains(restored.Links, link => link.To == restoredTool.InputPort("input-a"));
+            // Toggle through the actual WPF binding, then round-trip the saved graph.
+            var restoredShell = Assert.Single(restoredTool.Fields, field => field.Definition.Id == "use-shell");
+            PumpUntil(window.Dispatcher, () => VisualDescendants(editor).OfType<CheckBox>().Any(check => check.IsVisible && check.DataContext == restoredShell));
+            var restoredToggle = Assert.Single(VisualDescendants(editor).OfType<CheckBox>(), check => check.IsVisible && check.DataContext == restoredShell);
+            restoredToggle.SetCurrentValue(ToggleButton.IsCheckedProperty, true);
+            Assert.True(restoredShell.Checked);
+            var folder = Directory.CreateTempSubdirectory("nodedir-run-tool-shell-layout-");
+            try
+            {
+                var project = Path.Combine(folder.FullName, "shell.ndir");
+                ProjectFile.Save(project, restored, new(), folder.FullName);
+                var loadedTool = Assert.Single(ProjectFile.Load(project).Graph.Nodes, node => node.Definition.Id == "run-tool");
+                Assert.True(Assert.Single(loadedTool.Fields, field => field.Definition.Id == "use-shell").Checked);
+            }
+            finally { folder.Delete(recursive: true); }
+
+            Button FindButton(string name)
+            {
+                IEnumerable<Button> Matches() => VisualDescendants(editor).OfType<Button>().Where(button =>
+                    button.IsVisible && System.Windows.Automation.AutomationProperties.GetName(button) == name);
+                PumpUntil(window.Dispatcher, () => Matches().Any());
+                return Assert.Single(Matches());
+            }
+        }
+        finally
+        {
+            window.Dispatcher.BeginInvoke(() =>
+            {
+                var dialog = window.OwnedWindows.OfType<Window>().SingleOrDefault(item => item.IsVisible);
+                var discard = dialog is null ? null : VisualDescendants(dialog).OfType<Button>().SingleOrDefault(button => Equals(button.Content, "Discard and Quit"));
+                discard?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            });
+            window.Close();
+        }
+    });
 
     [Fact]
     public Task BuildStringControlsKeepTypedInputsStableAndUndoRetyping() => RunOnSta(() =>

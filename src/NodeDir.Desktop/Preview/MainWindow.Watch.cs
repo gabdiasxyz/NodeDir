@@ -23,6 +23,7 @@ public partial class MainWindow
     private readonly SemaphoreSlim _openWithPrompt = new(1, 1);
     private readonly Action<ProcessStartInfo>? _openWithStart;
     private volatile bool _awaitingRunConsent;
+    private bool _confirmingRunTool;
     private Task? _oneShotRun;
 
     private void ConfigureWatch()
@@ -44,7 +45,7 @@ public partial class MainWindow
 
     private async Task RunOrKill(ProjectTab tab)
     {
-        if (_closingDebug || _confirmingAdministratorRun || tab.DebugRestoring || tab.Closing || tab == _administratorTransferTab)
+        if (_closingDebug || _confirmingAdministratorRun || _confirmingRunTool || tab.DebugRestoring || tab.Closing || tab == _administratorTransferTab)
             return;
         if (tab.Watcher is { } active)
         {
@@ -58,6 +59,8 @@ public partial class MainWindow
             await RestoreDebug(tab);
             return;
         }
+        if (_openingAdministratorProject)
+            return;
         if (tab.Options.AutomaticallyClearTerminal)
             ClearTerminal(tab);
         if (_projects.Any(other => other != tab && other.Journal is not null))
@@ -71,6 +74,7 @@ public partial class MainWindow
         GraphData snapshot;
         string projectFolder;
         OpenWithAuthorization? openWith = null;
+        ApprovedRunTools? approvedTools = null;
         bool watching;
         try
         {
@@ -79,6 +83,59 @@ public partial class MainWindow
             projectFolder = ProjectFolder(tab);
             watching = WatchWorkflow.ContainsWatcher(snapshot);
             var hasOpenWith = OpenWithAuthorization.ContainsOpenWith(snapshot);
+            var revision = tab.Revision;
+            var project = tab.Path ?? tab.Name;
+            if (RunToolAuthorization.ContainsRunTool(snapshot))
+            {
+                var blocked = tab.Journal is not null ? "in Debug Mode" : watching ? "with Watch Folder" : null;
+                if (blocked is not null)
+                {
+                    var reason = $"Run Tool cannot run {blocked}. No workflow was started.";
+                    ReportErrors("Run", [reason]);
+                    AppendTerminalLine(tab, reason);
+                    return;
+                }
+                var executables = RunToolAuthorization.ConfiguredExecutables(snapshot);
+                var scripts = RunToolAuthorization.ConfiguredPowerShellCommands(snapshot);
+                var lines = Environment.NewLine;
+                _confirmingRunTool = true;
+                try
+                {
+                    if (executables.Count > 0)
+                    {
+                        var message = $"Allow this project to run these local executables once per input file?{lines}{project}{lines}{lines}" +
+                            string.Join(lines, executables) + lines + lines +
+                            "The programs can change files and otherwise act with your permissions. Only approve if you trust the programs and this project's arguments. Approval applies only to this Run.";
+                        if (!_runElevation.IsElevated)
+                            message += lines + lines +
+                                "If Windows requires administrator privileges to start a tool, Run stops and Windows can open the administrator editor. Run never restarts automatically.";
+                        if (!MessageDialog.OptIn(this, "Allow Run Tool", message, "Allow and Run"))
+                        {
+                            if (!_watchWindowClosed && _projects.Contains(tab))
+                                AppendTerminalLine(tab, "Run canceled: Run Tool was not approved.");
+                            return;
+                        }
+                        if (_watchWindowClosed || _active != tab || tab.Closing || tab == _administratorTransferTab)
+                            return;
+                    }
+                    if (scripts.Count > 0)
+                    {
+                        var commands = string.Join(lines + lines, scripts.Select((script, index) => $"Command {index + 1}:{lines}{script}"));
+                        var message = $"Allow Windows PowerShell to run these exact commands once per input file?{lines}{project}{lines}{lines}" +
+                            "PowerShell runs non-interactively from the project folder. Commands and programs resolved by the shell can change files and otherwise act with your permissions. Only approve if you trust this project and the commands it can resolve. Approval applies only to this Run." + lines + lines + commands;
+                        if (!MessageDialog.OptIn(this, "Allow Run Tool PowerShell Commands", message, "Allow and Run"))
+                        {
+                            if (!_watchWindowClosed && _projects.Contains(tab))
+                                AppendTerminalLine(tab, "Run canceled: PowerShell commands were not approved.");
+                            return;
+                        }
+                    }
+                }
+                finally { _confirmingRunTool = false; }
+                if (_watchWindowClosed || _active != tab || tab.Closing || tab == _administratorTransferTab)
+                    return;
+                approvedTools = new(executables, scripts);
+            }
             if (_runElevation.IsElevated && !PrepareAdministratorRun(tab, watching, hasOpenWith))
                 return;
             if (tab.Journal is null && hasOpenWith)
@@ -111,8 +168,15 @@ public partial class MainWindow
                 bool? ApproveResolved(string application, CancellationToken token) =>
                     ApproveResolvedApplication(tab, watching, application, token);
             }
+            if (approvedTools is not null && (revision != tab.Revision || project != (tab.Path ?? tab.Name) || tab.Journal is not null))
+            {
+                const string reason = "The project changed during confirmation. Review it and choose Run again.";
+                ReportErrors("Run", [reason]);
+                AppendTerminalLine(tab, reason);
+                return;
+            }
         }
-        catch (Exception error) when (IsDocumentError(error))
+        catch (Exception error) when (error is FormatException || IsDocumentError(error))
         {
             ReportError("Run", error);
             AppendTerminalLine(tab, $"Could not start project run: {error.Message}");
@@ -121,10 +185,13 @@ public partial class MainWindow
         tab.DebugPending = tab.Journal is not null;
         if (!watching)
         {
-            var run = RunOnceAsync(tab, snapshot, openWith, projectFolder);
+            var run = RunOnceAsync(tab, snapshot, openWith, projectFolder, approvedTools);
             _oneShotRun = run;
-            try { await run; }
+            bool requestElevation;
+            try { requestElevation = await run; }
             finally { if (_oneShotRun == run) _oneShotRun = null; }
+            if (requestElevation)
+                await OpenWithAdministratorPrivileges(tab);
             return;
         }
 

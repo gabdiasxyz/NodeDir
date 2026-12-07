@@ -268,6 +268,11 @@
         </DrawingImage.Drawing>
     </DrawingImage>
 
+    <DrawingImage x:Key="NodeIcon.run-tool">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1.5,2.5 H14.5 V13.5 H1.5 Z M1.5,5 H14.5 M5,7 L8,9.5 L5,12 M9.5,12 H12" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
     <DrawingImage x:Key="NodeIcon.check-application">
         <DrawingImage.Drawing>
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1.5,2.5 H14.5 V13.5 H1.5 Z M1.5,5 H14.5 M5,9 L7.5,11 L11,7.5" />
@@ -589,6 +594,7 @@
             <Trigger Property="Tag" Value="template:check-json-syntax"><Setter Property="Source" Value="{StaticResource NodeIcon.check-json-syntax}" /></Trigger>
             <Trigger Property="Tag" Value="replace-text"><Setter Property="Source" Value="{StaticResource NodeIcon.replace-text}" /></Trigger>
             <Trigger Property="Tag" Value="open-with"><Setter Property="Source" Value="{StaticResource NodeIcon.open-with}" /></Trigger>
+            <Trigger Property="Tag" Value="run-tool"><Setter Property="Source" Value="{StaticResource NodeIcon.run-tool}" /></Trigger>
 
             <Trigger Property="Tag" Value="check-application"><Setter Property="Source" Value="{StaticResource NodeIcon.check-application}" /></Trigger>
             <Trigger Property="Tag" Value="template:open-files-by-extension"><Setter Property="Source" Value="{StaticResource NodeIcon.open-files-by-extension}" /></Trigger>

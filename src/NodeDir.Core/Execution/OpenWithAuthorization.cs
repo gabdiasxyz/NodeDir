@@ -130,6 +130,12 @@ public sealed class OpenWithAuthorization
     private static void StartProcess(ProcessStartInfo start)
     {
         // Dispose the process handle only; the application keeps running independently.
-        using var process = Process.Start(start) ?? throw new InvalidOperationException("The application did not start.");
+        Process? launched;
+        if (OperatingSystem.IsWindows())
+        {
+            lock (WindowsProcessLaunch.Gate) launched = Process.Start(start);
+        }
+        else launched = Process.Start(start);
+        using var process = launched ?? throw new InvalidOperationException("The application did not start.");
     }
 }

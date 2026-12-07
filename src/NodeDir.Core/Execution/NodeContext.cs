@@ -10,6 +10,8 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
     internal (string Folder, string Key)? WatchPreviewFolder { get; init; }
     internal DebugFileJournal? Journal { get; init; }
     internal OpenWithAuthorization? OpenWith { get; init; }
+    internal RunToolAuthorization? RunTool { get; init; }
+    internal RunToolExecution? ToolExecution { get; init; }
     internal Action<string>? CheckWatchDestination { get; init; }
     public string DefaultFolder { get; } = defaultFolder;
     public string PathBase { get; } = pathBase;
@@ -85,10 +87,21 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
     internal bool HasSequence(string id) => StringTemplates.TryGetValue(id, out var parts) && ParameterReferences.HasSequence(parts);
     internal bool HasSequenceExpression(string id) => StringTemplates.TryGetValue(id, out var parts) &&
         ParameterReferences.HasExpression(parts) && ParameterReferences.HasSequence(parts);
+    private Dictionary<string, ParameterReferences.RowTemplate>? _seriesRowTemplates;
+
     internal string? ValueAt(string id, NodeResult selection, int row, int number)
     {
         if (!RowTemplates.TryGetValue(id, out var template))
-            return Value(id, number);
+        {
+            if (!SeriesInputs.TryGetValue(id, out var series))
+                return Value(id, number);
+            _seriesRowTemplates ??= new(StringComparer.Ordinal);
+            if (!_seriesRowTemplates.TryGetValue(id, out template))
+            {
+                template = new([new(ParameterReferences.PartKind.Row, id, series)]);
+                _seriesRowTemplates.Add(id, template);
+            }
+        }
         var target = new ValueRow(selection.Files[row], null)
         {
             IsPlaceholder = selection.IsPlaceholderAt(row), PlaceholderOccurrence = selection.PlaceholderAt(row)?.Occurrence,

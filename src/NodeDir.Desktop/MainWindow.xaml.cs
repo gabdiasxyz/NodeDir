@@ -40,10 +40,11 @@ public partial class MainWindow : Window
 
     internal MainWindow(WatchFolderPlaceholderPreferences preferences, string? shortcutPath = null,
         Action<ProcessStartInfo>? openWithStart = null, Action<string>? copyParameterName = null,
-        RunElevation? runElevation = null, string[]? startupArguments = null)
+        RunElevation? runElevation = null, string[]? startupArguments = null, Func<ProcessStartInfo, Process?>? runToolStart = null)
     {
         _watchFolderPlaceholderPreferences = preferences;
         _openWithStart = openWithStart;
+        _runToolStart = runToolStart;
         _runElevation = runElevation ?? RunElevation.ForCurrentProcess();
         _copyParameterName = copyParameterName ?? Clipboard.SetText;
         _shortcutPath = shortcutPath ?? DefaultShortcutPath;
@@ -373,18 +374,23 @@ public partial class MainWindow : Window
         var watcher = _active?.Watcher;
         UpdateDebugControls(_active);
         var canRun = _active is { DebugRestoring: false } && !_running && !CloseEditsLocked;
+        var canKillToolRun = _runToolRequest is { IsCancellationRequested: false } && !CloseEditsLocked;
         AutomaticPreviewToggle.IsEnabled = canRun && !_runElevation.IsElevated;
-        RunProjectButton.IsEnabled = canRun && watcher?.Stop.IsCancellationRequested != true;
         var undoing = _active?.DebugRestoring == true;
         var undo = !undoing && !_running && watcher is null && _active?.DebugPending == true;
-        RunProjectLabel.Text = undoing ? "Undoing…" : _running ? "Running…" : watcher is not null ? "Kill" : undo ? "Undo" : "Run";
+        RunProjectButton.IsEnabled = canKillToolRun || canRun && watcher?.Stop.IsCancellationRequested != true &&
+            (!_openingAdministratorProject || watcher is not null || undo);
+        RunProjectLabel.Text = undoing ? "Undoing…" : canKillToolRun ? "Kill" : _runToolRequest is not null ? "Stopping…" :
+            _running ? "Running…" : watcher is not null ? "Kill" : undo ? "Undo" : "Run";
         AutomationProperties.SetName(RunProjectButton, undoing ? "Undoing Debug Mode file operations" :
             undo ? "Undo Debug Mode file operations" : RunProjectLabel.Text);
         RunProjectButton.ToolTip = undoing ? "Restoring files changed by Debug Mode." :
             undo ? "Undo this project's Debug Mode file operations. Ctrl+Z only undoes graph edits." :
+            _runToolRequest is not null ? "Cancel this run and stop the active tool." :
             watcher is not null ? (_active?.Journal is null ? "Stop watching and cancel the current run." : "Stop watching and undo Debug Mode file operations.") :
+            _openingAdministratorProject ? "Wait for the administrator handoff before starting a Run." :
             "Execute the project and apply file operations.";
-        RunPlayIcon.Data = watcher is null ? RunPlayGeometry : RunStopGeometry;
+        RunPlayIcon.Data = watcher is null && _runToolRequest is null ? RunPlayGeometry : RunStopGeometry;
         RunPlayIcon.Visibility = undo || undoing ? Visibility.Collapsed : Visibility.Visible;
         RunUndoIcon.Visibility = undo || undoing ? Visibility.Visible : Visibility.Collapsed;
         var node = LastSelectedNode;

@@ -473,7 +473,7 @@ public static class ParameterReferences
             }
             return (node.Kind, id) switch
             {
-                ("compare", "condition") or (SplitNode.Id, SplitNode.Expression) => Grammar.Condition,
+                ("compare", "condition") or (SplitNode.Id, SplitNode.Expression) or (RunToolNode.Id, RunToolNode.Expression) => Grammar.Condition,
                 ("rename", "replacement") => Grammar.RenameReplacement,
                 ("regex-replace", "replacement") => Grammar.RegexReplacement,
                 ("rename", "value") or ("regex-replace" or "regex-match" or "regex", "pattern") => Grammar.RegexPattern,

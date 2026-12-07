@@ -29,10 +29,10 @@ public sealed class NodeCard : INotifyPropertyChanged
         LoopId = node.LoopId;
         LegacySplitExpressionInput = node.LegacySplitExpressionInput;
         _variableType = node.VariableType;
-        _hasConfigurablePorts = IsBuildString || Definition.Parameters.Any(p => p.TypeSelector is not null) ||
+        _hasConfigurablePorts = HasDynamicInputs || Definition.Parameters.Any(p => p.TypeSelector is not null) ||
             Definition.PrimaryInput?.ResolveType is not null || Definition.PrimaryOutput?.ResolveType is not null || Definition.ExtraOutputs?.Any(p => p.ResolveType is not null) == true;
         ConfigurePorts(node);
-        if (IsBuildString)
+        if (HasDynamicInputs)
             foreach (var field in Fields)
                 _buildStringFields.Add(field);
         SetParameters(node.Parameters);
@@ -50,9 +50,11 @@ public sealed class NodeCard : INotifyPropertyChanged
     private bool LegacySplitExpressionInput { get; }
     internal bool EncodedFolderPath { get; set; }
     public bool IsVariable => Definition.HasVariableOutput;
-    internal bool IsBuildString => Definition.Id == BuildStringNode.Id;
-    public bool CanAddInput => IsBuildString && Inputs.Count < BuildStringNode.MaxInputs;
-    public bool CanAddFirstInput => IsBuildString && Inputs.Count == 0;
+    internal bool HasDynamicInputs => BuildStringNode.HasDynamicInputs(Definition.Id);
+    public bool CanAddInput => HasDynamicInputs && BuildStringInputIndices().Count() < BuildStringNode.MaxInputs;
+    private bool CanAddFirstInput => HasDynamicInputs && !BuildStringInputIndices().Any();
+    public bool CanAddFirstInputAboveFields => Definition.Id == BuildStringNode.Id && CanAddFirstInput;
+    public bool CanAddFirstInputBelowFields => Definition.Id == RunToolNode.Id && CanAddFirstInput;
 
     internal bool CanInsertInputAfter(NodeField? field) => field is null ? CanAddFirstInput :
         CanAddInput && field.IsBuildStringInput && _fields.GetValueOrDefault(field.Definition.Id) == field;
@@ -85,7 +87,7 @@ public sealed class NodeCard : INotifyPropertyChanged
         RefreshBuildStringInputs(settings with { BuildStringInputOrder = BuildStringNode.ExplicitOrder(BuildStringInputIndices().Where(index => index != removed).ToArray()) });
     }
 
-    private IEnumerable<int> BuildStringInputIndices() => Inputs.Select(port => BuildStringNode.InputIndex(port.Id));
+    private IEnumerable<int> BuildStringInputIndices() => Inputs.Select(port => BuildStringNode.InputIndex(port.Id)).Where(index => index >= 0);
 
     private void RefreshBuildStringInputs(SavedNode settings)
     {
@@ -97,14 +99,14 @@ public sealed class NodeCard : INotifyPropertyChanged
         for (var i = 0; i < Fields.Count; i++)
             if (i == _buildStringFields.Count || Fields[i] != _buildStringFields[i])
                 _buildStringFields.Insert(i, Fields[i]);
-        foreach (var property in new[] { nameof(Fields), nameof(Inputs), nameof(CanAddInput), nameof(CanAddFirstInput) })
+        foreach (var property in new[] { nameof(Fields), nameof(Inputs), nameof(CanAddInput), nameof(CanAddFirstInputAboveFields), nameof(CanAddFirstInputBelowFields) })
             PropertyChanged?.Invoke(this, new(property));
     }
     public bool HasFileInput => PlainInputs.Count > 0;
     public bool HasOutput => Outputs.Count > 0;
     public bool HasPortRow => HasFileInput || HasOutput;
     public IReadOnlyList<NodeField> Fields { get; private set; } = [];
-    public IEnumerable<NodeField> VisibleFields => IsBuildString ? _buildStringFields : Definition.Id is ForEachInNode.Id or ForEachOutNode.Id
+    public IEnumerable<NodeField> VisibleFields => HasDynamicInputs ? _buildStringFields : Definition.Id is ForEachInNode.Id or ForEachOutNode.Id
         ? Fields.Where(setting => setting.Definition.Id != ForEachInNode.Type) : Fields;
     public IReadOnlyList<NodePort> Inputs { get; private set; } = [];
     public IReadOnlyList<NodePort> Outputs { get; private set; } = [];
@@ -171,7 +173,7 @@ public sealed class NodeCard : INotifyPropertyChanged
     internal SavedNode CaptureNode() => new(Definition.Id, Location.X, Location.Y, CaptureParameters(), VariableType, EncodedFolderPath,
         Network is null ? null : Definition.Name, Network?.CaptureData(), Boundary, TemplateId, LoopId)
         { LegacySplitExpressionInput = LegacySplitExpressionInput,
-            BuildStringInputOrder = IsBuildString ? BuildStringNode.ExplicitOrder(BuildStringInputIndices().ToArray()) : null };
+            BuildStringInputOrder = HasDynamicInputs ? BuildStringNode.ExplicitOrder(BuildStringInputIndices().ToArray()) : null };
     internal Dictionary<string, string> CaptureParameters() => Fields.ToDictionary(field => field.Definition.Id, field => field.Value);
     internal void SetParameters(IReadOnlyDictionary<string, string> values)
     {
@@ -183,13 +185,13 @@ public sealed class NodeCard : INotifyPropertyChanged
 
     internal void FieldEdited(NodeField field)
     {
-        if (!_initialized || !_hasConfigurablePorts || (IsBuildString && !field.HasChoices))
+        if (!_initialized || !_hasConfigurablePorts || (HasDynamicInputs && !field.HasChoices))
             return;
         var snapshot = CaptureNode();
         var changed = false;
         foreach (var parameter in GraphPorts.Describe(snapshot).Parameters)
             changed |= _fields[parameter.Id].SetType(parameter.Type,
-                (Definition.Id == "compare" || IsBuildString) && parameter.TypeSelector is not null);
+                (Definition.Id == "compare" || HasDynamicInputs) && parameter.TypeSelector is not null);
         foreach (var input in GraphPorts.Inputs(snapshot).Where(port => port.Parameter is null))
             changed |= InputPort(input.Id)!.SetType(input.Type);
         foreach (var output in GraphPorts.Outputs(snapshot))
@@ -219,8 +221,8 @@ public sealed class NodeField(NodeCard node, NodeParameter definition, NodePort?
     public string DisplayLabel => Definition.Label.ToUpperInvariant();
     public Func<string, Task<IReadOnlyList<string>>>? SuggestionSource { get; } = ParameterSuggestionSources.Resolve(definition.SuggestionSourceId);
     public bool ShowsConnector => Definition.Connectable || input is not null;
-    public bool IsBuildStringInput => node.IsBuildString && Definition.TypeSelector is not null;
-    public bool IsBuildStringType => node.IsBuildString && HasChoices;
+    public bool IsBuildStringInput => node.HasDynamicInputs && Definition.TypeSelector is not null;
+    public bool IsBuildStringType => node.HasDynamicInputs && HasChoices;
     public string AddInputName => $"Add after {Definition.Label}";
     public string RemoveInputName => $"Remove {Definition.Label}";
     public NodePort Port { get; } = input ?? new(node, definition.Id, definition.Type, Label: definition.Label,

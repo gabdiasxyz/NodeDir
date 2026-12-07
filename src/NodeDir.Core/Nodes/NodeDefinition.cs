@@ -47,6 +47,7 @@ public sealed record NodeDefinition(string Id, string Name, string Description,
 {
     internal Func<IReadOnlyDictionary<string, string>, string[]>? ReferencedInputs { get; init; }
     internal Func<SavedNode, IEnumerable<NodeParameter>>? AdditionalParameters { get; init; }
+    internal bool DynamicParametersAfterFields { get; init; }
     internal bool PrimaryOutputIsAbsolutePath { get; init; }
     internal bool PreviewOnlyParameters { get; init; }
     internal bool ReadsInputTypesOnly { get; init; }
