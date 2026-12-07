@@ -454,7 +454,11 @@ public partial class MainWindow : Window
             : node.Definition.Id == ReplaceTextNode.Id && result.Effect is { Succeeded: > 0 } overwrite
             ? $"{overwrite.Succeeded:N0} {(overwrite.Succeeded == 1 ? "file" : "files")} {(_runSummary is null ? "to overwrite on Run" : overwrite.Verb)}"
             : result.Notice is not null && result is { Scalar: null, Series: null, Files.Count: 0, Groups.Count: 0 } ? ""
-            : result.Error is not null ? "Output unavailable" : showsGroups ? GroupCount(result) : node.Definition.Id == "split" &&
+            : result.Error is not null ? "Output unavailable" : showsGroups ? GroupCount(result)
+            : node.Definition.Id == JoinByAttributeNode.Id && result.Ports.GetValueOrDefault(JoinByAttributeNode.Unmatched) is { } joinUnmatched &&
+                result.Ports.GetValueOrDefault(JoinByAttributeNode.Ambiguous) is { } joinAmbiguous
+            ? $"{result.Files.Count:N0} matched · {joinUnmatched.Files.Count:N0} unmatched · {joinAmbiguous.Files.Count:N0} ambiguous"
+            : node.Definition.Id == "split" &&
             result.Ports.GetValueOrDefault("unmatched") is { } unmatched
             ? $"{result.Files.Count:N0} matched · {unmatched.Files.Count:N0} unmatched" : result.Scalar is not null ? ""
             : result.Series is { } series ? $"{series.Rows.Count:N0} per-file values"
@@ -549,6 +553,8 @@ public partial class MainWindow : Window
             return PreviewTree.Groups(result).Concat(PreviewTree.Format(result, result.Groups.Select(group => group.Selection).Prepend(result)));
         if (ShowsFailures(node))
             return PreviewTree.Failures(result);
+        if (node.Definition.Id == JoinByAttributeNode.Id && result.Ports.ContainsKey(JoinByAttributeNode.Ambiguous))
+            return MultiOutputPreviewRows(node, result, primaryIsResult: true);
         if (node.Definition.Id == "split" && result.Ports.GetValueOrDefault("unmatched") is { } unmatched)
             return new PreviewRow[] { new("", $"Matched ({result.Files.Count:N0})") }
                 .Concat(PreviewTree.Format(result)).Append(new("", $"Unmatched ({unmatched.Files.Count:N0})"))

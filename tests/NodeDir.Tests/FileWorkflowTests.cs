@@ -654,6 +654,144 @@ public class FileWorkflowTests
     }
 
     [Fact]
+    public void SavedJoinByAttributePassesPairedPathsAsSeparateRunToolArguments()
+    {
+        using var fixture = new FolderFixture();
+        var first = fixture.File("left", "a clip.mp4");
+        var second = fixture.File("left", "b clip.mp4");
+        var ambiguous = fixture.File("left", "c clip.mp4");
+        var unmatched = fixture.File("left", "d clip.mp4");
+        var firstPair = fixture.File("right {FilesIn}", "a clip.srt");
+        var secondPair = fixture.File("right {FilesIn}", "b clip.srt");
+        fixture.File("right {FilesIn}", "c clip.srt");
+        fixture.File("right {FilesIn}", "c clip.vtt");
+        var app = fixture.File("apps", "Fixture Tool.exe");
+        var graph = new GraphData([
+            Node("goto", "left"), Stem("VideoKey"),
+            new("set-attribute", 0, 0, new() { ["attribute"] = "Tag", ["type"] = "String", ["value"] = "keep {##}" }),
+            Node("goto", "right {{FilesIn}}"), Stem("SubtitleKey"),
+            new("sort", 0, 0, new() { ["value"] = "System.FileName", ["descending"] = "true" }),
+            Node("variable", "SubtitleKey"),
+            new("join-by-attribute", 0, 0, new() { ["left-attribute"] = "VideoKey", ["right-attribute"] = "Ignored", ["matched-path-attribute"] = "SubtitlePath" }),
+            new("read-attribute", 0, 0, new() { ["attribute"] = "SubtitlePath", ["type"] = "String" }),
+            new("run-tool", 0, 0, new() { ["expression"] = $"\"{app}\" {{FilesIn}} -i {{InputA}}", ["input-a"] = "fallback", ["input-a-type"] = "String" })],
+            [new(0, 1, "files", "files"), new(1, 2, "files", "files"), new(3, 4, "files", "files"), new(4, 5, "files", "files"),
+                new(2, 7, "files", "files-left"), new(5, 7, "files", "files-right"), new(6, 7, "value", "right-attribute"),
+                new(7, 8, "matched", "files"), new(7, 9, "matched", "files"), new(8, 9, "attribute", "input-a")]);
+        var project = Path.Combine(fixture.Root, "pair.ndir");
+        ProjectFile.Save(project, graph, new(), fixture.Root);
+        graph = ProjectFile.Load(project).Graph;
+        var commands = new List<string[]>();
+        var permission = new RunToolAuthorization([app], (start, _) =>
+        {
+            Assert.Equal(app, start.FileName);
+            Assert.False(start.UseShellExecute);
+            commands.Add(start.ArgumentList.ToArray());
+            return 0;
+        });
+
+        var preview = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root);
+        Assert.Empty(commands);
+        var run = WorkflowRunner.Run(graph, fixture.Root, fixture.Root, runTool: permission);
+        Assert.Collection(commands, args => Assert.Equal([first, "-i", firstPair], args),
+            args => Assert.Equal([second, "-i", secondPair], args));
+        foreach (var results in new[] { preview, run })
+        {
+            Assert.True(results[5].Files.ToList().IndexOf(secondPair) < results[5].Files.ToList().IndexOf(firstPair));
+            Assert.Null(results[7].Error);
+            Assert.Equal([first, second], results[7].Files);
+            Assert.Equal(unmatched, Assert.Single(results[7].Ports["unmatched"].Files));
+            Assert.Equal(ambiguous, Assert.Single(results[7].Ports["ambiguous"].Files));
+            Assert.Null(results[7].Effect);
+            Assert.Equal([first, second], results[9].Files);
+            Assert.Equal(firstPair, results[9].AttributeAt("SubtitlePath", 0));
+            Assert.Equal(secondPair, results[9].AttributeAt("SubtitlePath", 1));
+            Assert.Equal("keep 00", results[9].AttributeAt("Tag", 0));
+            Assert.Equal("keep 01", results[9].AttributeAt("Tag", 1));
+            Assert.Equal(Path.GetDirectoryName(first), results[9].FileRootAt(0));
+        }
+
+        static SavedNode Stem(string name) => new("read-property", 0, 0,
+            new() { ["value"] = "Stem", ["attribute"] = name, ["type"] = "String" });
+    }
+
+    [Fact]
+    public void JoinByAttributeKeepsTypedKeysAndDuplicateLeftOccurrencesSeparateFromSamples()
+    {
+        using var fixture = new FolderFixture();
+        var leftFile = fixture.File("left", "same.txt");
+        var firstRight = fixture.File("right", "first.txt");
+        var secondRight = fixture.File("right", "second.txt");
+        var competing = fixture.File("right", "twice.txt");
+        var matchedSample = Path.Combine(fixture.Root, "right", "sample.txt");
+        var left = new NodeResult(Enumerable.Repeat(leftFile, 7).ToArray())
+        {
+            FileOccurrences = [new(), new(), new(), new(), new(), new(), null],
+            FileRoots = ["root-1", "root-2", null, null, null, null, null],
+            Placeholders = [null, null, null, null, null, null, new(Visible: false)]
+        };
+        left = FileAttributeValues.WithRowAttribute(left, "Name", new()
+            { [0] = 1m, [1] = "1", [2] = "MATCH", [3] = true, [5] = "sample only", [6] = "sample only" });
+        left = FileAttributeValues.WithRowAttribute(left, "MatchedPath", new() { [0] = "old", [1] = "old" });
+        var right = new NodeResult([competing, secondRight, competing, firstRight, matchedSample, matchedSample])
+        {
+            Placeholders = [null, null, null, null, new(), new()]
+        };
+        right = FileAttributeValues.WithRowAttribute(right, "Name", new()
+            { [0] = true, [1] = "1", [2] = true, [3] = 1.0m, [4] = "sample only", [5] = "match" });
+        var context = new NodeContext(fixture.Root, fixture.Root, new Dictionary<string, string>(), left, new(), default)
+        {
+            ExtraInputs = new Dictionary<string, NodeResult> { ["files-right"] = right }
+        };
+
+        var joined = NodeRegistry.Get("join-by-attribute").Evaluate(context);
+
+        Assert.Null(joined.Error);
+        Assert.Equal([leftFile, leftFile, leftFile], joined.Files);
+        Assert.Equal([firstRight, secondRight, matchedSample], Enumerable.Range(0, 3).Select(row => joined.AttributeAt("MatchedPath", row)));
+        Assert.Same(left.FileOccurrenceAt(0), joined.FileOccurrenceAt(0));
+        Assert.Same(left.FileOccurrenceAt(1), joined.FileOccurrenceAt(1));
+        Assert.Equal("root-1", joined.FileRootAt(0));
+        Assert.Equal("root-2", joined.FileRootAt(1));
+        Assert.True(joined.IsPlaceholderAt(2));
+        Assert.False(joined.IsFileVisibleAt(2));
+        var unmatched = joined.Ports["unmatched"];
+        Assert.Equal(["MATCH", null, "sample only"], Enumerable.Range(0, unmatched.Files.Count).Select(row => unmatched.AttributeAt("Name", row)));
+        Assert.Same(left.FileOccurrenceAt(3), joined.Ports["ambiguous"].FileOccurrenceAt(0));
+        Assert.Single(joined.Ports["ambiguous"].Files);
+    }
+
+    [Fact]
+    public void JoinByAttributeDoesNotMatchARightSelectionMadeStaleByAnEarlierRename()
+    {
+        using var fixture = new FolderFixture();
+        var right = fixture.File("right", "subtitle.txt");
+        var left = fixture.File("left", "video.txt");
+        var graph = new GraphData([Node("goto", "right"), SetName(),
+            new("rename", 0, 0, new() { ["value"] = "^.+$", ["replacement"] = "renamed" }),
+            Node("goto", "left"), SetName(),
+            new("join-by-attribute", 0, 0, new() { ["left-attribute"] = "Name", ["right-attribute"] = "Name", ["matched-path-attribute"] = "MatchedPath" })],
+            [new(0, 1, "files", "files"), new(1, 2, "files", "files"), new(3, 4, "files", "files"),
+                new(4, 5, "files", "files-left"), new(1, 5, "files", "files-right")]);
+
+        var preview = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root)[5];
+        Assert.Equal(left, Assert.Single(preview.Files));
+        Assert.Equal(right, preview.AttributeAt("MatchedPath", 0));
+        Assert.True(preview.HasLocalPreviewValues);
+        Assert.True(File.Exists(right));
+
+        var result = WorkflowRunner.Run(graph, fixture.Root, fixture.Root)[5];
+        Assert.Null(result.Error);
+        Assert.Empty(result.Files);
+        Assert.Equal(left, Assert.Single(result.Ports["unmatched"].Files));
+        Assert.Contains("already renamed", result.Warning);
+        Assert.False(File.Exists(right));
+        Assert.True(File.Exists(Path.Combine(fixture.Root, "right", "renamed.txt")));
+
+        static SavedNode SetName() => new("set-attribute", 0, 0, new() { ["attribute"] = "Name", ["type"] = "String", ["value"] = "pair" });
+    }
+
+    [Fact]
     public void OpenWithRunPassesOnlySuccessfulRowsToTheNextNode()
     {
         using var fixture = new FolderFixture();

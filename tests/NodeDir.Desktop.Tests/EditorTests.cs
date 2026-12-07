@@ -4975,6 +4975,108 @@ public sealed class EditorTests(ITestOutputHelper output)
     });
 
     [Fact]
+    public Task JoinByAttributePaletteWiresTypedPortsAndPreviewsAllPartitions() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-join-");
+        var window = new MainWindow { ShowActivated = false, Left = -10000, Top = -10000 };
+        try
+        {
+            var leftFolder = folder.CreateSubdirectory("left");
+            var rightFolder = folder.CreateSubdirectory("right");
+            foreach (var file in new[] { "clip.mp4", "missing.mp4", "two.mp4" })
+                File.WriteAllText(Path.Combine(leftFolder.FullName, file), file);
+            foreach (var file in new[] { "clip.srt", "two.srt", "two.vtt" })
+                File.WriteAllText(Path.Combine(rightFolder.FullName, file), file);
+            var project = Path.Combine(folder.FullName, "Join.ndir");
+            var initial = new WorkflowGraph();
+            AddKeyedFolder("left", 80);
+            AddKeyedFolder("right", 260);
+            initial.Add("variable", new Point(40, 440)).Value = "Name";
+            var root = new WorkflowGraph();
+            root.Add("goto").Value = "left";
+            root.AddSaved(new SavedNode("subnet", 0, 0, new(), Name: "Pair files", Network: initial.CaptureData()), default);
+            ProjectFile.Save(project, root, new(AutomaticPreview: false), folder.FullName);
+            window.OpenProject(project);
+            var outer = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var enterSubnet = typeof(MainWindow).GetMethod("EnterSubnet", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            Assert.True((bool)enterSubnet.Invoke(window, [outer.Nodes[1]])!);
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            Assert.Same(outer.Nodes[1].Network, graph);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            var matches = Assert.IsType<ListBox>(window.FindName("NodeMatches"));
+            window.OpenNodePalette(new Point(580, 100));
+            Assert.IsType<TextBox>(window.FindName("NodeSearch")).Text = "Join by Attribute";
+            var definition = Assert.IsType<NodeDefinition>(Assert.Single(matches.Items.Cast<object>()));
+            Assert.Contains(definition, NodePaletteCatalog.Folders.Single(folder => folder.Name == "Files").Nodes);
+            var palette = new ContentPresenter { Content = definition, ContentTemplate = matches.ItemTemplate };
+            Arrange(palette);
+            var icon = Assert.IsType<DrawingImage>(window.FindResource("NodeIcon.join-by-attribute"));
+            Assert.Same(icon, Assert.Single(VisualDescendants(palette).OfType<Image>()).Source);
+            ClickPaletteRow(matches, definition.Name);
+            var join = Assert.Single(graph.Nodes, node => node.Definition.Id == definition.Id);
+            var card = new ContentPresenter { Content = join, ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
+            var field = FindParameterField(card, "RIGHT ATTRIBUTE");
+            Assert.Same(icon, Assert.Single(VisualDescendants(card).OfType<Image>()).Source);
+            Assert.Equal("Name", FindParameterField(card, "LEFT ATTRIBUTE").Text);
+            Assert.Equal("MatchedPath", FindParameterField(card, "MATCHED PATH ATTRIBUTE").Text);
+            Assert.Equal(new[] { "Files Left", "Files Right" }, join.Inputs.Where(port => port.Type == PortType.Files).Select(port => port.Label));
+            Assert.Equal(new[] { "Matched", "Unmatched", "Ambiguous" }, join.Outputs.Select(port => port.Label));
+            Assert.All(join.Outputs, port => Assert.Equal(PortType.Files, port.Type));
+            Assert.True(field.IsEnabled);
+            window.Show();
+            PumpUntil(window.Dispatcher, () => editor.Items.Contains(join) && editor.ConnectionCompletedCommand is not null);
+            var command = Assert.IsAssignableFrom<ICommand>(editor.ConnectionCompletedCommand);
+            Assert.False(command.CanExecute(((object)graph.Nodes[4].Output, (object?)join.Input)));
+            Assert.False(command.CanExecute(((object)outer.Nodes[0].Output, (object?)join.Input)));
+            Connect(graph.Nodes[1].Output, "files-left");
+            Connect(graph.Nodes[3].Output, "files-right");
+            Connect(graph.Nodes[4].Output, "right-attribute");
+            Assert.False(field.IsEnabled);
+            ClickAction(window, "Save");
+            var saved = ProjectFile.Load(project).Graph.Nodes[1].Network!;
+            var savedJoin = saved.Nodes.Last();
+            Assert.Equal("join-by-attribute", savedJoin.Definition.Id);
+            Assert.Equal(new[] { "files-left", "files-right", "right-attribute" }, saved.Links.Where(wire => wire.To.Node == savedJoin).Select(wire => wire.To.Id));
+
+            editor.SelectedItem = join;
+            Assert.IsType<MenuItem>(window.FindName("RunButton")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+            PumpUntil(window.Dispatcher, () => list.Items.Count > 0);
+            var rows = list.Items.Cast<PreviewRow>().ToArray();
+            Assert.Equal(new[] { "Matched (1)", "Unmatched (1)", "Ambiguous (1)" }, rows.Where(row => row.Name.EndsWith(" (1)")).Select(row => row.Name));
+            Assert.Equal(new[] { "clip.mp4", "missing.mp4", "two.mp4" }, rows.Where(row => row.Name.EndsWith(".mp4")).Select(row => row.Name));
+            var clip = Assert.Single(rows, row => row.Name == "clip.mp4");
+            Assert.Equal(Path.Combine(rightFolder.FullName, "clip.srt"), Assert.Single(clip.Inline!, part => part.Attribute?.Name == "MatchedPath").Attribute!.Value);
+            Assert.Equal("1 matched · 1 unmatched · 1 ambiguous", Assert.IsType<TextBlock>(window.FindName("PreviewStatus")).Text);
+            Assert.Equal("clip.mp4", File.ReadAllText(Path.Combine(leftFolder.FullName, "clip.mp4")));
+
+            void AddKeyedFolder(string path, double top)
+            {
+                var source = initial.Add("goto", new Point(40, top));
+                source.Value = path;
+                var reader = initial.Add("read-property", new Point(290, top));
+                reader.Value = "Stem";
+                reader.Fields.Single(field => field.Definition.Id == "attribute").Value = "Name";
+                Assert.True(initial.Connect(source.Output, reader.Input));
+            }
+
+            void Connect(NodePort source, string destination)
+            {
+                (object, object?) pair = (source, Assert.IsType<NodePort>(join.InputPort(destination)));
+                Assert.True(command.CanExecute(pair));
+                command.Execute(pair);
+            }
+        }
+        finally
+        {
+            if (window.IsLoaded)
+                ClickAction(window, "Save");
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Fact]
     public Task FolderToolsInsertWithTypedPortsAndCopyHasABoundOptionalToggle() => RunOnSta(() =>
     {
         var folder = Directory.CreateTempSubdirectory();
@@ -6460,7 +6562,7 @@ public sealed class EditorTests(ITestOutputHelper output)
                     Assert.NotNull(Assert.IsType<Image>(caption.FindName("ApplicationIcon")).Source);
                     Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(caption.FindName("TitleText")).FontWeight);
                     var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
-                    Assert.Equal("NodeDir version 0.0.041", message.Text);
+                    Assert.Equal("NodeDir version 0.0.042", message.Text);
                     Assert.Equal(FontWeights.Normal, message.FontWeight);
                     var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
                     Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);

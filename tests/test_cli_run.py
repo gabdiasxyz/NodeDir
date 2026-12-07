@@ -127,6 +127,39 @@ class ProjectRunTests(unittest.TestCase):
         self.assertIn('cannot run with Watch Folder', watching.stderr)
         self.assertNotIn('Watching.', watching.stdout)
 
+    @unittest.skipUnless(os.name == 'nt', 'Uses the Windows file comparison executable')
+    def test_saved_join_by_attribute_pairs_files_for_run_tool(self):
+        comparer = Path(os.environ['SystemRoot']) / 'System32' / 'fc.exe'
+        right = self.folder / 'right files'
+        right.mkdir()
+        pairs = {'a clip': b'first pair', 'b clip': b'second pair'}
+        for key, content in pairs.items():
+            (self.source / f'{key}.mp4').write_bytes(content)
+            (right / f'{key}.srt').write_bytes(content)
+        (self.source / 'ambiguous.mp4').write_bytes(b'no unique match')
+        (right / 'ambiguous.srt').write_bytes(b'first alternative')
+        (right / 'ambiguous.vtt').write_bytes(b'second alternative')
+        join = {'kind': 'join-by-attribute', 'parameters': {'left-attribute': 'Name', 'right-attribute': 'Name',
+                                                           'matched-path-attribute': 'MatchedPath'}}
+        read_path = {'kind': 'read-attribute', 'parameters': {'attribute': 'MatchedPath', 'type': 'String'}}
+        tool = {'kind': 'run-tool', 'parameters': {'expression': f'"{comparer}" /b {{FilesIn}} {{InputA}}',
+                                                   'input-a': '', 'input-a-type': 'String'}}
+        self.save([node('goto', './input'), node('read-property', 'Stem', attribute='Name', type='String'),
+                   node('goto', './right files'), node('read-property', 'Stem', attribute='Name', type='String'),
+                   node('sort', 'System.FileName', descending='true'), join, read_path, tool],
+                  [link(0, 1), link(2, 3), link(3, 4), link(1, 5, 'files', 'files-left'), link(4, 5, 'files', 'files-right'),
+                   link(5, 6, 'matched'), link(5, 7, 'matched'), link(6, 7, 'attribute', 'input-a')], version=4)
+        result = self.run_cli('run', self.project, '--allow-run-tool')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn('2 succeeded', result.stdout)
+        for key, content in pairs.items():
+            self.assertIn(f'{key}.mp4', result.stdout.lower())
+            self.assertIn(f'{key}.srt', result.stdout.lower())
+            self.assertEqual(content, (self.source / f'{key}.mp4').read_bytes())
+            self.assertEqual(content, (right / f'{key}.srt').read_bytes())
+        self.assertNotIn('ambiguous.mp4', result.stdout.lower())
+        self.assertNotIn(self.original.name, result.stdout.lower())
+
     @unittest.skipUnless(os.name == 'nt', 'Uses a Windows directory junction')
     def test_run_tool_direct_path_skips_junction_and_uses_later_ordinary_candidate(self):
         finder = Path(os.environ['SystemRoot']) / 'System32' / 'findstr.exe'
