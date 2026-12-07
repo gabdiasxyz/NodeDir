@@ -41,6 +41,27 @@ class ProjectRunTests(unittest.TestCase):
                                             'graph': {'nodes': nodes, 'links': links}}), encoding='utf-8')
         return self.project.read_bytes()
 
+    def test_saved_zip_and_unzip_with_wired_archive_path(self):
+        self.save([node('goto', './input'), node('variable', './packed.zip'),
+                   node('zip', './unused.zip'), node('unzip', './output')],
+                  [link(0, 2), link(1, 2, 'value', 'value'), link(2, 3)], version=4)
+        result = self.run_cli('run', self.project)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertTrue((self.folder / 'packed.zip').is_file())
+        self.assertFalse((self.folder / 'unused.zip').exists())
+        self.assertEqual(b'original contents', (self.output / self.original.name).read_bytes())
+        self.assertEqual(b'original contents', self.original.read_bytes())
+
+        if os.name != 'nt':
+            return  # Destructive ZIP options are covered by the Core platform-gating test.
+        self.save([node('goto', './input'), node('zip', './transient.zip', **{'remove-source-files': 'true'}),
+                   node('unzip', './final', **{'remove-archive': 'true'})], [link(0, 1), link(1, 2)], version=4)
+        result = self.run_cli('run', self.project)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertFalse(self.original.exists())
+        self.assertFalse((self.folder / 'transient.zip').exists())
+        self.assertEqual(b'original contents', (self.folder / 'final' / self.original.name).read_bytes())
+
     def test_open_with_requires_cli_opt_in_before_run_or_watch(self):
         application = self.folder / 'missing editor.exe'
         open_with = {'kind': 'open-with', 'parameters': {'application': str(application)}}

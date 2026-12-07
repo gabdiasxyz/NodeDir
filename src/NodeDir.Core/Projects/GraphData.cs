@@ -96,7 +96,8 @@ public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
                         !boundaries.Add((node.Kind, port.Id)) || (port.Parameter is { } p &&
                         (node.Kind != GraphPorts.Input || port.Type is PortType.IterationFailures || port.Type.IsFileFlow() || p.Id != port.Id || p.Type != port.Type || p.AcceptsAnyValueType ||
                          string.IsNullOrWhiteSpace(p.Label) || p.DefaultValue is null || !p.AcceptsChoiceValue(p.DefaultValue) || !p.Connectable ||
-                         ((p.IsFolder || p.IsExecutable) && p.Type != PortType.String) || (p.IsFolder && p.IsExecutable) ||
+                         ((p.IsFolder || p.IsExecutable || p.IsZipPath) && p.Type != PortType.String) ||
+                         (p.IsFolder && (p.IsExecutable || p.IsZipPath)) || (p.IsExecutable && p.IsZipPath) ||
                          (p.Type == PortType.Boolean && p.DefaultValue is not ("true" or "false")))))
                         throw InvalidNode();
                     break;

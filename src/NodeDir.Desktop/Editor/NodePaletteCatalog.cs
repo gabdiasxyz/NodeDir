@@ -31,7 +31,7 @@ internal static class NodePaletteCatalog
     [
         Folder("Files", "goto", NodeKind.WatchFolder, "placeholder-visibility", SubnetTemplate.GoRecursivePaletteId, "filter-by-extension",
             SubnetTemplate.FilterByNamePaletteId, SubnetTemplate.FilterBySizePaletteId, SubnetTemplate.FilterByTextPaletteId,
-            "sort", "select-range", "count-files", "distinct-files", "file-set-operations", "compare-folders", SubnetTemplate.FindDuplicatesPaletteId),
+            "sort", "select-range", "count-files", "distinct-files", "file-set-operations", "compare-folders", SubnetTemplate.FindDuplicatesPaletteId, "zip", "unzip"),
         Folder("File Operations", "build-path", "create-folder", "copy", "rename", "replace-text", "open-with", SubnetTemplate.OpenFilesByExtensionPaletteId, SubnetTemplate.OpenFirstFilePaletteId, "remove", SubnetTemplate.MovePaletteId),
         Folder("File Groups", "group", "select-group", "group-by-attribute", "rename-group", "group-set-operations", "flatten-groups"),
         Folder("Attributes", "read-property", "read-text", "read-attribute", "has-attribute", "attribute-to-value", "rename-attribute", "set-attribute", "default-attribute", "set-placeholder-attribute", "remove-attribute", "hash-files"),

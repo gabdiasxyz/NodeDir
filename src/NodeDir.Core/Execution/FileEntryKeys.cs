@@ -38,14 +38,15 @@ public sealed class FileEntryKeys
     }
 
     internal static (string Destination, string FolderKey) GetLocalDestination(string folder, string pathBase, bool preview,
-        string operation, FolderProbe? probe = null, bool requireOrdinaryFolders = false)
+        string operation, FolderProbe? probe = null, bool requireOrdinaryFolders = false, bool allowMissingFolders = false)
     {
         probe ??= RealFolderProbe;
         try
         {
             var destination = NormalizeDestination(folder, pathBase, probe, operation, requireOrdinaryFolders);
             var ordinary = NormalDriveSpelling(destination);
-            var key = ResolveLocalPath(ordinary, probe, operation: operation, requireOrdinaryFolders: requireOrdinaryFolders)
+            var key = ResolveLocalPath(ordinary, probe, operation: operation, requireOrdinaryFolders: requireOrdinaryFolders,
+                allowMissingFolders: allowMissingFolders)
                 ?? throw new PreviewDeferredException(UnverifiedDestination);
             if (preview && destination != ordinary)
                 throw new PreviewDeferredException(UnverifiedDestination);
@@ -147,7 +148,7 @@ public sealed class FileEntryKeys
     }
 
     private static string? ResolveLocalPath(string path, FolderProbe probe, int links = 0, string? operation = null,
-        bool requireOrdinaryFolders = false)
+        bool requireOrdinaryFolders = false, bool allowMissingFolders = false)
     {
         if (links >= 40)
             return null;
@@ -188,7 +189,8 @@ public sealed class FileEntryKeys
                     return null;
                 folder = resolved;
             }
-            if (requireOrdinaryFolders && attributes?.HasFlag(FileAttributes.Directory) != true)
+            if (requireOrdinaryFolders && attributes?.HasFlag(FileAttributes.Directory) != true &&
+                !(allowMissingFolders && attributes is null))
                 return null;
             path = folder;
         }

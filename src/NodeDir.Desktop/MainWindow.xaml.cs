@@ -136,6 +136,14 @@ public partial class MainWindow : Window
                 return;
             value = dialog.FileName;
         }
+        else if (field.Definition.IsZipPath)
+        {
+            var dialog = new SaveFileDialog { Title = "Choose a ZIP destination", Filter = "ZIP archives (*.zip)|*.zip",
+                DefaultExt = ".zip", AddExtension = true, OverwritePrompt = false };
+            if (dialog.ShowDialog(this) != true)
+                return;
+            value = dialog.FileName;
+        }
         else if (field.Definition.IsFolder)
         {
             var dialog = new OpenFolderDialog { Title = "Choose a folder" };

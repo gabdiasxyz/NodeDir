@@ -3,10 +3,14 @@ namespace NodeDir.Core;
 public sealed class PathReservations(FileEntryKeys? pathKeys = null)
 {
     private readonly FileEntryKeys _pathKeys = pathKeys ?? new();
-    private readonly Dictionary<string, FileAttributes?> _files = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _folders = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _vacated = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _contentChanges = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, FileAttributes?> _files = new(StringComparer.OrdinalIgnoreCase);
+    private HashSet<string> _folders = new(StringComparer.OrdinalIgnoreCase);
+    private HashSet<string> _vacated = new(StringComparer.OrdinalIgnoreCase);
+    private HashSet<string> _contentChanges = new(StringComparer.OrdinalIgnoreCase);
+
+    // Publish the batch only after all its reservations succeeded in a private snapshot.
+    internal void UseSnapshot(PathReservations snapshot) => (_files, _folders, _vacated, _contentChanges) =
+        (snapshot._files, snapshot._folders, snapshot._vacated, snapshot._contentChanges);
 
     internal PathReservations Snapshot()
     {
@@ -50,6 +54,12 @@ public sealed class PathReservations(FileEntryKeys? pathKeys = null)
     internal void Vacate(string file)
     {
         var key = Path.Combine(FileEntryKeys.GetPreviewFolderKey(Path.GetDirectoryName(file)!), Path.GetFileName(file));
+        VacateResolvedFile(key);
+    }
+
+    // For callers that have already verified the ordinary local path and its spelling.
+    internal void VacateResolvedFile(string key)
+    {
         _files.Remove(key);
         _contentChanges.Remove(key);
         _vacated.Add(key);

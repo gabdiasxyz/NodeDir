@@ -1193,6 +1193,76 @@ public sealed class EditorTests
         return (list, editor);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task ZipAndUnzipPreviewTintAndFilesPalette(bool remove) => RunOnSta(() =>
+    {
+        var root = Directory.CreateTempSubdirectory("nodedir-archive-");
+        var window = new MainWindow();
+        try
+        {
+            var source = root.CreateSubdirectory("input");
+            var archives = root.CreateSubdirectory("archives");
+            var original = Path.Combine(source.FullName, "source.txt");
+            File.WriteAllText(original, "original");
+            var incoming = Path.Combine(archives.FullName, "existing.zip");
+            using (var archive = System.IO.Compression.ZipFile.Open(incoming, System.IO.Compression.ZipArchiveMode.Create))
+                using (var entry = new StreamWriter(archive.CreateEntry("nested/extracted.txt").Open()))
+                    entry.Write("extracted");
+            var graph = new GraphData([Node("goto", "input"), Node("zip", "packed.zip"), Node("goto", "archives"), Node("unzip", "out")],
+                [new(0, 1, "files", "files"), new(2, 3, "files", "files")]);
+            if (remove)
+            {
+                graph.Nodes[1].Parameters["remove-source-files"] = "true";
+                graph.Nodes[3].Parameters["remove-archive"] = "true";
+            }
+            var project = Path.Combine(root.FullName, "Archive.ndir");
+            NodeDir.Core.ProjectFile.Save(project, graph, new(FitOnOpen: false), root.FullName);
+            window.OpenProject(project);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+            var active = Assert.IsType<WorkflowGraph>(window.DataContext);
+            PumpUntil(window.Dispatcher, () => editor.Items.Count == 4);
+            editor.SelectedItem = active.Nodes[1];
+            Assert.IsType<MenuItem>(window.FindName("RunButton")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            PumpUntil(window.Dispatcher, () => list.Items.Cast<PreviewRow>().Any(row => row.Name == "packed.zip"));
+            AssertTint("source.txt", false);
+            AssertTint("packed.zip", true);
+            editor.SelectedItem = active.Nodes[3];
+            PumpUntil(window.Dispatcher, () => list.Items.Cast<PreviewRow>().Any(row => row.Name == "extracted.txt"));
+            AssertTint("existing.zip", false);
+            AssertTint("extracted.txt", true);
+            Assert.Equal("original", File.ReadAllText(original));
+            Assert.False(File.Exists(Path.Combine(root.FullName, "packed.zip")));
+            Assert.False(Directory.Exists(Path.Combine(root.FullName, "out")));
+
+            var matches = Assert.IsType<ListBox>(window.FindName("NodeMatches"));
+            window.OpenNodePalette(new Point(80, 100));
+            ClickPaletteRow(matches, "Files");
+            Assert.Contains("Zip", PaletteLabels(matches));
+            Assert.Contains("Unzip", PaletteLabels(matches));
+
+            void AssertTint(string name, bool green)
+            {
+                var row = Assert.Single(list.Items.Cast<PreviewRow>(), row => row.Name == name);
+                var rendered = RenderRow(list, row);
+                var normal = Assert.IsType<SolidColorBrush>(rendered.Prefix.Foreground).Color;
+                var tint = Assert.IsType<SolidColorBrush>(rendered.Name.Foreground).Color;
+                Assert.Equal(remove && !green, row.IsRemoved);
+                if (green)
+                    Assert.True(tint.G > tint.R && tint.G > tint.B);
+                else if (remove)
+                    Assert.Equal(Color.FromRgb(228, 124, 124), tint);
+                else
+                    Assert.Equal(normal, tint);
+            }
+        }
+        finally { window.Close(); root.Delete(recursive: true); }
+
+        static SavedNode Node(string kind, string value) => new(kind, 0, 0, new() { ["value"] = value });
+    });
+
     [Fact]
     public Task CopyPreviewsInGreenAndOnlyRunCreatesDownstreamFiles() => RunOnSta(() =>
     {
@@ -6137,7 +6207,7 @@ public sealed class EditorTests
                     Assert.NotNull(Assert.IsType<Image>(caption.FindName("ApplicationIcon")).Source);
                     Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(caption.FindName("TitleText")).FontWeight);
                     var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
-                    Assert.Equal("NodeDir version 0.0.038", message.Text);
+                    Assert.Equal("NodeDir version 0.0.039", message.Text);
                     Assert.Equal(FontWeights.Normal, message.FontWeight);
                     var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
                     Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);

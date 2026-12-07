@@ -286,6 +286,10 @@
                                                                     <Setter Property="Visibility" Value="Visible" />
                                                                     <Setter Property="ToolTip" Value="Choose a folder." />
                                                                 </DataTrigger>
+                                                                <DataTrigger Binding="{Binding Definition.IsZipPath}" Value="True">
+                                                                    <Setter Property="Visibility" Value="Visible" />
+                                                                    <Setter Property="ToolTip" Value="Choose a ZIP destination." />
+                                                                </DataTrigger>
                                                                 <DataTrigger Binding="{Binding Definition.IsExecutable}" Value="True">
                                                                     <Setter Property="Visibility" Value="Visible" />
                                                                     <Setter Property="ToolTip" Value="Choose an application." />

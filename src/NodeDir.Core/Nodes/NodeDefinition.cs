@@ -17,7 +17,9 @@ public sealed record NodeParameter(string Id, string Label, PortType Type, strin
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     bool Multiline = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    bool IsExecutable = false)
+    bool IsExecutable = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    bool IsZipPath = false)
 {
     public bool AcceptsChoiceValue(string value) => Choices is null || ChoiceIndex(value) >= 0;
 

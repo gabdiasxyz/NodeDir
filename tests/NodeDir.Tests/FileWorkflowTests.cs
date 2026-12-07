@@ -5,6 +5,269 @@ namespace NodeDir.Tests;
 
 public class FileWorkflowTests
 {
+    [Fact]
+    public void ZipKeepsOriginalRowsAndUnzipDefersUntilArchiveExists()
+    {
+        using var fixture = new FolderFixture();
+        var source = fixture.File("input", "notes.txt");
+        File.WriteAllBytes(source, [0, 9, 255, 17]);
+        var archive = Path.Combine(fixture.Root, "new", "packed.zip");
+        var extracted = Path.Combine(fixture.Root, "out", "notes.txt");
+        var graph = new GraphData([Node("goto", "input"), Node("variable", "new/packed.zip"), Node("zip", "wrong.zip"), Node("unzip", "out"),
+            new("null", 0, 0, new()), new("set-attribute", 0, 0, new() { ["attribute"] = "Tag", ["type"] = "String", ["value"] = "source" })],
+            [new(0, 5, "files", "files"), new(5, 2, "files", "files"), new(1, 2, "value", "value"),
+            new(2, 3, "files", "files"), new(2, 4, "files", "input")]);
+
+        var preview = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root);
+        Assert.Equal([source, archive], preview[2].Files);
+        Assert.Equal(new KeyValuePair<string, string>("Tag", "source"), Assert.Single(preview[2].AttributesAt(0)));
+        Assert.Empty(preview[2].AttributesAt(1));
+        Assert.Equal(Path.GetDirectoryName(source), preview[2].FileRootAt(0));
+        Assert.Equal(PreviewFileEffect.None, preview[2].PreviewEffectAt(0));
+        Assert.Equal(PreviewFileEffect.Destination, preview[2].PreviewEffectAt(1));
+        Assert.Empty(preview[2].InvalidatedPaths);
+        Assert.Equal(preview[2].Files, preview[4].Files);
+        Assert.Equal(PreviewFileEffect.None, preview[4].PreviewEffectAt(1));
+        Assert.True(preview[3].PreviewDeferred);
+        Assert.False(Directory.Exists(Path.GetDirectoryName(archive)));
+        Assert.False(Directory.Exists(Path.GetDirectoryName(extracted)));
+
+        var debug = new DebugFileJournal(1024 * 1024);
+        Assert.Contains("not reversible", WorkflowRunner.Run(graph, fixture.Root, fixture.Root, journal: debug)[2].Error);
+        Assert.False(Directory.Exists(Path.GetDirectoryName(archive)));
+        var run = WorkflowRunner.Run(graph, fixture.Root, fixture.Root);
+        Assert.Equal([source, archive], run[2].Files);
+        Assert.Equal([source, archive, extracted], run[3].Files);
+        Assert.Equal(new KeyValuePair<string, string>("Tag", "source"), Assert.Single(run[3].AttributesAt(0)));
+        Assert.Empty(run[3].AttributesAt(2));
+        Assert.Equal([0, 9, 255, 17], File.ReadAllBytes(source));
+        Assert.Equal(File.ReadAllBytes(source), File.ReadAllBytes(extracted));
+        var existingArchive = File.ReadAllBytes(archive);
+        var second = WorkflowRunner.Run(graph, fixture.Root, fixture.Root);
+        Assert.Equal([source], second[2].Files);
+        Assert.Equal(existingArchive, File.ReadAllBytes(archive));
+    }
+
+    [Theory]
+    [InlineData("zip", "remove-source-files")]
+    [InlineData("unzip", "remove-archive")]
+    public void ArchiveRemovalOnlyFollowsSuccessfulPublication(string kind, string option)
+    {
+        using var fixture = new FolderFixture();
+        var zipped = kind == "zip";
+        var input = fixture.File("input", zipped ? "notes.txt" : "incoming.zip");
+        var destination = Path.Combine(fixture.Root, "out");
+        var output = Path.Combine(destination, zipped ? "packed.zip" : "notes.txt");
+        if (zipped)
+            File.WriteAllText(input, "keep until publication");
+        else
+        {
+            using var file = File.Create(input);
+            using var archive = new System.IO.Compression.ZipArchive(file, System.IO.Compression.ZipArchiveMode.Create);
+            using var entry = new StreamWriter(archive.CreateEntry("notes.txt").Open());
+            entry.Write("keep until publication");
+        }
+        var graph = new GraphData([Node("goto", "input"), new(kind, 0, 0, new() { ["value"] = zipped ? output : destination, [option] = "true" }),
+            new("null", 0, 0, new())], [new(0, 1, "files", "files"), new(1, 2, "files", "input")]);
+        if (!OperatingSystem.IsWindows())
+        {
+            var original = File.ReadAllBytes(input);
+            foreach (var result in new[] { WorkflowRunner.Preview(graph, fixture.Root, fixture.Root)[1],
+                WorkflowRunner.Run(graph, fixture.Root, fixture.Root)[1] })
+            {
+                Assert.Equal([input], result.Files);
+                Assert.Empty(result.PlannedRemovals);
+                Assert.Empty(result.InvalidatedPaths);
+                Assert.Contains("verified file identity", Assert.Single(result.Effect!.Diagnostics).Reason);
+            }
+            Assert.Equal(original, File.ReadAllBytes(input));
+            Assert.False(Directory.Exists(destination));
+            return;
+        }
+        var preview = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root);
+        Assert.Equal([output], preview[1].Files);
+        Assert.Equal([input], preview[1].PlannedRemovals);
+        Assert.Equal(PreviewFileEffect.Destination, preview[1].PreviewEffectAt(0));
+        Assert.Equal([output], preview[2].Files);
+        Assert.Empty(preview[2].PlannedRemovals);
+        var contents = File.ReadAllBytes(input);
+        Assert.False(Directory.Exists(destination));
+        var watch = graph with { Nodes = [Node("watch-folder", "input"), .. graph.Nodes.Skip(1)] };
+        var guarded = WorkflowRunner.Preview(watch, fixture.Root, fixture.Root, watchPlaceholders: "")[1];
+        Assert.Equal([input, output], guarded.Files);
+        Assert.Empty(guarded.PlannedRemovals);
+        Assert.Contains("watched folder", Assert.Single(guarded.Effect!.Diagnostics).Reason);
+        Directory.CreateDirectory(destination);
+        File.WriteAllText(output, "existing destination");
+        var collision = WorkflowRunner.Run(graph, fixture.Root, fixture.Root);
+        Assert.Equal([input], collision[1].Files);
+        Assert.Equal(contents, File.ReadAllBytes(input));
+        Assert.Equal("existing destination", File.ReadAllText(output));
+        File.Delete(output);
+
+        var attributes = File.GetAttributes(input);
+        try
+        {
+            File.SetAttributes(input, attributes | FileAttributes.ReadOnly);
+            var blocked = WorkflowRunner.Run(graph, fixture.Root, fixture.Root)[1];
+            Assert.Equal([input, output], blocked.Files);
+            Assert.Empty(blocked.InvalidatedPaths);
+            Assert.False(Assert.Single(blocked.Effect!.Diagnostics).Skipped);
+            Assert.Equal(contents, File.ReadAllBytes(input));
+            Assert.True(File.Exists(output));
+        }
+        finally { File.SetAttributes(input, attributes); }
+        File.Delete(output);
+        var run = WorkflowRunner.Run(graph, fixture.Root, fixture.Root);
+        Assert.Equal([output], run[2].Files);
+        Assert.Equal([input], run[1].InvalidatedPaths);
+        Assert.False(File.Exists(input));
+        Assert.True(File.Exists(output));
+    }
+
+    [Fact]
+    public void ZipPreviewVacatesSourceInLiteralTildeFolder()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        using var fixture = new FolderFixture();
+        const string folder = "notes~backup";
+        var source = fixture.File(folder, "notes.txt");
+        var zip = new SavedNode("zip", 0, 0, new() { ["value"] = "packed.zip", ["remove-source-files"] = "true" });
+        var graph = new GraphData([Node("goto", folder), zip], [new(0, 1, "files", "files")]);
+        var archive = Path.Combine(fixture.Root, "packed.zip");
+        var preview = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root)[1];
+        Assert.Equal([archive], preview.Files);
+        Assert.Equal([source], preview.PlannedRemovals);
+        Assert.True(File.Exists(source));
+        Assert.False(File.Exists(archive));
+        var run = WorkflowRunner.Run(graph, fixture.Root, fixture.Root)[1];
+        Assert.Equal(preview.Files, run.Files);
+        Assert.Equal(preview.PlannedRemovals, run.InvalidatedPaths);
+        Assert.False(File.Exists(source));
+    }
+
+    [Fact]
+    public void UnzipRejectsCorruptedFileContentsBeforeReportingAnyOutputs()
+    {
+        using var fixture = new FolderFixture();
+        var source = fixture.File("input", "notes.zip");
+        using (var file = File.Create(source))
+        using (var zip = new System.IO.Compression.ZipArchive(file, System.IO.Compression.ZipArchiveMode.Create))
+        {
+            using (var valid = zip.CreateEntry("nested/valid.txt").Open())
+                valid.Write("First member is intact"u8);
+            using var stored = zip.CreateEntry("nested/corrupt.txt", System.IO.Compression.CompressionLevel.NoCompression).Open();
+            stored.Write("Ordinary stored contents"u8);
+        }
+        var bytes = File.ReadAllBytes(source);
+        var payload = bytes.AsSpan().IndexOf("Ordinary stored contents"u8);
+        Assert.True(payload >= 0);
+        bytes[payload] ^= 1; // Simulate a flipped data bit; the ZIP metadata is unchanged.
+        File.WriteAllBytes(source, bytes);
+        var unzip = new SavedNode("unzip", 0, 0, new() { ["value"] = "out", ["remove-archive"] = OperatingSystem.IsWindows() ? "true" : "false" });
+        var graph = new GraphData([Node("goto", "input"), unzip], [new(0, 1, "files", "files")]);
+
+        var preview = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root)[1];
+        AssertRejected(preview);
+        var run = WorkflowRunner.Run(graph, fixture.Root, fixture.Root)[1];
+        AssertRejected(run);
+
+        void AssertRejected(NodeResult result)
+        {
+            Assert.Equal([source], result.Files);
+            Assert.Empty(result.PlannedRemovals);
+            Assert.Empty(result.InvalidatedPaths);
+            Assert.Contains("length or CRC", Assert.Single(result.Effect!.Diagnostics).Reason);
+            Assert.Equal(bytes, File.ReadAllBytes(source));
+            Assert.False(Directory.Exists(Path.Combine(fixture.Root, "out")));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(fixture.Root, ".nodedir-*.tmp", SearchOption.AllDirectories));
+        }
+    }
+
+    [Fact]
+    public void UnzipCancellationAtFirstRemovalStopsBeforeTheNextArchivePublication()
+    {
+        if (!OperatingSystem.IsWindows())
+            return; // Optional source removal is supported only on Windows.
+        using var fixture = new FolderFixture();
+        var first = fixture.File("first", "notes.zip");
+        var second = fixture.File("second", "notes.zip");
+        WriteArchive(first, "one.txt", "first contents");
+        WriteArchive(second, "next/two.txt", "second contents");
+        var destination = Path.Combine(fixture.Root, "out");
+        using var cancellation = new CancellationTokenSource();
+        var context = new NodeContext(fixture.Root, fixture.Root,
+            new Dictionary<string, string> { ["value"] = destination, ["remove-archive"] = "true" },
+            new([first, second]), null, cancellation.Token)
+        {
+            CheckWatchDestination = folder =>
+            {
+                if (folder == Path.GetDirectoryName(first))
+                    cancellation.Cancel();
+            }
+        };
+
+        Assert.Throws<OperationCanceledException>(() => UnzipNode.Definition.Evaluate(context));
+        Assert.Equal("first contents", File.ReadAllText(Path.Combine(destination, "one.txt")));
+        Assert.False(Directory.Exists(Path.Combine(destination, "next")));
+        Assert.True(File.Exists(first));
+        Assert.True(File.Exists(second));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(fixture.Root, ".nodedir-*.tmp", SearchOption.AllDirectories));
+
+        static void WriteArchive(string path, string name, string text)
+        {
+            using var zip = new System.IO.Compression.ZipArchive(File.Create(path), System.IO.Compression.ZipArchiveMode.Create);
+            using var entry = new StreamWriter(zip.CreateEntry(name).Open());
+            entry.Write(text);
+        }
+    }
+
+    [Fact]
+    public void UnzipPlansNestedFilesFromMultipleArchivesAndDoesNotOverwrite()
+    {
+        using var fixture = new FolderFixture();
+        var first = fixture.File("input", "a.zip");
+        var second = fixture.File("input", "b.ZIP");
+        MakeArchive(first, "inner/z.txt", "first");
+        MakeArchive(second, "inner/a.txt", "second");
+        var graph = new GraphData([Node("goto", "input"), new("sort", 0, 0, new() { ["value"] = "System.FileName", ["descending"] = "false" }), Node("unzip", "out")],
+            [new(0, 1, "files", "files"), new(1, 2, "files", "files")]);
+        var one = Path.Combine(fixture.Root, "out", "inner", "z.txt");
+        var two = Path.Combine(fixture.Root, "out", "inner", "a.txt");
+        var preview = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root)[2];
+        Assert.Equal([first, second, one, two], preview.Files);
+        Assert.Equal(PreviewFileEffect.None, preview.PreviewEffectAt(0));
+        Assert.Equal(PreviewFileEffect.Destination, preview.PreviewEffectAt(2));
+        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "out")));
+        var originalArchive = File.ReadAllBytes(first);
+        var run = WorkflowRunner.Run(graph, fixture.Root, fixture.Root)[2];
+        Assert.Equal(preview.Files, run.Files);
+        Assert.Equal("first", File.ReadAllText(one));
+        Assert.Equal("second", File.ReadAllText(two));
+        Assert.Equal(originalArchive, File.ReadAllBytes(first));
+        File.WriteAllText(one, "keep");
+        Assert.Equal([first, second], WorkflowRunner.Run(graph, fixture.Root, fixture.Root)[2].Files);
+        Assert.Equal("keep", File.ReadAllText(one));
+
+        var failedFolder = Path.Combine(fixture.Root, "failed");
+        graph.Nodes[2].Parameters["value"] = failedFolder;
+        File.WriteAllText(second, "Not a ZIP archive.");
+        var failure = WorkflowRunner.Run(graph, fixture.Root, fixture.Root)[2];
+        Assert.Equal([first, second], failure.Files);
+        Assert.False(Assert.Single(failure.Effect!.Diagnostics).Skipped);
+        Assert.False(Directory.Exists(failedFolder));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(fixture.Root, ".nodedir-*.tmp", SearchOption.AllDirectories));
+
+        static void MakeArchive(string path, string name, string text)
+        {
+            using var file = File.Create(path);
+            using var zip = new System.IO.Compression.ZipArchive(file, System.IO.Compression.ZipArchiveMode.Create);
+            using var writer = new StreamWriter(zip.CreateEntry(name).Open());
+            writer.Write(text);
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

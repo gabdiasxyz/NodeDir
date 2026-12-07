@@ -32,7 +32,7 @@ internal sealed class ProjectPaths
     public GraphData Load(string folder) => Transform(_root, (node, operand, use, value) =>
     {
         // Older files only encoded explicit folder operands and opted-in Variables.
-        var explicitFolder = GraphPorts.Describe(node).Parameters.Any(p => p.Id == operand && p.IsFolder);
+        var explicitFolder = GraphPorts.Describe(node).Parameters.Any(p => p.Id == operand && (p.IsFolder || p.IsZipPath));
         var variable = node.Kind == "variable";
         if ((variable && node.EncodedFolderPath) || (!variable && use == Use.Folder) || (explicitFolder && node.Network is null))
             return (ResolveStored(value, folder), variable);
@@ -112,7 +112,7 @@ internal sealed class ProjectPaths
             }
             var slot = definition.HasVariableOutput && parameter.Id == "value" ? outputs.GetValueOrDefault("value") ?? new()
                 : inputs.GetValueOrDefault(parameter.Id) ?? new();
-            if (parameter.IsFolder)
+            if (parameter.IsFolder || parameter.IsZipPath)
                 Mark(slot, Use.Folder);
             else if (node.Network is null && !definition.HasVariableOutput && !definition.ReadsInputTypesOnly)
                 Mark(slot, Use.Text);
@@ -177,7 +177,7 @@ internal sealed class ProjectPaths
                 if (!slot.IsTemplate && values.TryGetValue(operand, out var value) && !string.IsNullOrWhiteSpace(value))
                     (values[operand], encoded) = convert(node, operand, slot.Use, value);
             var port = node.Port;
-            if (storing && port?.Parameter is { IsFolder: true } parameter)
+            if (storing && port?.Parameter is { } parameter && (parameter.IsFolder || parameter.IsZipPath))
                 port = port with { Parameter = parameter with { DefaultValue = "" } };
             nodes[i] = node with { Parameters = values, EncodedFolderPath = encoded, Port = port,
                 Network = pathsForNode.Child is { } child ? Transform(child, convert, node.Network, storing) : null };

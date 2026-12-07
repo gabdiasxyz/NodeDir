@@ -180,6 +180,16 @@
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,12 V1 H9 M5,4 H11 L15,8 V15 H5 Z M11,4 V8 H15" />
         </DrawingImage.Drawing>
     </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.zip">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,2 H14 V14 H2 Z M5,5 L8,8 L11,5 M8,8 V11 M6,11 H10" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.unzip">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M4,4 H2 V14 H14 V4 H12 M8,1 V9 M4.5,4.5 L8,1 L11.5,4.5 M5,11 H11" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
     <DrawingImage x:Key="NodeIcon.rename">
         <DrawingImage.Drawing>
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M6,4 H1 V12 H6 M11,4 H15 V12 H11 M5.5,1 H11 M8.25,1 V15 M5.5,15 H11" />
@@ -535,6 +545,8 @@
             <Trigger Property="Tag" Value="build-path"><Setter Property="Source" Value="{StaticResource NodeIcon.build-path}" /></Trigger>
             <Trigger Property="Tag" Value="compare-folders"><Setter Property="Source" Value="{StaticResource NodeIcon.compare-folders}" /></Trigger>
             <Trigger Property="Tag" Value="create-folder"><Setter Property="Source" Value="{StaticResource NodeIcon.create-folder}" /></Trigger>
+            <Trigger Property="Tag" Value="zip"><Setter Property="Source" Value="{StaticResource NodeIcon.zip}" /></Trigger>
+            <Trigger Property="Tag" Value="unzip"><Setter Property="Source" Value="{StaticResource NodeIcon.unzip}" /></Trigger>
             <Trigger Property="Tag" Value="distinct-files"><Setter Property="Source" Value="{StaticResource NodeIcon.distinct-files}" /></Trigger>
             <Trigger Property="Tag" Value="aggregate"><Setter Property="Source" Value="{StaticResource NodeIcon.aggregate}" /></Trigger>
             <Trigger Property="Tag" Value="remove"><Setter Property="Source" Value="{StaticResource NodeIcon.remove}" /></Trigger>
