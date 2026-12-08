@@ -1,0 +1,37 @@
+{
+  "version": 4,
+  "options": {},
+  "graph": {
+    "nodes": [
+      {
+        "kind": "subnet", "name": "Docs to PDF", "templateId": "docs-to-pdf", "parameters": {"destination": ""},
+        "network": {
+          "nodes": [
+            {"kind": "input", "x": 0, "y": 0, "parameters": {}, "port": {"id": "source", "label": "DOC/DOCX in", "type": "Files"}},
+            {"kind": "input", "x": 0, "y": 450, "parameters": {}, "port": {"id": "destination", "label": "Output folder", "type": "String", "parameter": {"id": "destination", "label": "Output folder", "type": "String", "defaultValue": "", "isFolder": true}}},
+            {"kind": "read-property", "x": 245, "y": 130, "parameters": {"value": "FileName", "attribute": "DocumentName", "type": "String", "raw-path": "true"}},
+            {"kind": "split", "x": 510, "y": 0, "parameters": {"value": "DocumentName matches (?i)\\.docx?\\z"}},
+            {"kind": "regex-replace", "x": 510, "y": 215, "parameters": {"value": "", "pattern": "(?i)\\.docx?\\z", "replacement": ".pdf"}},
+            {"kind": "build-path", "x": 510, "y": 450, "parameters": {"base": "", "relative": ""}},
+            {"kind": "build-string", "x": 790, "y": 230, "parameters": {"value": "{InputA}\\{InputB}", "input-a": "", "input-a-type": "String", "input-b": "", "input-b-type": "String"}},
+            {"kind": "run-tool", "x": 1060, "y": 0, "parameters": {"expression": "soffice.exe --headless --norestore --convert-to pdf:writer_pdf_Export --outdir {InputA} {FilesIn}", "use-shell": "false", "output-kind": "file", "output-path": "", "input-a": "", "input-a-type": "String"}},
+            {"kind": "output", "x": 1400, "y": 0, "parameters": {}, "port": {"id": "result", "label": "Converted PDFs", "type": "Files"}}
+          ],
+          "links": [
+            {"from": 0, "to": 2, "source": "port", "target": "files"},
+            {"from": 2, "to": 3, "source": "files", "target": "files"},
+            {"from": 2, "to": 4, "source": "attribute", "target": "value"},
+            {"from": 1, "to": 5, "source": "port", "target": "base"},
+            {"from": 5, "to": 6, "source": "value", "target": "input-a"},
+            {"from": 4, "to": 6, "source": "value", "target": "input-b"},
+            {"from": 3, "to": 7, "source": "matched", "target": "files"},
+            {"from": 5, "to": 7, "source": "value", "target": "input-a"},
+            {"from": 6, "to": 7, "source": "value", "target": "output-path"},
+            {"from": 7, "to": 8, "source": "files", "target": "port"}
+          ]
+        }
+      }
+    ],
+    "links": []
+  }
+}

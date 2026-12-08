@@ -218,11 +218,15 @@ public sealed class NodeField(NodeCard node, NodeParameter definition, NodePort?
     private string _value = definition.DefaultValue;
     public NodeParameter Definition { get; private set; } = definition;
     public bool HasChoices => Definition.Choices is not null;
+    public IReadOnlyList<string>? DisplayChoices => node.Definition.Id == RunToolNode.Id && Definition.Id == RunToolNode.OutputKind
+        ? ["Original", "File", "Folder"]
+        : Definition.Choices;
     public string DisplayLabel => Definition.Label.ToUpperInvariant();
     public Func<string, Task<IReadOnlyList<string>>>? SuggestionSource { get; } = ParameterSuggestionSources.Resolve(definition.SuggestionSourceId);
     public bool ShowsConnector => Definition.Connectable || input is not null;
     public bool IsBuildStringInput => node.HasDynamicInputs && Definition.TypeSelector is not null;
-    public bool IsBuildStringType => node.HasDynamicInputs && HasChoices;
+    public bool IsBuildStringType => node.HasDynamicInputs && HasChoices &&
+        Definition.Id.EndsWith("-type", StringComparison.Ordinal) && BuildStringNode.InputIndex(Definition.Id[..^5]) >= 0;
     public string AddInputName => $"Add after {Definition.Label}";
     public string RemoveInputName => $"Remove {Definition.Label}";
     public NodePort Port { get; } = input ?? new(node, definition.Id, definition.Type, Label: definition.Label,

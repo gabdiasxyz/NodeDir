@@ -29,6 +29,7 @@
     <EmbeddedResource Include="Templates/filter-by-name.ndir" LogicalName="NodeDir.filter-by-name.ndir" />
     <EmbeddedResource Include="Templates/filter-by-size.ndir" LogicalName="NodeDir.filter-by-size.ndir" />
     <EmbeddedResource Include="Templates/filter-by-text.ndir" LogicalName="NodeDir.filter-by-text.ndir" />
+    <EmbeddedResource Include="Templates/Media/*.ndir" LogicalName="NodeDir.%(Filename).ndir" />
   </ItemGroup>
 
 </Project>

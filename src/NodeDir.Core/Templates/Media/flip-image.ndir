@@ -1,0 +1,37 @@
+{
+  "version": 4,
+  "options": {},
+  "graph": {
+    "nodes": [
+      {
+        "kind": "subnet", "name": "Flip Image", "templateId": "flip-image", "parameters": {"output-folder": "", "direction": "Vertical"},
+        "network": {
+          "nodes": [
+            {"kind": "input", "x": 0, "y": 0, "parameters": {}, "port": {"id": "files", "label": "Files in", "type": "Files"}},
+            {"kind": "input", "x": 0, "y": 120, "parameters": {}, "port": {"id": "output-folder", "label": "Output folder (separate from sources)", "type": "String", "parameter": {"id": "output-folder", "label": "Output folder (separate from sources)", "type": "String", "defaultValue": "", "isFolder": true}}},
+            {"kind": "input", "x": 0, "y": 240, "parameters": {}, "port": {"id": "direction", "label": "Direction", "type": "String", "parameter": {"id": "direction", "label": "Direction", "type": "String", "defaultValue": "Vertical", "choices": ["Vertical", "Horizontal"]}}},
+            {"kind": "read-property", "x": 260, "y": 0, "parameters": {"value": "FileName", "attribute": "SourceName", "type": "String", "raw-path": "true"}},
+            {"kind": "build-path", "x": 260, "y": 120, "parameters": {"base": "", "relative": ""}},
+            {"kind": "build-string", "x": 530, "y": 120, "parameters": {"value": "{InputA}/{######}-flip-image-{InputB}", "input-a": "", "input-a-type": "String", "input-b": "", "input-b-type": "String"}},
+            {"kind": "regex-replace", "x": 530, "y": 270, "parameters": {"value": "", "pattern": "^(?:Vert(i)cal|H(o)rizontal)$", "replacement": "-fl$1$2p"}},
+            {"kind": "run-tool", "x": 820, "y": 0, "parameters": {"expression": "magick.exe {FilesIn} -delete 1--1 {B} -define filename:literal=true {A}", "use-shell": "false", "output-kind": "file", "output-path": "", "input-a": "", "input-a-type": "String", "input-b": "", "input-b-type": "String"}},
+            {"kind": "output", "x": 1100, "y": 0, "parameters": {}, "port": {"id": "files", "label": "Output images", "type": "Files"}}
+          ],
+          "links": [
+            {"from": 0, "to": 3, "source": "port", "target": "files"},
+            {"from": 1, "to": 4, "source": "port", "target": "base"},
+            {"from": 4, "to": 5, "source": "value", "target": "input-a"},
+            {"from": 3, "to": 5, "source": "attribute", "target": "input-b"},
+            {"from": 2, "to": 6, "source": "port", "target": "value"},
+            {"from": 0, "to": 7, "source": "port", "target": "files"},
+            {"from": 5, "to": 7, "source": "value", "target": "output-path"},
+            {"from": 5, "to": 7, "source": "value", "target": "input-a"},
+            {"from": 6, "to": 7, "source": "value", "target": "input-b"},
+            {"from": 7, "to": 8, "source": "files", "target": "port"}
+          ]
+        }
+      }
+    ],
+    "links": []
+  }
+}

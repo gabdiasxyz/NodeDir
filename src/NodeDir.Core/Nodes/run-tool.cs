@@ -7,22 +7,34 @@ namespace NodeDir.Core;
 internal static class RunToolNode
 {
     internal const string Id = "run-tool", Expression = "expression", Name = "Run Tool", UseShell = "use-shell", FilesIn = "FilesIn";
+    internal const string OutputKind = "output-kind";
+    private const string Batch = "batch", OutputPath = "output-path";
+    private const string Original = "original", FileOutput = "file", FolderOutput = "folder";
     private const string InputPrefix = "Input";
 
     internal static NodeDefinition Definition { get; } = new(Id, Name,
         "Run an approved command such as magick identify {FilesIn} once per file. Use {A} or {InputA} for a scalar or per-file input. Manual Run only. Use Shell opts into Windows PowerShell; placeholders must be standalone arguments of a simple command. " +
+        "Direct commands can return files from a new file or folder at an absolute Output Path. Pass that same path to the command separately. " +
+        "Batch runs a direct command once, expanding each standalone {FilesIn} to one argument per current file in selection order. Other arguments and Output Path use scalar values or the first eligible row. " +
         "If a tool starts but needs administrator privileges for its work, use Open with Administrator Privileges before running the project.",
         PortType.Files, PortType.Files, [new(Expression, "Expression", PortType.String, "", Connectable: false, Multiline: true),
-            new(UseShell, "Use Shell", PortType.Boolean, "false", Connectable: false, Optional: true)],
+            new(UseShell, "Use Shell", PortType.Boolean, "false", Connectable: false, Optional: true),
+            new(OutputKind, "Output Kind", PortType.String, Original, Connectable: false, Choices: [Original, FileOutput, FolderOutput], Optional: true),
+            new(OutputPath, "Output Path", PortType.String, "", AcceptsSeries: true, Optional: true),
+            new(Batch, "Batch", PortType.Boolean, "false", Optional: true)],
         Evaluate, HasEffects: true, FileInputLabel: "Files In", PrimaryOutput: new(NodeDefinition.FilesPort, "Files", PortType.Files))
     {
         AdditionalParameters = BuildStringNode.DynamicParameters,
         DynamicParametersAfterFields = true,
+        FileRowTemplates = new HashSet<string> { OutputPath },
         ReferencedInputs = ReferencedInputs
     };
 
     private static string[] ReferencedInputs(IReadOnlyDictionary<string, string> parameters)
     {
+        string[] required = parameters.GetValueOrDefault(OutputKind, Original) == Original
+            ? [NodeDefinition.FilesPort, Batch]
+            : [NodeDefinition.FilesPort, Batch, OutputPath];
         try
         {
             var expression = parameters.GetValueOrDefault(Expression, "");
@@ -31,24 +43,35 @@ internal static class RunToolNode
                 : ReadCommand(expression).Arguments.SelectMany(parts => parts)
                     .Where(part => part.Kind == ParameterReferences.PartKind.Reference)
                     .Select(part => ParameterId(part.Text)).OfType<string>().Where(parameters.ContainsKey);
-            return [NodeDefinition.FilesPort, .. inputs.Distinct()];
+            return [.. required, .. inputs.Distinct()];
         }
-        catch (FormatException) { return [NodeDefinition.FilesPort]; }
-        catch (IOException) { return [NodeDefinition.FilesPort]; }
+        catch (FormatException) { return required; }
+        catch (IOException) { return required; }
     }
 
     private static NodeResult Evaluate(NodeContext context)
     {
         if (context.Input is not { } input)
             return new([], "Connect a file list to Run Tool.");
+        var outputKind = context.Value(OutputKind);
+        if (outputKind is not (Original or FileOutput or FolderOutput))
+            return new([], "Run Tool Output Kind must be original, file, or folder.");
+        var returnsOriginals = outputKind == Original;
+        var folderOutput = outputKind == FolderOutput;
         var rows = Enumerable.Range(0, input.Files.Count).ToArray();
         if (context.Preview is not null)
-            return context.SelectionRows(rows, rows, "Preview only: Run Tool did not launch. Showing the input files, not tool results.")
+            return (returnsOriginals
+                ? context.SelectionRows(rows, rows, "Preview only: Run Tool did not launch. Showing the input files, not tool results.")
+                : new NodeResult([], Warning: "Preview only: Run Tool did not launch. Output files are available only after Run."))
                 with { HasLocalPreviewValues = true };
 
         var expression = context.Value(Expression);
         var permission = context.RunTool ?? throw new IOException("Run Tool requires explicit approval before Run.");
-        var shell = context.Value(UseShell) == "true" ? ReadShell(expression, context.ValueTypes.ContainsKey) : null;
+        var batch = context.Value(Batch) == "true";
+        var useShell = context.Value(UseShell) == "true";
+        if ((!returnsOriginals || batch) && useShell)
+            return new([], "Run Tool requires a direct command for Batch or new outputs; disable Use Shell.");
+        var shell = useShell ? ReadShell(expression, context.ValueTypes.ContainsKey) : null;
         var command = shell is null ? ReadCommand(expression) : null;
         var executable = command is null ? null : ResolveExecutable(command.Executable);
         if (shell is not null)
@@ -60,42 +83,153 @@ internal static class RunToolNode
                 part.Text != FilesIn && (ParameterId(part.Text) is not { } id || !context.ValueTypes.ContainsKey(id)));
             if (unknown.Kind == ParameterReferences.PartKind.Reference)
                 return new([], $"Unknown Run Tool argument reference {{{unknown.Text}}}. Escape literal braces as {{ and }} by doubling them.");
+            if (batch && (!command.Arguments.Any(IsFilesArgument) || command.Arguments.Any(argument => !IsFilesArgument(argument) && argument.Any(IsFilesReference))))
+                return new([], "Run Tool Batch requires standalone {FilesIn} arguments; do not embed {FilesIn} in an argument.");
         }
         var selected = new List<int>();
+        var outputs = new List<(string Path, string Root)>();
         var diagnostics = new List<NodeDiagnostic>();
         var ordinals = new ParameterReferences.Ordinals();
 
-        foreach (var row in rows)
+        if (batch)
+        {
+            var eligibleRows = new List<int>();
+            var firstOrdinal = 0;
+            foreach (var row in rows)
+            {
+                context.CancellationToken.ThrowIfCancellationRequested();
+                if (input.IsPlaceholderAt(row))
+                    continue;
+                var ordinal = ordinals.Next(false);
+                if (!IsEligible(row))
+                {
+                    diagnostics.Add(new(input.Files[row], "The input must be a current absolute file path.", Skipped: false));
+                    continue;
+                }
+                if (eligibleRows.Count == 0)
+                    firstOrdinal = ordinal;
+                eligibleRows.Add(row);
+            }
+            if (eligibleRows.Count > 0)
+                Execute(eligibleRows[0], firstOrdinal, eligibleRows);
+        }
+        else
+        {
+            foreach (var row in rows)
+                if (!input.IsPlaceholderAt(row))
+                    Execute(row, ordinals.Next(false));
+        }
+
+        if (!returnsOriginals)
+            return new(outputs.Select(output => output.Path).ToArray())
+            {
+                Effect = new(Name, "succeeded", outputs.Count, diagnostics),
+                FileRoots = outputs.Select(output => output.Root).ToArray(),
+                FileEpochs = Enumerable.Repeat(context.CurrentEpoch, outputs.Count).ToArray()
+            };
+        return context.SelectionRows(rows, selected) with
+        {
+            Effect = new(Name, "succeeded", selected.Count, diagnostics),
+            FileEpochs = selected.Select(row => input.FileEpochAt(row, context.FileSelectionEpoch)).ToArray()
+        };
+
+        bool IsEligible(int row) => Path.IsPathFullyQualified(input.Files[row]) && context.IsCurrentFile(row) && File.Exists(input.Files[row]);
+
+        void Execute(int row, int ordinal, IReadOnlyList<int>? batchRows = null)
         {
             context.CancellationToken.ThrowIfCancellationRequested();
-            if (input.IsPlaceholderAt(row))
-                continue;
             var path = input.Files[row];
-            var ordinal = ordinals.Next(false);
             try
             {
-                if (!Path.IsPathFullyQualified(path) || !context.IsCurrentFile(row) || !File.Exists(path))
+                if (!IsEligible(row))
                     throw new IOException("The input must be a current absolute file path.");
                 string? Value(string id) => context.ValueAt(id, input, row, ordinal);
+                var destination = returnsOriginals ? null : RequireAbsentOutput(Value(OutputPath), context.PathBase, folderOutput);
                 var exitCode = shell is not null
                     ? permission.RunShell(shell, path, Value, context.PathBase, context.ToolExecution, context.CancellationToken)
-                    : permission.Run(DirectStart(executable!, command!, path, ordinal, Value), context.ToolExecution, context.CancellationToken);
+                    : permission.Run(DirectStart(executable!, command!, path, ordinal, Value, batchRows?.Select(index => input.Files[index])),
+                        context.ToolExecution, context.CancellationToken);
                 if (exitCode != 0)
                     throw new IOException($"Tool exited with exit code {exitCode}.");
-                if (!File.Exists(path))
+                if (batchRows is not null)
+                {
+                    var missing = false;
+                    foreach (var index in batchRows)
+                    {
+                        var original = input.Files[index];
+                        if (!File.Exists(original))
+                        {
+                            diagnostics.Add(new(original, "The tool succeeded but the original input file no longer exists.", Skipped: false));
+                            missing = true;
+                        }
+                        else if (returnsOriginals)
+                            selected.Add(index);
+                    }
+                    if (missing)
+                        return;
+                }
+                else if (!File.Exists(path))
                     throw new IOException("The tool succeeded but the original input file no longer exists.");
-                selected.Add(row);
+                if (batchRows is null && returnsOriginals)
+                    selected.Add(row);
+                if (destination is not null)
+                    outputs.AddRange(ReadOutputs(destination, folderOutput, context));
             }
             catch (Exception error) when (error is FormatException or InvalidOperationException or Win32Exception || FileSafety.IsFileError(error))
             {
                 diagnostics.Add(new(path, error.Message, Skipped: false));
             }
         }
-        return context.SelectionRows(rows, selected) with
+    }
+
+    private static string RequireAbsentOutput(string? path, string pathBase, bool folderOutput)
+    {
+        if (folderOutput && path is not null)
+            path = Path.TrimEndingDirectorySeparator(path);
+        if (string.IsNullOrEmpty(path) || !Path.IsPathFullyQualified(path) || Path.GetDirectoryName(path) is not { } folder ||
+            Path.GetFileName(path) is not { Length: > 0 } name || !ArchiveFiles.IsSafeName(name))
+            throw new IOException("Run Tool Output Path must be an absolute local path with an ordinary name.");
+        var (_, key) = FileEntryKeys.GetLocalDestination(folder, pathBase, preview: false, Name, requireOrdinaryFolders: true);
+        var destination = Path.Combine(key, name);
+        if (FileSafety.ReadAttributes(destination) is not null)
+            throw new IOException($"Run Tool Output Path already exists: '{destination}'.");
+        return destination;
+    }
+
+    private static (string Path, string Root)[] ReadOutputs(string destination, bool folderOutput, NodeContext context)
+    {
+        if (!folderOutput)
         {
-            Effect = new(Name, "succeeded", selected.Count, diagnostics),
-            FileEpochs = selected.Select(row => input.FileEpochAt(row, context.FileSelectionEpoch)).ToArray()
-        };
+            OpenWithNode.VerifyFile(destination, "Output", Name);
+            if (FileSafety.ReadAttributes(destination)?.HasFlag(FileAttributes.Device) == true)
+                throw new IOException($"Run Tool Output must be an ordinary file: '{destination}'.");
+            return [(destination, Path.GetDirectoryName(destination)!)];
+        }
+        var files = new List<string>();
+        var pending = new Stack<string>();
+        pending.Push(destination);
+        var options = new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.Device, IgnoreInaccessible = false };
+        while (pending.TryPop(out var directory))
+        {
+            context.CancellationToken.ThrowIfCancellationRequested();
+            FileEntryKeys.GetLocalDestination(directory, context.PathBase, preview: false, Name, requireOrdinaryFolders: true);
+            foreach (var entry in Directory.EnumerateFileSystemEntries(directory, "*", options))
+            {
+                context.CancellationToken.ThrowIfCancellationRequested();
+                // Enumerated names are literal directory entries, not authored paths or DOS aliases.
+                var name = Path.GetFileName(entry);
+                if (name.Length is not (> 0 and <= 255) || !FileSafety.IsValidFilename(name) || name.IndexOfAny(['/', '\\', ':']) >= 0 ||
+                    FileSafety.ReadAttributes(entry) is not { } attributes ||
+                    (attributes & (FileAttributes.ReparsePoint | FileAttributes.Device)) != 0)
+                    continue;
+                if (attributes.HasFlag(FileAttributes.Directory))
+                    pending.Push(entry);
+                else
+                    files.Add(entry);
+            }
+        }
+        return files.Order(StringComparer.OrdinalIgnoreCase).ThenBy(path => path, StringComparer.Ordinal)
+            .Select(file => (file, destination)).ToArray();
     }
 
     internal static bool UsesShell(IReadOnlyDictionary<string, string> parameters) => parameters.GetValueOrDefault(UseShell) == "true";
@@ -109,23 +243,37 @@ internal static class RunToolNode
         RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
     };
 
-    private static ProcessStartInfo DirectStart(string executable, Command command, string path, int ordinal, Func<string, string?> value)
+    private static bool IsFilesReference(ParameterReferences.Part part) => part.Kind == ParameterReferences.PartKind.Reference && part.Text == FilesIn;
+    private static bool IsFilesArgument(ParameterReferences.Part[] parts) => parts is [var part] && IsFilesReference(part);
+
+    private static ProcessStartInfo DirectStart(string executable, Command command, string path, int ordinal, Func<string, string?> value,
+        IEnumerable<string>? batchPaths)
     {
         var start = StartInfo(executable, Path.GetDirectoryName(executable)!);
         var remaining = 30_000;
         foreach (var argument in command.Arguments)
         {
-            var expanded = ParameterReferences.Format(argument.Select(part => part.Kind != ParameterReferences.PartKind.Reference ? part :
+            if (batchPaths is not null && IsFilesArgument(argument))
+            {
+                foreach (var file in batchPaths)
+                    AddArgument(file);
+                continue;
+            }
+            AddArgument(ParameterReferences.Format(argument.Select(part => part.Kind != ParameterReferences.PartKind.Reference ? part :
                 new ParameterReferences.Part(ParameterReferences.PartKind.Literal, part.Text == FilesIn ? path :
-                    value(ParameterId(part.Text)!) ?? throw new FormatException($"No value for {{{part.Text}}} on this input file."))).ToArray(), ordinal);
-            remaining -= expanded.Length + 1;
-            if (remaining < 0 || expanded.Contains('\0'))
-                throw new FormatException("Expanded Run Tool arguments are too long or contain a null character.");
-            start.ArgumentList.Add(expanded);
+                    value(ParameterId(part.Text)!) ?? throw new FormatException($"No value for {{{part.Text}}} on this input file."))).ToArray(), ordinal));
         }
         // Revalidate on each launch: a preceding invocation could have moved or replaced the executable.
         OpenWithNode.VerifyFile(executable, "Executable", Name);
         return start;
+
+        void AddArgument(string argument)
+        {
+            remaining -= argument.Length + 1;
+            if (remaining < 0 || argument.Contains('\0'))
+                throw new FormatException("Expanded Run Tool arguments are too long or contain a null character.");
+            start.ArgumentList.Add(argument);
+        }
     }
 
     private static string? ParameterId(string reference)

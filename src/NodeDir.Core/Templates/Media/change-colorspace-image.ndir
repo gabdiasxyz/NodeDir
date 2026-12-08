@@ -1,0 +1,37 @@
+{
+  "version": 4,
+  "options": {},
+  "graph": {
+    "nodes": [
+      {
+        "kind": "subnet", "name": "Change Colorspace Image", "templateId": "change-colorspace-image", "parameters": {"output-folder": "", "colorspace": "sRGB"},
+        "network": {
+          "nodes": [
+            {"kind": "input", "x": 0, "y": 0, "parameters": {}, "port": {"id": "files", "label": "Files in", "type": "Files"}},
+            {"kind": "input", "x": 0, "y": 120, "parameters": {}, "port": {"id": "output-folder", "label": "Output folder (separate from sources)", "type": "String", "parameter": {"id": "output-folder", "label": "Output folder (separate from sources)", "type": "String", "defaultValue": "", "isFolder": true}}},
+            {"kind": "read-property", "x": 260, "y": 0, "parameters": {"value": "Stem", "attribute": "SourceName", "type": "String", "raw-path": "true"}},
+            {"kind": "build-path", "x": 260, "y": 120, "parameters": {"base": "", "relative": ""}},
+            {"kind": "build-string", "x": 530, "y": 120, "parameters": {"value": "{InputA}/{######}-change-colorspace-image-{InputB}.tiff", "input-a": "", "input-a-type": "String", "input-b": "", "input-b-type": "String"}},
+            {"kind": "run-tool", "x": 820, "y": 0, "parameters": {"expression": "magick.exe {FilesIn} -delete 1--1 -colorspace {B} -depth 16 -define filename:literal=true {A}", "use-shell": "false", "output-kind": "file", "output-path": "", "input-a": "", "input-a-type": "String", "input-b": "sRGB", "input-b-type": "String"}},
+            {"kind": "output", "x": 1100, "y": 0, "parameters": {}, "port": {"id": "files", "label": "TIFF images", "type": "Files"}},
+            {"kind": "input", "x": 0, "y": 240, "parameters": {}, "port": {"id": "colorspace", "label": "Target colorspace", "type": "String", "parameter": {"id": "colorspace", "label": "Target colorspace", "type": "String", "defaultValue": "sRGB", "choices": ["sRGB", "Gray", "CMYK"]}}},
+            {"kind": "regex", "x": 530, "y": 310, "parameters": {"value": "", "pattern": "\\A(?:sRGB|Gray|CMYK)\\z", "group": "0"}}
+          ],
+          "links": [
+            {"from": 0, "to": 2, "source": "port", "target": "files"},
+            {"from": 1, "to": 3, "source": "port", "target": "base"},
+            {"from": 3, "to": 4, "source": "value", "target": "input-a"},
+            {"from": 2, "to": 4, "source": "attribute", "target": "input-b"},
+            {"from": 0, "to": 5, "source": "port", "target": "files"},
+            {"from": 4, "to": 5, "source": "value", "target": "output-path"},
+            {"from": 4, "to": 5, "source": "value", "target": "input-a"},
+            {"from": 5, "to": 6, "source": "files", "target": "port"},
+            {"from": 7, "to": 8, "source": "port", "target": "value"},
+            {"from": 8, "to": 5, "source": "value", "target": "input-b"}
+          ]
+        }
+      }
+    ],
+    "links": []
+  }
+}

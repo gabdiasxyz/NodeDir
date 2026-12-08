@@ -1,0 +1,28 @@
+{
+  "version": 4,
+  "options": {},
+  "graph": {
+    "nodes": [
+      {
+        "kind": "subnet", "name": "RAR", "templateId": "rar", "parameters": {"destination": ""},
+        "network": {
+          "nodes": [
+            {"kind": "input", "x": 0, "y": 0, "parameters": {}, "port": {"id": "source", "label": "Files in", "type": "Files"}},
+            {"kind": "input", "x": 0, "y": 170, "parameters": {}, "port": {"id": "destination", "label": "Archive path (absolute)", "type": "String", "parameter": {"id": "destination", "label": "Archive path (absolute)", "type": "String", "defaultValue": ""}}},
+            {"kind": "regex-replace", "x": 240, "y": 170, "parameters": {"value": "", "pattern": "(?i)(?<=.)(?<!\\.rar)\\z", "replacement": ".rar"}},
+            {"kind": "run-tool", "x": 520, "y": 0, "parameters": {"expression": "rar.exe a -cfg- -ep1 -ol- -r- -- {InputA} {FilesIn}", "use-shell": "false", "batch": "true", "output-kind": "file", "output-path": "", "input-a": "", "input-a-type": "String"}},
+            {"kind": "output", "x": 850, "y": 0, "parameters": {}, "port": {"id": "result", "label": "Archive", "type": "Files"}}
+          ],
+          "links": [
+            {"from": 1, "to": 2, "source": "port", "target": "value"},
+            {"from": 0, "to": 3, "source": "port", "target": "files"},
+            {"from": 2, "to": 3, "source": "value", "target": "output-path"},
+            {"from": 2, "to": 3, "source": "value", "target": "input-a"},
+            {"from": 3, "to": 4, "source": "files", "target": "port"}
+          ]
+        }
+      }
+    ],
+    "links": []
+  }
+}

@@ -33,6 +33,9 @@ internal static class NodePaletteCatalog
             SubnetTemplate.FilterByNamePaletteId, SubnetTemplate.FilterBySizePaletteId, SubnetTemplate.FilterByTextPaletteId,
             "sort", "select-range", "count-files", "distinct-files", "file-set-operations", JoinByAttributeNode.Id, "compare-folders", SubnetTemplate.FindDuplicatesPaletteId, "zip", "unzip"),
         Folder("File Operations", "build-path", "create-folder", "copy", "rename", "replace-text", "open-with", "run-tool", SubnetTemplate.OpenFilesByExtensionPaletteId, SubnetTemplate.OpenFirstFilePaletteId, "remove", SubnetTemplate.MovePaletteId),
+        MediaFolder("Archives", "rar", "unrar"),
+        MediaFolder("Images", "compress-image", "resize-image", "crop-image", "convert-image", "rotate-image", "flip-image", "change-colorspace-image", "strip-image-metadata"),
+        MediaFolder("PDF", "image-to-pdf", "docs-to-pdf", "extract-pdf-page", "combine-pdf", "extract-pdf-text", "ocr-pdf", "rotate-pdf", "compress-pdf"),
         Folder("File Groups", "group", "select-group", "group-by-attribute", "rename-group", "group-set-operations", "flatten-groups"),
         Folder("Attributes", "read-property", "read-text", "read-attribute", "has-attribute", "attribute-to-value", "rename-attribute", "set-attribute", "default-attribute", "set-placeholder-attribute", "remove-attribute", "hash-files"),
         Folder("Logic", "add", "subtract", "multiply", "divide", "modulo", "min", "max", "abs", "floor", "aggregate"),
@@ -48,4 +51,5 @@ internal static class NodePaletteCatalog
     ];
 
     private static PaletteFolder Folder(string name, params string[] ids) => new(name, ids.Select(id => ById[id]).ToArray());
+    private static PaletteFolder MediaFolder(string name, params string[] ids) => Folder(name, ids.Select(id => "template:" + id).ToArray());
 }

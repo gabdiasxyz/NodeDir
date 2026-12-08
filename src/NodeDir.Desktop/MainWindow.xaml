@@ -348,7 +348,7 @@
                                             <CheckBox x:Name="BuildStringBooleanValue" Visibility="Collapsed" Height="22"
                                                       IsEnabled="{Binding Port.IsEditable}" IsChecked="{Binding Checked, NotifyOnSourceUpdated=True}"
                                                       AutomationProperties.Name="{Binding DisplayLabel}" Style="{StaticResource NodeBooleanField}" />
-                                            <ComboBox x:Name="ChoiceParameter" Visibility="Collapsed" ItemsSource="{Binding Definition.Choices}"
+                                            <ComboBox x:Name="ChoiceParameter" Visibility="Collapsed" ItemsSource="{Binding DisplayChoices}"
                                                       SelectedIndex="{Binding SelectedChoiceIndex, Mode=TwoWay, NotifyOnSourceUpdated=True}"
                                                       IsEnabled="{Binding Port.IsEditable}"
                                                       AutomationProperties.Name="{Binding DisplayLabel}" />

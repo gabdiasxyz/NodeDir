@@ -1,0 +1,26 @@
+{
+  "version": 4,
+  "options": {},
+  "graph": {
+    "nodes": [
+      {
+        "kind": "subnet", "name": "Image to PDF", "templateId": "image-to-pdf", "parameters": {"destination": ""},
+        "network": {
+          "nodes": [
+            {"kind": "input", "x": 0, "y": 0, "parameters": {}, "port": {"id": "source", "label": "Images in", "type": "Files"}},
+            {"kind": "input", "x": 0, "y": 170, "parameters": {}, "port": {"id": "destination", "label": "PDF path (absolute)", "type": "String", "parameter": {"id": "destination", "label": "PDF path (absolute)", "type": "String", "defaultValue": ""}}},
+            {"kind": "run-tool", "x": 300, "y": 0, "parameters": {"expression": "img2pdf.exe --output {InputA} -- {FilesIn}", "use-shell": "false", "batch": "true", "output-kind": "file", "output-path": "", "input-a": "", "input-a-type": "String"}},
+            {"kind": "output", "x": 620, "y": 0, "parameters": {}, "port": {"id": "result", "label": "PDF", "type": "Files"}}
+          ],
+          "links": [
+            {"from": 0, "to": 2, "source": "port", "target": "files"},
+            {"from": 1, "to": 2, "source": "port", "target": "output-path"},
+            {"from": 1, "to": 2, "source": "port", "target": "input-a"},
+            {"from": 2, "to": 3, "source": "files", "target": "port"}
+          ]
+        }
+      }
+    ],
+    "links": []
+  }
+}

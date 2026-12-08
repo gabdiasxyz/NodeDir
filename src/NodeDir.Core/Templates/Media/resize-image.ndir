@@ -1,0 +1,43 @@
+{
+  "version": 4,
+  "options": {},
+  "graph": {
+    "nodes": [
+      {
+        "kind": "subnet", "name": "Resize Image", "templateId": "resize-image", "parameters": {"output-folder": "", "width": "1024", "height": "1024", "preserve-aspect": "true"},
+        "network": {
+          "nodes": [
+            {"kind": "input", "x": 0, "y": 0, "parameters": {}, "port": {"id": "files", "label": "Files in", "type": "Files"}},
+            {"kind": "input", "x": 0, "y": 120, "parameters": {}, "port": {"id": "output-folder", "label": "Output folder (separate from sources)", "type": "String", "parameter": {"id": "output-folder", "label": "Output folder (separate from sources)", "type": "String", "defaultValue": "", "isFolder": true}}},
+            {"kind": "input", "x": 0, "y": 240, "parameters": {}, "port": {"id": "width", "label": "Width (px)", "type": "Number", "parameter": {"id": "width", "label": "Width (px)", "type": "Number", "defaultValue": "1024"}}},
+            {"kind": "input", "x": 0, "y": 360, "parameters": {}, "port": {"id": "height", "label": "Height (px)", "type": "Number", "parameter": {"id": "height", "label": "Height (px)", "type": "Number", "defaultValue": "1024"}}},
+            {"kind": "input", "x": 0, "y": 480, "parameters": {}, "port": {"id": "preserve-aspect", "label": "Preserve aspect ratio", "type": "Boolean", "parameter": {"id": "preserve-aspect", "label": "Preserve aspect ratio", "type": "Boolean", "defaultValue": "true"}}},
+            {"kind": "read-property", "x": 260, "y": 0, "parameters": {"value": "FileName", "attribute": "SourceName", "type": "String", "raw-path": "true"}},
+            {"kind": "build-path", "x": 260, "y": 120, "parameters": {"base": "", "relative": ""}},
+            {"kind": "build-string", "x": 530, "y": 120, "parameters": {"value": "{InputA}/{######}-resize-image-{InputB}", "input-a": "", "input-a-type": "String", "input-b": "", "input-b-type": "String"}},
+            {"kind": "build-string", "x": 260, "y": 270, "parameters": {"value": "{InputA}x{InputB}!{InputC}", "input-a": "", "input-a-type": "Number", "input-b": "", "input-b-type": "Number", "input-c": "false", "input-c-type": "Boolean"}},
+            {"kind": "regex-replace", "x": 530, "y": 270, "parameters": {"value": "", "pattern": "!true$|false$", "replacement": ""}},
+            {"kind": "run-tool", "x": 820, "y": 0, "parameters": {"expression": "magick.exe {FilesIn} -delete 1--1 -resize {B} -define filename:literal=true {A}", "use-shell": "false", "output-kind": "file", "output-path": "", "input-a": "", "input-a-type": "String", "input-b": "", "input-b-type": "String"}},
+            {"kind": "output", "x": 1100, "y": 0, "parameters": {}, "port": {"id": "files", "label": "Output images", "type": "Files"}}
+          ],
+          "links": [
+            {"from": 0, "to": 5, "source": "port", "target": "files"},
+            {"from": 1, "to": 6, "source": "port", "target": "base"},
+            {"from": 6, "to": 7, "source": "value", "target": "input-a"},
+            {"from": 5, "to": 7, "source": "attribute", "target": "input-b"},
+            {"from": 2, "to": 8, "source": "port", "target": "input-a"},
+            {"from": 3, "to": 8, "source": "port", "target": "input-b"},
+            {"from": 4, "to": 8, "source": "port", "target": "input-c"},
+            {"from": 8, "to": 9, "source": "value", "target": "value"},
+            {"from": 0, "to": 10, "source": "port", "target": "files"},
+            {"from": 7, "to": 10, "source": "value", "target": "output-path"},
+            {"from": 7, "to": 10, "source": "value", "target": "input-a"},
+            {"from": 9, "to": 10, "source": "value", "target": "input-b"},
+            {"from": 10, "to": 11, "source": "files", "target": "port"}
+          ]
+        }
+      }
+    ],
+    "links": []
+  }
+}

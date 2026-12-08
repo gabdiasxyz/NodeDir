@@ -3,6 +3,8 @@ namespace NodeDir.Core;
 internal static class ReadPropertyNode
 {
     private const string PropertyId = "value", DefaultProperty = "System.Size", Auto = "Auto";
+    private static readonly NodeParameter RawPath = new("raw-path", "Preserve path alias spelling", PortType.Boolean,
+        "false", Connectable: false, Optional: true);
     private static readonly NodeParameter TypeParameter = FileAttributeValues.TypeParameter with
     {
         DefaultValue = Auto, Choices = Array.AsReadOnly(new[] { Auto }.Concat(NodeTypes.Choices).ToArray()), Optional = true
@@ -10,7 +12,7 @@ internal static class ReadPropertyNode
 
     public static NodeDefinition Definition { get; } = new("read-property", "Read Property", "Read a Windows property into a named attribute; Auto uses the local property declaration",
         PortType.Files, PortType.Files, [new(PropertyId, "WINDOWS PROPERTY", PortType.String, DefaultProperty, SuggestionSourceId: "windows-property"),
-            FileAttributeValues.NameParameter with { DefaultValue = "Size" }, TypeParameter], Evaluate,
+            FileAttributeValues.NameParameter with { DefaultValue = "Size" }, TypeParameter, RawPath], Evaluate,
         ExtraOutputs: [FileAttributeValues.Output(ResolveType)]);
 
     private static PortType ResolveType(IReadOnlyDictionary<string, string> parameters) =>
@@ -33,6 +35,7 @@ internal static class ReadPropertyNode
         var files = rows.Select(row => input.Files[row]).ToArray();
         var property = context.Value(PropertyId).Trim();
         var auto = context.Value(FileAttributeValues.TypeId) == Auto;
+        var rawPath = context.Value(RawPath) == "true";
         var type = context.OutputTypes[FileAttributeValues.OutputId];
         var varies = context.HasSequence(PropertyId);
         var differentType = false;
@@ -57,7 +60,6 @@ internal static class ReadPropertyNode
         for (var index = 0; index < files.Length; index++)
         {
             context.CancellationToken.ThrowIfCancellationRequested();
-            keys[index] = FileAttributeValues.NormalizeProperty(keys[index]);
             if (keys[index] is { } value)
             {
                 if (input.Placeholders is null && !varies)
@@ -92,8 +94,15 @@ internal static class ReadPropertyNode
             if (!intrinsic && selected.Any(row => !input.IsPlaceholderAt(row) && input.IsFilePlannedAt(row)))
                 throw new PreviewDeferredException("Read Property needs the planned files to exist. Use Run to read their attributes.");
             differentType |= auto && type != DeclaredType(current);
-            return input.Placeholders is not null || intrinsic ? PlaceholderFile.ReadProperties(input, selected, current)
+            var values = input.Placeholders is not null || intrinsic ? PlaceholderFile.ReadProperties(input, selected, current)
                 : WindowsPropertySort.ReadValues(selected.Select(row => input.Files[row]).ToArray(), current);
+            if (!rawPath || !intrinsic)
+                for (var i = 0; i < values.Length; i++)
+                {
+                    context.CancellationToken.ThrowIfCancellationRequested();
+                    values[i] = FileAttributeValues.NormalizeProperty(values[i]);
+                }
+            return values;
         }
     }
 }

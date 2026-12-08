@@ -55,7 +55,25 @@ public static class SubnetTemplate
         new Template(new("template:edit-json-file", "Edit JSON File", "Replace an existing JSON field and overwrite the selected files only on Run",
             PortType.Files, PortType.Files, [], _ => throw new InvalidOperationException("Insert the subnet template first.")), "edit-json-file"),
         new Template(new("template:check-json-syntax", "Check JSON Syntax", "Separate well-formed JSON files from malformed files without writing",
-            PortType.Files, PortType.Files, [], _ => throw new InvalidOperationException("Insert the subnet template first.")), "check-json-syntax")
+            PortType.Files, PortType.Files, [], _ => throw new InvalidOperationException("Insert the subnet template first.")), "check-json-syntax"),
+        Media("rar", "RAR", "Create a RAR archive from the selected files (WinRAR)"),
+        Media("unrar", "Unrar", "Extract a RAR archive into a new folder (WinRAR)"),
+        Media("compress-image", "Compress Image", "Write a compressed image copy (ImageMagick)"),
+        Media("resize-image", "Resize Image", "Fit an image within a size or stretch it to exact dimensions (ImageMagick)"),
+        Media("crop-image", "Crop Image", "Trim pixels from each edge of an image (ImageMagick)"),
+        Media("convert-image", "Convert Image", "Write an image in a different file format (ImageMagick)"),
+        Media("rotate-image", "Rotate Image", "Rotate an image by a specified angle (ImageMagick)"),
+        Media("flip-image", "Flip Image", "Mirror an image (ImageMagick)"),
+        Media("change-colorspace-image", "Change Colorspace Image", "Convert to sRGB, Gray, or CMYK and write a TIFF copy (ImageMagick)"),
+        Media("strip-image-metadata", "Strip Image Metadata", "Write a copy without embedded metadata (ImageMagick)"),
+        Media("image-to-pdf", "Image to PDF", "Convert an image to PDF (img2pdf)"),
+        Media("docs-to-pdf", "Docs to PDF", "Export documents such as DOC and DOCX to PDF (LibreOffice)"),
+        Media("extract-pdf-page", "Extract PDF Page", "Create a PDF containing a selected page (qpdf)"),
+        Media("combine-pdf", "Combine PDF", "Merge selected PDFs in their incoming order (qpdf)"),
+        Media("extract-pdf-text", "Extract PDF Text", "Write the text layer of a PDF to a text file (Poppler)"),
+        Media("ocr-pdf", "OCR", "Make a scanned PDF searchable (OCRmyPDF and Tesseract)"),
+        Media("rotate-pdf", "Rotate PDF", "Rotate PDF pages without rasterizing them (qpdf)"),
+        Media("compress-pdf", "Compress PDF", "Recompress PDF streams without downsampling pages (qpdf)")
     }.ToDictionary(template => template.Entry.Id);
 
     internal static IEnumerable<NodeDefinition> PaletteEntries => Templates.Values.Select(template => template.Entry);
@@ -75,6 +93,8 @@ public static class SubnetTemplate
     private static Template FileFilter(string paletteId, string name, string description) =>
         new(new(paletteId, name, description, PortType.Files, PortType.Files, [],
             _ => throw new InvalidOperationException("Insert the subnet template first.")), paletteId["template:".Length..]);
+
+    private static Template Media(string id, string name, string description) => FileFilter("template:" + id, name, description);
 
     public static SavedNode Move() => Load("move");
     public static SavedNode HasFiles() => Load("has-files");

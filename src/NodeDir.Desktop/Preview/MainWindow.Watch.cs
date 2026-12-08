@@ -103,7 +103,7 @@ public partial class MainWindow
                 {
                     if (executables.Count > 0)
                     {
-                        var message = $"Allow this project to run these local executables once per input file?{lines}{project}{lines}{lines}" +
+                        var message = $"Allow this project to run these local executables on the selected files?{lines}{project}{lines}{lines}" +
                             string.Join(lines, executables) + lines + lines +
                             "The programs can change files and otherwise act with your permissions. Only approve if you trust the programs and this project's arguments. Approval applies only to this Run.";
                         if (!_runElevation.IsElevated)

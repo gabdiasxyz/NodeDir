@@ -273,6 +273,96 @@
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1.5,2.5 H14.5 V13.5 H1.5 Z M1.5,5 H14.5 M5,7 L8,9.5 L5,12 M9.5,12 H12" />
         </DrawingImage.Drawing>
     </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.rar">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,2 H14 V14 H2 Z M2,5 H14 M7,5 V10 H9 V5" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.unrar">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,7 H6 L8,9 H15 L13,14 H1 Z M11,7 V1 M8.5,3.5 L11,1 L13.5,3.5" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.compress-image">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,3 H15 V13 H1 Z M2,4 L5,7 M2,7 H5 V4 M14,12 L11,9 M14,9 H11 V12 M5,11 L8,8 L10,11" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.resize-image">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,3 H14 V13 H2 Z M5,10 L11,5 M8,5 H11 V8 M5,7 V10 H8" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.crop-image">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M4,1 V12 H15 M1,4 H12 V15 M4,12 L12,4" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.convert-image">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,2 H10 V8 M1,2 V10 H7 M2,8 L5,5 L7,7 M7,12 H15 M12,9 L15,12 L12,15" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.rotate-image">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M5,6 H11 V12 H5 Z M2,7 A6,6 0 0 1 13,4 M13,1 V4 H10" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.flip-image">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M8,1 V15 M2,12 V4 L6,12 Z M14,12 V4 L10,12 Z" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.change-colorspace-image">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,5 H14 M11,2 L14,5 L11,8 M15,11 H2 M5,8 L2,11 L5,14" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.strip-image-metadata">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,2 H15 V13 H1 Z M2,11 L5,7 L8,11 M10,6 L13,9 M13,6 L10,9" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.image-to-pdf">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,3 H7 V10 H1 Z M2,9 L4,6 L6,9 M8,8 H12 M10,6 L12,8 L10,10 M10,3 H14 V14 H8 V11" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.docs-to-pdf">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,1 H8 L12,5 V7 M8,1 V5 H12 M2,1 V14 H8 M4,7 H7 M4,10 H6 M8,11 H15 M12,8 L15,11 L12,14" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.extract-pdf-page">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,1 H9 L12,4 V7 M9,1 V4 H12 M2,1 V14 H6 M8,8 H14 V15 H8 Z M10,11 H12" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.combine-pdf">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,2 H6 V9 H1 Z M10,2 H15 V9 H10 Z M4,10 L8,14 L12,10 M8,14 V9" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.extract-pdf-text">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,1 H9 L13,5 V15 H2 Z M9,1 V5 H13 M5,7 H10 M5,10 H10 M5,13 H8" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.ocr-pdf">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,5 V1 H5 M11,1 H15 V5 M15,11 V15 H11 M5,15 H1 V11 M5,11 L8,4 L11,11 M6,9 H10" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.rotate-pdf">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M5,5 H10 L12,7 V13 H5 Z M10,5 V7 H12 M2,8 A6,6 0 0 1 13,4 M13,1 V4 H10" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.compress-pdf">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M3,1 H9 L13,5 V15 H3 Z M9,1 V5 H13 M5,11 H11 M7,9 L5,11 L7,13 M9,9 L11,11 L9,13" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
     <DrawingImage x:Key="NodeIcon.check-application">
         <DrawingImage.Drawing>
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1.5,2.5 H14.5 V13.5 H1.5 Z M1.5,5 H14.5 M5,9 L7.5,11 L11,7.5" />
@@ -601,6 +691,24 @@
             <Trigger Property="Tag" Value="replace-text"><Setter Property="Source" Value="{StaticResource NodeIcon.replace-text}" /></Trigger>
             <Trigger Property="Tag" Value="open-with"><Setter Property="Source" Value="{StaticResource NodeIcon.open-with}" /></Trigger>
             <Trigger Property="Tag" Value="run-tool"><Setter Property="Source" Value="{StaticResource NodeIcon.run-tool}" /></Trigger>
+            <Trigger Property="Tag" Value="template:rar"><Setter Property="Source" Value="{StaticResource NodeIcon.rar}" /></Trigger>
+            <Trigger Property="Tag" Value="template:unrar"><Setter Property="Source" Value="{StaticResource NodeIcon.unrar}" /></Trigger>
+            <Trigger Property="Tag" Value="template:compress-image"><Setter Property="Source" Value="{StaticResource NodeIcon.compress-image}" /></Trigger>
+            <Trigger Property="Tag" Value="template:resize-image"><Setter Property="Source" Value="{StaticResource NodeIcon.resize-image}" /></Trigger>
+            <Trigger Property="Tag" Value="template:crop-image"><Setter Property="Source" Value="{StaticResource NodeIcon.crop-image}" /></Trigger>
+            <Trigger Property="Tag" Value="template:convert-image"><Setter Property="Source" Value="{StaticResource NodeIcon.convert-image}" /></Trigger>
+            <Trigger Property="Tag" Value="template:rotate-image"><Setter Property="Source" Value="{StaticResource NodeIcon.rotate-image}" /></Trigger>
+            <Trigger Property="Tag" Value="template:flip-image"><Setter Property="Source" Value="{StaticResource NodeIcon.flip-image}" /></Trigger>
+            <Trigger Property="Tag" Value="template:change-colorspace-image"><Setter Property="Source" Value="{StaticResource NodeIcon.change-colorspace-image}" /></Trigger>
+            <Trigger Property="Tag" Value="template:strip-image-metadata"><Setter Property="Source" Value="{StaticResource NodeIcon.strip-image-metadata}" /></Trigger>
+            <Trigger Property="Tag" Value="template:image-to-pdf"><Setter Property="Source" Value="{StaticResource NodeIcon.image-to-pdf}" /></Trigger>
+            <Trigger Property="Tag" Value="template:docs-to-pdf"><Setter Property="Source" Value="{StaticResource NodeIcon.docs-to-pdf}" /></Trigger>
+            <Trigger Property="Tag" Value="template:extract-pdf-page"><Setter Property="Source" Value="{StaticResource NodeIcon.extract-pdf-page}" /></Trigger>
+            <Trigger Property="Tag" Value="template:combine-pdf"><Setter Property="Source" Value="{StaticResource NodeIcon.combine-pdf}" /></Trigger>
+            <Trigger Property="Tag" Value="template:extract-pdf-text"><Setter Property="Source" Value="{StaticResource NodeIcon.extract-pdf-text}" /></Trigger>
+            <Trigger Property="Tag" Value="template:ocr-pdf"><Setter Property="Source" Value="{StaticResource NodeIcon.ocr-pdf}" /></Trigger>
+            <Trigger Property="Tag" Value="template:rotate-pdf"><Setter Property="Source" Value="{StaticResource NodeIcon.rotate-pdf}" /></Trigger>
+            <Trigger Property="Tag" Value="template:compress-pdf"><Setter Property="Source" Value="{StaticResource NodeIcon.compress-pdf}" /></Trigger>
 
             <Trigger Property="Tag" Value="check-application"><Setter Property="Source" Value="{StaticResource NodeIcon.check-application}" /></Trigger>
             <Trigger Property="Tag" Value="template:open-files-by-extension"><Setter Property="Source" Value="{StaticResource NodeIcon.open-files-by-extension}" /></Trigger>

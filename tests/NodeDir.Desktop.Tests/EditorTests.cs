@@ -4570,7 +4570,11 @@ public sealed class EditorTests(ITestOutputHelper output)
                 SubnetTemplate.GoRecursivePaletteId, "template:split-by-attribute-presence", "template:is-blank", "template:all-true", "template:append-text",
                 "template:prepend-text", "template:trim-whitespace", "template:edit-json-file", "template:check-json-syntax",
                 SubnetTemplate.OpenFilesByExtensionPaletteId, SubnetTemplate.OpenFirstFilePaletteId,
-                "template:filter-by-name", "template:filter-by-size", "template:filter-by-text"]);
+                "template:filter-by-name", "template:filter-by-size", "template:filter-by-text",
+                "template:rar", "template:unrar", "template:compress-image", "template:resize-image", "template:crop-image",
+                "template:convert-image", "template:rotate-image", "template:flip-image", "template:change-colorspace-image",
+                "template:strip-image-metadata", "template:image-to-pdf", "template:docs-to-pdf", "template:extract-pdf-page",
+                "template:combine-pdf", "template:extract-pdf-text", "template:ocr-pdf", "template:rotate-pdf", "template:compress-pdf"]);
         var folders = NodePaletteCatalog.Folders;
         Assert.Equal(expected.Order(StringComparer.Ordinal),
             folders.SelectMany(folder => folder.Nodes).Select(node => node.Id).Order(StringComparer.Ordinal));
@@ -5272,6 +5276,41 @@ public sealed class EditorTests(ITestOutputHelper output)
                     Assert.Equal("Available", node.Output.Label);
                 else
                     Assert.Null(node.Network);
+            }
+        }
+        finally { window.Close(); }
+    });
+
+    [Theory]
+    [InlineData("Archives", "rar unrar")]
+    [InlineData("Images", "compress-image resize-image crop-image convert-image rotate-image flip-image change-colorspace-image strip-image-metadata")]
+    [InlineData("PDF", "image-to-pdf docs-to-pdf extract-pdf-page combine-pdf extract-pdf-text ocr-pdf rotate-pdf compress-pdf")]
+    public Task MediaFolderListsEditableRunToolTemplatesWithArtwork(string folderName, string ids) => RunOnSta(() =>
+    {
+        var expected = ids.Split(' ');
+        var folder = Assert.Single(NodePaletteCatalog.Folders, entry => entry.Name == folderName);
+        Assert.Equal(expected.Select(id => "template:" + id), folder.Nodes.Select(node => node.Id));
+        var window = new MainWindow();
+        try
+        {
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            foreach (var (id, definition) in expected.Zip(folder.Nodes))
+            {
+                window.OpenNodePalette(new Point(80, 100));
+                Assert.IsType<TextBox>(window.FindName("NodeSearch")).Text = definition.Name;
+                var matches = Assert.IsType<ListBox>(window.FindName("NodeMatches"));
+                var palette = new ContentPresenter { Content = definition, ContentTemplate = matches.ItemTemplate };
+                Arrange(palette);
+                var icon = Assert.Single(VisualDescendants(palette).OfType<Image>()).Source;
+                Assert.Same(window.FindResource($"NodeIcon.{id}"), icon);
+                Assert.False(Assert.IsType<DrawingImage>(icon).Drawing.Bounds.IsEmpty);
+                ClickPaletteRow(matches, definition.Name);
+                var node = Assert.Single(graph.Nodes, candidate => candidate.TemplateId == id);
+                Assert.Equal(PortType.Files, node.Input!.Type);
+                Assert.Contains(Assert.IsType<WorkflowGraph>(node.Network).Nodes, child => child.Definition.Id == "run-tool");
+                var card = new ContentPresenter { Content = node, ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
+                Arrange(card);
+                Assert.Same(icon, Assert.Single(VisualDescendants(card).OfType<Image>()).Source);
             }
         }
         finally { window.Close(); }
@@ -6562,7 +6601,7 @@ public sealed class EditorTests(ITestOutputHelper output)
                     Assert.NotNull(Assert.IsType<Image>(caption.FindName("ApplicationIcon")).Source);
                     Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(caption.FindName("TitleText")).FontWeight);
                     var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
-                    Assert.Equal("NodeDir version 0.0.042", message.Text);
+                    Assert.Equal("NodeDir version 0.0.043", message.Text);
                     Assert.Equal(FontWeights.Normal, message.FontWeight);
                     var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
                     Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);
@@ -7879,11 +7918,21 @@ public sealed class EditorTests(ITestOutputHelper output)
             Assert.Same(icon, Assert.Single(VisualDescendants(palette).OfType<Image>()).Source);
             ClickPaletteRow(matches, "Run Tool");
             var tool = Assert.Single(graph.Nodes);
-            Assert.Same(tool.Input, Assert.Single(tool.Inputs));
+            Assert.Same(tool.Input, Assert.Single(tool.Inputs, port => port.Id == "files"));
+            Assert.Equal(PortType.String, Assert.Single(tool.Inputs, port => port.Id == "output-path").Type);
+            Assert.Equal(PortType.Boolean, Assert.Single(tool.Inputs, port => port.Id == "batch").Type);
             Assert.Equal("Files In", tool.Input.Label);
             Assert.Equal("Files", tool.Output.Label);
             var expression = Assert.Single(tool.Fields, field => field.Definition.Id == "expression");
             var useShell = Assert.Single(tool.Fields, field => field.Definition.Id == "use-shell");
+            var outputKind = Assert.Single(tool.Fields, field => field.Definition.Id == "output-kind");
+            var kindPicker = Assert.Single(VisualDescendants(editor).OfType<ComboBox>(), box => box.IsVisible && box.DataContext == outputKind);
+            Assert.Contains(VisualDescendants(editor).OfType<TextBlock>(), label =>
+                label.IsVisible && label.DataContext == outputKind && label.Text == "OUTPUT KIND");
+            Assert.Equal(new[] { "Original", "File", "Folder" }, kindPicker.Items.Cast<string>());
+            kindPicker.SelectedIndex = 2;
+            Assert.Equal("folder", outputKind.Value);
+            kindPicker.SelectedIndex = 0;
             Assert.False(useShell.Checked);
             Assert.False(useShell.Definition.Connectable);
             var add = FindButton("Add input");
@@ -7908,7 +7957,7 @@ public sealed class EditorTests(ITestOutputHelper output)
             InvokeButton(FindButton("Remove Input A"));
             PumpUntil(window.Dispatcher, () => tool.InputPort("input-a") is null);
             Assert.Same(filesWire, Assert.Single(graph.Links));
-            Assert.Same(filesWire.To, Assert.Single(tool.Inputs));
+            Assert.Same(filesWire.To, Assert.Single(tool.Inputs, port => port.Id == "files"));
             Assert.Same(expression, Assert.Single(tool.Fields, field => field.Definition.Id == "expression"));
             Assert.True(FindButton("Add input").IsEnabled);
             ClickAction(window, "Undo");
