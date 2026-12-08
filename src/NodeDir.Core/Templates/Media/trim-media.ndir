@@ -1,0 +1,36 @@
+{
+  "version": 4,
+  "options": {},
+  "graph": {
+    "nodes": [
+      {
+        "kind": "subnet", "name": "Trim Media", "templateId": "trim-media", "parameters": {"output-folder": "", "start": "0", "duration": "10"},
+        "network": {
+          "nodes": [
+            {"kind": "input", "x": 0, "y": 0, "parameters": {}, "port": {"id": "files", "label": "Files in", "type": "Files"}},
+            {"kind": "input", "x": 0, "y": 120, "parameters": {}, "port": {"id": "output-folder", "label": "Output folder (separate from sources)", "type": "String", "parameter": {"id": "output-folder", "label": "Output folder (separate from sources)", "type": "String", "defaultValue": "", "isFolder": true}}},
+            {"kind": "input", "x": 0, "y": 240, "parameters": {}, "port": {"id": "start", "label": "Start time (seconds)", "type": "Number", "parameter": {"id": "start", "label": "Start time (seconds)", "type": "Number", "defaultValue": "0"}}},
+            {"kind": "input", "x": 0, "y": 360, "parameters": {}, "port": {"id": "duration", "label": "Duration (seconds)", "type": "Number", "parameter": {"id": "duration", "label": "Duration (seconds)", "type": "Number", "defaultValue": "10"}}},
+            {"kind": "read-property", "x": 260, "y": 0, "parameters": {"value": "Stem", "attribute": "SourceName", "type": "String", "raw-path": "true"}},
+            {"kind": "build-path", "x": 260, "y": 120, "parameters": {"base": "", "relative": ""}},
+            {"kind": "build-string", "x": 530, "y": 120, "parameters": {"value": "{InputA}/{######}-trim-media-{InputB}.mkv", "input-a": "", "input-a-type": "String", "input-b": "", "input-b-type": "String"}},
+            {"kind": "run-tool", "x": 820, "y": 0, "parameters": {"expression": "ffmpeg.exe -hide_banner -loglevel error -n -nostdin -protocol_whitelist file -i {FilesIn} -ss {B} -t {C} -map 0:V:0? -map 0:a:0? -c:v libx264 -vf pad=ceil(iw/2)*2:ceil(ih/2)*2 -pix_fmt yuv420p -c:a aac -abort_on empty_output {StagedOutput}", "use-shell": "false", "output-kind": "file", "output-path": "", "input-b": "0", "input-b-type": "Number", "input-c": "10", "input-c-type": "Number"}},
+            {"kind": "output", "x": 1100, "y": 0, "parameters": {}, "port": {"id": "files", "label": "Trimmed Matroska files", "type": "Files"}}
+          ],
+          "links": [
+            {"from": 0, "to": 4, "source": "port", "target": "files"},
+            {"from": 1, "to": 5, "source": "port", "target": "base"},
+            {"from": 5, "to": 6, "source": "value", "target": "input-a"},
+            {"from": 4, "to": 6, "source": "attribute", "target": "input-b"},
+            {"from": 0, "to": 7, "source": "port", "target": "files"},
+            {"from": 6, "to": 7, "source": "value", "target": "output-path"},
+            {"from": 2, "to": 7, "source": "port", "target": "input-b"},
+            {"from": 3, "to": 7, "source": "port", "target": "input-c"},
+            {"from": 7, "to": 8, "source": "files", "target": "port"}
+          ]
+        }
+      }
+    ],
+    "links": []
+  }
+}

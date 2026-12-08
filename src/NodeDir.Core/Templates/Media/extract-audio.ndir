@@ -1,0 +1,36 @@
+{
+  "version": 4,
+  "options": {},
+  "graph": {
+    "nodes": [
+      {
+        "kind": "subnet", "name": "Extract Audio", "templateId": "extract-audio", "parameters": {"output-folder": "", "extension": ".wav"},
+        "network": {
+          "nodes": [
+            {"kind": "input", "x": 0, "y": 0, "parameters": {}, "port": {"id": "files", "label": "Files in", "type": "Files"}},
+            {"kind": "input", "x": 0, "y": 120, "parameters": {}, "port": {"id": "output-folder", "label": "Output folder (separate from sources)", "type": "String", "parameter": {"id": "output-folder", "label": "Output folder (separate from sources)", "type": "String", "defaultValue": "", "isFolder": true}}},
+            {"kind": "input", "x": 0, "y": 240, "parameters": {}, "port": {"id": "extension", "label": "Output format", "type": "String", "parameter": {"id": "extension", "label": "Output format", "type": "String", "defaultValue": ".wav", "choices": [".wav", ".mp3", ".flac", ".m4a"]}}},
+            {"kind": "read-property", "x": 260, "y": 0, "parameters": {"value": "Stem", "attribute": "SourceName", "type": "String", "raw-path": "true"}},
+            {"kind": "build-path", "x": 260, "y": 120, "parameters": {"base": "", "relative": ""}},
+            {"kind": "regex", "x": 260, "y": 240, "parameters": {"value": "", "pattern": "\\A(?:\\.wav|\\.mp3|\\.flac|\\.m4a)\\z", "group": "0"}},
+            {"kind": "build-string", "x": 530, "y": 120, "parameters": {"value": "{InputA}/{######}-extract-audio-{InputB}{InputC}", "input-a": "", "input-a-type": "String", "input-b": "", "input-b-type": "String", "input-c": "", "input-c-type": "String"}},
+            {"kind": "run-tool", "x": 820, "y": 0, "parameters": {"expression": "ffmpeg.exe -hide_banner -loglevel error -n -nostdin -protocol_whitelist file -i {FilesIn} -map 0:a:0 {StagedOutput}", "use-shell": "false", "output-kind": "file", "output-path": ""}},
+            {"kind": "output", "x": 1100, "y": 0, "parameters": {}, "port": {"id": "files", "label": "Extracted audio files", "type": "Files"}}
+          ],
+          "links": [
+            {"from": 0, "to": 3, "source": "port", "target": "files"},
+            {"from": 1, "to": 4, "source": "port", "target": "base"},
+            {"from": 2, "to": 5, "source": "port", "target": "value"},
+            {"from": 4, "to": 6, "source": "value", "target": "input-a"},
+            {"from": 3, "to": 6, "source": "attribute", "target": "input-b"},
+            {"from": 5, "to": 6, "source": "value", "target": "input-c"},
+            {"from": 0, "to": 7, "source": "port", "target": "files"},
+            {"from": 6, "to": 7, "source": "value", "target": "output-path"},
+            {"from": 7, "to": 8, "source": "files", "target": "port"}
+          ]
+        }
+      }
+    ],
+    "links": []
+  }
+}

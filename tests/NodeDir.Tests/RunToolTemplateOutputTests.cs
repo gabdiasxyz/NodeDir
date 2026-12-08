@@ -37,6 +37,69 @@ public sealed class RunToolTemplateOutputTests
         Assert.Equal("original", File.ReadAllText(input));
     }
 
+    [Theory]
+    [InlineData("success")]
+    [InlineData("failed")]
+    [InlineData("missing")]
+    [InlineData("raced")]
+    [InlineData("cancelled")]
+    public void StagedFileIsPublishedOnlyOnSuccessWithoutReplacingExistingEntries(string outcome)
+    {
+        using var fixture = new Fixture();
+        var input = fixture.Source("source.txt");
+        var output = Path.Combine(fixture.Root, "résultat with spaces.txt");
+        var tool = fixture.Tool("{FilesIn} {StagedOutput}", "file", output);
+        using var cancel = new CancellationTokenSource();
+        var launches = 0;
+        var approval = new RunToolAuthorization([fixture.Executable], (start, _) =>
+        {
+            launches++;
+            Assert.Equal(input, start.ArgumentList[0]);
+            Assert.Equal(2, start.ArgumentList.Count);
+            var staged = start.ArgumentList[1];
+            Assert.NotEqual(output, staged);
+            Assert.Equal(fixture.Root, Path.GetDirectoryName(Path.GetDirectoryName(staged)));
+            Assert.Equal(".txt", Path.GetExtension(staged));
+            Assert.False(File.Exists(output));
+            Assert.False(File.Exists(staged));
+            if (outcome != "missing") File.WriteAllText(staged, "derived");
+            if (outcome == "raced") File.WriteAllText(output, "sentinel");
+            if (outcome == "cancelled") cancel.Cancel();
+            return outcome == "failed" ? 9 : 0;
+        });
+        if (outcome == "cancelled")
+            Assert.ThrowsAny<OperationCanceledException>(() => fixture.Run(tool, approval, cancel.Token));
+        else
+        {
+            var result = fixture.Run(tool, approval);
+            Assert.Equal(outcome == "success" ? [output] : Array.Empty<string>(), result.Files);
+            if (outcome == "success") Assert.Empty(result.Effect!.Diagnostics);
+            else Assert.Single(result.Effect!.Diagnostics);
+        }
+        Assert.Equal(1, launches);
+        Assert.Equal(Path.Combine(fixture.Root, "input"), Assert.Single(Directory.GetDirectories(fixture.Root)));
+        Assert.Equal("original", File.ReadAllText(input));
+        if (outcome == "success") Assert.Equal("derived", File.ReadAllText(output));
+        else if (outcome == "raced") Assert.Equal("sentinel", File.ReadAllText(output));
+        else Assert.False(File.Exists(output));
+    }
+
+    [Theory]
+    [InlineData("file", "--output={StagedOutput}")]
+    [InlineData("file", "{StagedOutput} {StagedOutput}")]
+    [InlineData("folder", "{StagedOutput}")]
+    [InlineData("original", "{StagedOutput}")]
+    public void StagedOutputRequiresOneStandaloneFileOperand(string kind, string argument)
+    {
+        using var fixture = new Fixture();
+        fixture.Source("source.txt");
+        var approval = new RunToolAuthorization([fixture.Executable], (_, _) => throw new Exception("Unexpected launch"));
+        var output = Path.Combine(fixture.Root, "output.txt");
+        var result = fixture.Run(fixture.Tool("{FilesIn} " + argument, kind, output), approval);
+        Assert.Contains("standalone {StagedOutput}", result.Error);
+        Assert.False(File.Exists(output));
+    }
+
     [Fact]
     public void FolderOutputEmitsNestedFilesButDoesNotFollowDirectoryLinks()
     {
@@ -219,8 +282,8 @@ public sealed class RunToolTemplateOutputTests
                 ["expression"] = $"\"{Executable}\" {arguments}", ["output-kind"] = kind, ["output-path"] = path
             });
 
-        public NodeResult Run(SavedNode tool, RunToolAuthorization approval) =>
-            WorkflowRunner.Run(new GraphData([Goto, tool], [new(0, 1, "files", "files")]), Root, Root, runTool: approval)[1];
+        public NodeResult Run(SavedNode tool, RunToolAuthorization approval, CancellationToken token = default) =>
+            WorkflowRunner.Run(new GraphData([Goto, tool], [new(0, 1, "files", "files")]), Root, Root, token, runTool: approval)[1];
 
         public void Dispose() => Directory.Delete(Root, recursive: true);
     }

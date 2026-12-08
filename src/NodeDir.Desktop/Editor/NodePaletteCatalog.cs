@@ -36,6 +36,8 @@ internal static class NodePaletteCatalog
         MediaFolder("Archives", "rar", "unrar"),
         MediaFolder("Images", "compress-image", "resize-image", "crop-image", "convert-image", "rotate-image", "flip-image", "change-colorspace-image", "strip-image-metadata"),
         MediaFolder("PDF", "image-to-pdf", "docs-to-pdf", "extract-pdf-page", "combine-pdf", "extract-pdf-text", "ocr-pdf", "rotate-pdf", "compress-pdf"),
+        MediaFolder("Audio and Video", "convert-audio", "convert-video", "extract-audio", "remove-audio-silence", "extract-frame",
+            "add-subtitles", "transcribe-audio", "trim-media", "normalize-audio", "mute-video"),
         Folder("File Groups", "group", "select-group", "group-by-attribute", "rename-group", "group-set-operations", "flatten-groups"),
         Folder("Attributes", "read-property", "read-text", "read-attribute", "has-attribute", "attribute-to-value", "rename-attribute", "set-attribute", "default-attribute", "set-placeholder-attribute", "remove-attribute", "hash-files"),
         Folder("Logic", "add", "subtract", "multiply", "divide", "modulo", "min", "max", "abs", "floor", "aggregate"),

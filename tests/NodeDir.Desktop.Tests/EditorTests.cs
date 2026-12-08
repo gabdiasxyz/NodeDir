@@ -4515,7 +4515,9 @@ public sealed class EditorTests(ITestOutputHelper output)
             Assert.Equal("add", Assert.Single(graph.Nodes).Definition.Id);
             Assert.True(undo.IsEnabled);
             Assert.False(popup.IsOpen);
+            PumpUntil(window.Dispatcher, () => PresentationSource.FromVisual(search) is null);
             window.OpenNodePalette(new Point(80, 100));
+            PumpUntil(window.Dispatcher, () => popup.IsOpen && PresentationSource.FromVisual(search) is not null);
             Assert.Contains("Logic", PaletteLabels(matches));
             Assert.DoesNotContain("Add", PaletteLabels(matches));
             ClickPaletteRow(matches, "Conditional");
@@ -4574,7 +4576,10 @@ public sealed class EditorTests(ITestOutputHelper output)
                 "template:rar", "template:unrar", "template:compress-image", "template:resize-image", "template:crop-image",
                 "template:convert-image", "template:rotate-image", "template:flip-image", "template:change-colorspace-image",
                 "template:strip-image-metadata", "template:image-to-pdf", "template:docs-to-pdf", "template:extract-pdf-page",
-                "template:combine-pdf", "template:extract-pdf-text", "template:ocr-pdf", "template:rotate-pdf", "template:compress-pdf"]);
+                "template:combine-pdf", "template:extract-pdf-text", "template:ocr-pdf", "template:rotate-pdf", "template:compress-pdf",
+                "template:convert-audio", "template:convert-video", "template:extract-audio", "template:remove-audio-silence",
+                "template:extract-frame", "template:add-subtitles", "template:transcribe-audio", "template:trim-media",
+                "template:normalize-audio", "template:mute-video"]);
         var folders = NodePaletteCatalog.Folders;
         Assert.Equal(expected.Order(StringComparer.Ordinal),
             folders.SelectMany(folder => folder.Nodes).Select(node => node.Id).Order(StringComparer.Ordinal));
@@ -4591,6 +4596,7 @@ public sealed class EditorTests(ITestOutputHelper output)
             var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
             var search = Assert.IsType<TextBox>(window.FindName("NodeSearch"));
             var matches = Assert.IsType<ListBox>(window.FindName("NodeMatches"));
+            VirtualizingPanel.SetIsVirtualizing(matches, false);
             window.OpenNodePalette(new Point(80, 100));
             Assert.DoesNotContain("Subnet", PaletteLabels(matches));
             ClickPaletteRow(matches, "Conditional");
@@ -5285,6 +5291,7 @@ public sealed class EditorTests(ITestOutputHelper output)
     [InlineData("Archives", "rar unrar")]
     [InlineData("Images", "compress-image resize-image crop-image convert-image rotate-image flip-image change-colorspace-image strip-image-metadata")]
     [InlineData("PDF", "image-to-pdf docs-to-pdf extract-pdf-page combine-pdf extract-pdf-text ocr-pdf rotate-pdf compress-pdf")]
+    [InlineData("Audio and Video", "convert-audio convert-video extract-audio remove-audio-silence extract-frame add-subtitles transcribe-audio trim-media normalize-audio mute-video")]
     public Task MediaFolderListsEditableRunToolTemplatesWithArtwork(string folderName, string ids) => RunOnSta(() =>
     {
         var expected = ids.Split(' ');
@@ -6601,7 +6608,7 @@ public sealed class EditorTests(ITestOutputHelper output)
                     Assert.NotNull(Assert.IsType<Image>(caption.FindName("ApplicationIcon")).Source);
                     Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(caption.FindName("TitleText")).FontWeight);
                     var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
-                    Assert.Equal("NodeDir version 0.0.043", message.Text);
+                    Assert.Equal("NodeDir version 0.0.044", message.Text);
                     Assert.Equal(FontWeights.Normal, message.FontWeight);
                     var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
                     Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);

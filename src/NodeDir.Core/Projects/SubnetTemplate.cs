@@ -73,7 +73,17 @@ public static class SubnetTemplate
         Media("extract-pdf-text", "Extract PDF Text", "Write the text layer of a PDF to a text file (Poppler)"),
         Media("ocr-pdf", "OCR", "Make a scanned PDF searchable (OCRmyPDF and Tesseract)"),
         Media("rotate-pdf", "Rotate PDF", "Rotate PDF pages without rasterizing them (qpdf)"),
-        Media("compress-pdf", "Compress PDF", "Recompress PDF streams without downsampling pages (qpdf)")
+        Media("compress-pdf", "Compress PDF", "Recompress PDF streams without downsampling pages (qpdf)"),
+        Media("convert-audio", "Convert Audio", "Convert audio into a different format (FFmpeg)"),
+        Media("convert-video", "Convert Video", "Convert video and its audio into a different format (FFmpeg)"),
+        Media("extract-audio", "Extract Audio", "Save the audio track of a video as a separate file (FFmpeg)"),
+        Media("remove-audio-silence", "Remove Audio Silence", "Cut quiet segments from audio or video by volume threshold"),
+        Media("extract-frame", "Extract Frame", "Save a video frame as an image at a chosen time (FFmpeg)"),
+        Media("add-subtitles", "Add Subtitles", "Match subtitle files to videos by stem and embed selectable subtitles (FFmpeg)"),
+        Media("transcribe-audio", "Transcribe Audio", "Transcribe audio or video locally into text or subtitles (Whisper)"),
+        Media("trim-media", "Trim Media", "Keep a timed segment of a video or audio file (FFmpeg)"),
+        Media("normalize-audio", "Normalize Audio", "Adjust audio to a target loudness (FFmpeg)"),
+        Media("mute-video", "Mute Video", "Save a video copy without its audio track (FFmpeg)")
     }.ToDictionary(template => template.Entry.Id);
 
     internal static IEnumerable<NodeDefinition> PaletteEntries => Templates.Values.Select(template => template.Entry);

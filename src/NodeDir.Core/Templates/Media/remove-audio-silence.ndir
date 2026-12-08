@@ -1,0 +1,38 @@
+{
+  "version": 4,
+  "options": {},
+  "graph": {
+    "nodes": [
+      {
+        "kind": "subnet", "name": "Remove Audio Silence", "templateId": "remove-audio-silence", "parameters": {"output-folder": "", "threshold": "0.04"},
+        "network": {
+          "nodes": [
+            {"kind": "input", "x": 0, "y": 0, "parameters": {}, "port": {"id": "files", "label": "Audio or video files", "type": "Files"}},
+            {"kind": "input", "x": 0, "y": 120, "parameters": {}, "port": {"id": "output-folder", "label": "Existing output folder", "type": "String", "parameter": {"id": "output-folder", "label": "Existing output folder", "type": "String", "defaultValue": "", "isFolder": true}}},
+            {"kind": "read-property", "x": 250, "y": 0, "parameters": {"value": "FileName", "attribute": "SourceName", "type": "String", "raw-path": "true"}},
+            {"kind": "build-path", "x": 250, "y": 120, "parameters": {"base": "", "relative": ""}},
+            {"kind": "build-string", "x": 780, "y": 120, "parameters": {"value": "{InputA}/{######}-remove-audio-silence-{InputB}.mkv", "input-a": "", "input-a-type": "String", "input-b": "", "input-b-type": "String"}},
+            {"kind": "run-tool", "x": 1060, "y": 0, "parameters": {"expression": "auto-editor.exe --edit audio:threshold={B},stream=all --margin 0s --smooth 0 --no-open --no-cache --progress none --video-codec libx264 --no-partial-lossless --audio-codec flac -sn -dn --output {StagedOutput} -- {FilesIn}", "use-shell": "false", "output-kind": "file", "output-path": "", "input-b": "", "input-b-type": "String"}},
+            {"kind": "output", "x": 1340, "y": 0, "parameters": {}, "port": {"id": "files", "label": "Edited Matroska files", "type": "Files"}},
+            {"kind": "input", "x": 0, "y": 240, "parameters": {}, "port": {"id": "threshold", "label": "Peak threshold (0 < value ≤ 1, up to 6 decimals)", "type": "String", "parameter": {"id": "threshold", "label": "Peak threshold (0 < value ≤ 1, up to 6 decimals)", "type": "String", "defaultValue": "0.04"}}},
+            {"kind": "regex", "x": 520, "y": 300, "parameters": {"value": "", "pattern": "\\A(?:0\\.(?=[0-9]{0,5}[1-9])[0-9]{1,6}|1(?:\\.0{1,6})?)\\z", "group": "0"}},
+            {"kind": "regex", "x": 520, "y": 0, "parameters": {"value": "", "pattern": "\\A(?<stem>.+)\\.(?i:3g2|3gp|aac|ac3|aif|aiff|alac|amr|ape|asf|au|avi|dts|dv|eac3|f4v|flac|flv|m2ts|m4a|m4v|mka|mkv|mov|mp2|mp3|mp4|mpeg|mpg|mts|mxf|oga|ogg|ogv|opus|ts|vob|wav|webm|wma|wmv|wv)\\z", "group": "stem"}}
+          ],
+          "links": [
+            {"from": 0, "to": 2, "source": "port", "target": "files"},
+            {"from": 1, "to": 3, "source": "port", "target": "base"},
+            {"from": 3, "to": 4, "source": "value", "target": "input-a"},
+            {"from": 2, "to": 9, "source": "attribute", "target": "value"},
+            {"from": 9, "to": 4, "source": "value", "target": "input-b"},
+            {"from": 0, "to": 5, "source": "port", "target": "files"},
+            {"from": 4, "to": 5, "source": "value", "target": "output-path"},
+            {"from": 5, "to": 6, "source": "files", "target": "port"},
+            {"from": 7, "to": 8, "source": "port", "target": "value"},
+            {"from": 8, "to": 5, "source": "value", "target": "input-b"}
+          ]
+        }
+      }
+    ],
+    "links": []
+  }
+}

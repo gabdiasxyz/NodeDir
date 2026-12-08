@@ -1,0 +1,55 @@
+{
+  "version": 4,
+  "options": {},
+  "graph": {
+    "nodes": [
+      {
+        "kind": "subnet", "name": "Add Subtitles", "templateId": "add-subtitles", "parameters": {"output-folder": ""},
+        "network": {
+          "nodes": [
+            {"kind": "input", "x": 0, "y": 0, "parameters": {}, "port": {"id": "videos", "label": "Videos in", "type": "Files"}},
+            {"kind": "input", "x": 0, "y": 180, "parameters": {}, "port": {"id": "subtitles", "label": "SRT subtitles in", "type": "Files"}},
+            {"kind": "input", "x": 0, "y": 360, "parameters": {}, "port": {"id": "output-folder", "label": "Existing output folder", "type": "String", "parameter": {"id": "output-folder", "label": "Existing output folder", "type": "String", "defaultValue": "", "isFolder": true}}},
+            {"kind": "read-property", "x": 260, "y": 0, "parameters": {"value": "Stem", "attribute": "VideoStem", "type": "String", "raw-path": "true"}},
+            {"kind": "filter-by-extension", "x": 260, "y": 180, "parameters": {"value": ".srt"}},
+            {"kind": "read-property", "x": 530, "y": 180, "parameters": {"value": "Stem", "attribute": "SubtitleStem", "type": "String", "raw-path": "true"}},
+            {"kind": "join-by-attribute", "x": 800, "y": 0, "parameters": {"left-attribute": "VideoStem", "right-attribute": "SubtitleStem", "matched-path-attribute": "SubtitlePath"}},
+            {"kind": "join-by-attribute", "x": 1080, "y": 0, "parameters": {"left-attribute": "VideoStem", "right-attribute": "VideoStem", "matched-path-attribute": "UniqueVideoPath"}},
+            {"kind": "read-attribute", "x": 1360, "y": 0, "parameters": {"attribute": "SubtitlePath", "type": "String"}},
+            {"kind": "read-attribute", "x": 1360, "y": 160, "parameters": {"attribute": "VideoStem", "type": "String"}},
+            {"kind": "build-path", "x": 800, "y": 360, "parameters": {"base": "", "relative": ""}},
+            {"kind": "build-string", "x": 1630, "y": 160, "parameters": {"value": "{InputA}/{######}-subtitled-{InputB}.mkv", "input-a": "", "input-a-type": "String", "input-b": "", "input-b-type": "String"}},
+            {"kind": "run-tool", "x": 1920, "y": 0, "parameters": {"expression": "ffmpeg.exe -nostdin -n -i {FilesIn} -i {A} -map 0:v:0 -map 0:a? -map 1:s:0 -c:v copy -c:a copy -c:s srt -disposition:s:0 0 {StagedOutput}", "use-shell": "false", "output-kind": "file", "output-path": "", "input-a": "", "input-a-type": "String"}},
+            {"kind": "file-set-operations", "x": 1630, "y": 360, "parameters": {"operation": "0"}},
+            {"kind": "output", "x": 2210, "y": 0, "parameters": {}, "port": {"id": "files", "label": "Subtitled MKV files", "type": "Files"}},
+            {"kind": "output", "x": 2210, "y": 210, "parameters": {}, "port": {"id": "unmatched", "label": "Videos without matching SRT", "type": "Files"}},
+            {"kind": "output", "x": 2210, "y": 360, "parameters": {}, "port": {"id": "ambiguous", "label": "Videos with ambiguous matches", "type": "Files"}}
+          ],
+          "links": [
+            {"from": 0, "to": 3, "source": "port", "target": "files"},
+            {"from": 1, "to": 4, "source": "port", "target": "files"},
+            {"from": 4, "to": 5, "source": "files", "target": "files"},
+            {"from": 3, "to": 6, "source": "files", "target": "files-left"},
+            {"from": 5, "to": 6, "source": "files", "target": "files-right"},
+            {"from": 6, "to": 7, "source": "matched", "target": "files-left"},
+            {"from": 3, "to": 7, "source": "files", "target": "files-right"},
+            {"from": 7, "to": 8, "source": "matched", "target": "files"},
+            {"from": 7, "to": 9, "source": "matched", "target": "files"},
+            {"from": 2, "to": 10, "source": "port", "target": "base"},
+            {"from": 10, "to": 11, "source": "value", "target": "input-a"},
+            {"from": 9, "to": 11, "source": "attribute", "target": "input-b"},
+            {"from": 7, "to": 12, "source": "matched", "target": "files"},
+            {"from": 8, "to": 12, "source": "attribute", "target": "input-a"},
+            {"from": 11, "to": 12, "source": "value", "target": "output-path"},
+            {"from": 12, "to": 14, "source": "files", "target": "port"},
+            {"from": 6, "to": 15, "source": "unmatched", "target": "port"},
+            {"from": 6, "to": 13, "source": "ambiguous", "target": "files"},
+            {"from": 7, "to": 13, "source": "ambiguous", "target": "files-b"},
+            {"from": 13, "to": 16, "source": "files", "target": "port"}
+          ]
+        }
+      }
+    ],
+    "links": []
+  }
+}
