@@ -27,6 +27,7 @@ public partial class MainWindow
         ("AddNode", "Add Node", Key.Tab, ModifierKeys.None), ("About", "About", Key.None, ModifierKeys.None)
     ];
     private readonly string _shortcutPath;
+    private readonly string? _preferencesPath;
     private Dictionary<string, Shortcut> _shortcuts;
     private WatchFolderPlaceholderPreferences _watchFolderPlaceholderPreferences;
 
@@ -66,9 +67,10 @@ public partial class MainWindow
             case "Preview": await RefreshPreview(explicitlyRequested: true); break;
             case "DebugMode": await ToggleDebug(); break;
             case "Preferences": ShowPreferences(); break;
+            case "VisualScheme": ShowVisualScheme(); break;
             case "Hotkeys": ShowHotkeys(); break;
             case "PropertyReference": new PropertyReferenceWindow(this).ShowDialog(); break;
-            case "About": MessageDialog.Inform(this, "About NodeDir", "NodeDir version 0.0.049"); break;
+            case "About": MessageDialog.Inform(this, "About NodeDir", "NodeDir version 0.0.050"); break;
         }
     }
 
@@ -194,10 +196,15 @@ public partial class MainWindow
             }
             try
             {
-                var candidate = new WatchFolderPlaceholderPreferences(WatchWorkflow.NormalizePlaceholders(form.PlaceholderFiles.Text),
-                    cacheMiB, autosaveDelay, previewDelay);
+                var candidate = _watchFolderPlaceholderPreferences with
+                {
+                    WatchFolderPlaceholders = WatchWorkflow.NormalizePlaceholders(form.PlaceholderFiles.Text),
+                    MaxDebugCacheMiB = cacheMiB,
+                    AutosaveDelaySeconds = autosaveDelay,
+                    AutoPreviewDelayMilliseconds = previewDelay
+                };
                 if (candidate != _watchFolderPlaceholderPreferences)
-                    candidate.Save();
+                    _watchFolderPlaceholderPreferences.SaveOperationalChanges(_preferencesPath, candidate);
                 preferences = candidate;
                 return true;
             }
@@ -228,7 +235,7 @@ public partial class MainWindow
         foreach (var (id, name, _, _) in Actions)
         {
             var row = new DockPanel { Margin = new Thickness(0, 0, 0, 3) };
-            var button = new Button { Tag = id, Content = values[id].Label, Width = 148, Margin = new Thickness(8, 0, 0, 0) };
+            var button = new Button { Tag = id, Content = values[id].Label, Width = 148 };
             button.SetResourceReference(StyleProperty, "DialogAction");
             button.SetBinding(System.Windows.Automation.AutomationProperties.NameProperty, new System.Windows.Data.Binding(nameof(Content))
             {
@@ -237,7 +244,12 @@ public partial class MainWindow
             buttons[id] = button;
             DockPanel.SetDock(button, Dock.Right);
             row.Children.Add(button);
-            row.Children.Add(new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
+            var label = new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+            DockPanel.SetDock(label, Dock.Left);
+            row.Children.Add(label);
+            var leader = new Border();
+            leader.SetResourceReference(StyleProperty, "DialogDottedLeader");
+            row.Children.Add(leader);
             rows.Children.Add(row);
             button.Click += (_, _) =>
             {

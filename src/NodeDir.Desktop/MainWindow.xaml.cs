@@ -40,9 +40,11 @@ public partial class MainWindow : Window
 
     internal MainWindow(WatchFolderPlaceholderPreferences preferences, string? shortcutPath = null,
         Action<ProcessStartInfo>? openWithStart = null, Action<string>? copyParameterName = null,
-        RunElevation? runElevation = null, string[]? startupArguments = null, Func<ProcessStartInfo, Process?>? runToolStart = null)
+        RunElevation? runElevation = null, string[]? startupArguments = null, Func<ProcessStartInfo, Process?>? runToolStart = null,
+        string? preferencesPath = null)
     {
         _watchFolderPlaceholderPreferences = preferences;
+        _preferencesPath = preferencesPath;
         _openWithStart = openWithStart;
         _runToolStart = runToolStart;
         _runElevation = runElevation ?? RunElevation.ForCurrentProcess();
@@ -73,11 +75,11 @@ public partial class MainWindow : Window
         FinishDragCommand = new EditorCommand(_ => FinishDrag());
         InitializeComponent();
         ApplyTimingPreferences();
+        VisualSchemeResources.Apply(this, preferences.VisualScheme ?? VisualScheme.Dark);
         Icon = WindowIcons.DefaultApplication;
         if (_runElevation.IsElevated)
             Title = "NodeDir (Administrator)";
         ConfigureRunOptions();
-        CaptionIcon.Source = WindowIcons.Caption;
         Editor.AddHandler(LostKeyboardFocusEvent, new KeyboardFocusChangedEventHandler(EndTextEdit), handledEventsToo: true);
         ConfigurePendingWires();
         ConfigureNodePalette();
@@ -96,7 +98,10 @@ public partial class MainWindow : Window
 
     private void SlideOpenCompactMenu(object sender, RoutedEventArgs e)
     {
-        if (sender is not ContextMenu menu || menu.Template.FindName("CompactMenuPlate", menu) is not Border plate)
+        if (sender is not ContextMenu menu)
+            return;
+        VisualSchemeResources.ApplyMenu(menu, this);
+        if (menu.Template.FindName("CompactMenuPlate", menu) is not Border plate)
             return;
 
         // Template transforms may be frozen; each opening gets a fresh one.

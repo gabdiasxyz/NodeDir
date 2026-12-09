@@ -41,7 +41,7 @@ public sealed class EditorTests(ITestOutputHelper output)
     {
         const int clientHit = 1, captionHit = 2, topResizeHit = 12;
         var workArea = SystemParameters.WorkArea;
-        var window = new MainWindow
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences())
         {
             ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
             Left = workArea.Left + 50, Top = workArea.Top + 50
@@ -86,7 +86,9 @@ public sealed class EditorTests(ITestOutputHelper output)
                 var hover = Assert.Single(button.Template.Triggers.OfType<Trigger>(), trigger =>
                     trigger.Property == UIElement.IsMouseOverProperty && Equals(trigger.Value, true));
                 var outline = Assert.Single(hover.Setters.OfType<Setter>(), setter => setter.Property == Border.BorderBrushProperty);
-                Assert.Equal(Color.FromRgb(190, 190, 190), Assert.IsType<SolidColorBrush>(outline.Value).Color);
+                Assert.Equal("Plate", outline.TargetName);
+                var resource = Assert.IsType<DynamicResourceExtension>(outline.Value);
+                Assert.Equal(Color.FromRgb(190, 190, 190), Assert.IsType<SolidColorBrush>(plate.FindResource(resource.ResourceKey)).Color);
                 Assert.DoesNotContain(button.Template.Triggers.OfType<Trigger>(), trigger =>
                     trigger.Property == UIElement.IsKeyboardFocusedProperty &&
                     trigger.Setters.OfType<Setter>().Any(setter => setter.Property == Border.BorderBrushProperty));
@@ -191,7 +193,7 @@ public sealed class EditorTests(ITestOutputHelper output)
             var list = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
             PumpUntil(window.Dispatcher, () => list.Items.Count > 0);
             var fileRow = Assert.Single(list.Items.Cast<PreviewRow>(), row => row.Name == "photo.png");
-            var presenter = new ContentPresenter { Content = fileRow, ContentTemplate = list.ItemTemplate };
+            var presenter = PreviewRowPresenter(list, fileRow);
             presenter.ApplyTemplate();
             var suffix = Assert.Single(VisualDescendants(presenter).OfType<TextBlock>(), text => text.Text == " ( Size = 3 )");
             var blue = Assert.IsType<SolidColorBrush>(suffix.Foreground).Color;
@@ -296,7 +298,7 @@ public sealed class EditorTests(ITestOutputHelper output)
             Assert.Equal(new[] { "group: Planned", "output/", "└─ photo.png", "", "group: Originals", "input/", "└─ photo.png" },
                 rows.Select(row => row.Text));
 
-            var presenter = new ContentPresenter { Content = rows[2], ContentTemplate = list.ItemTemplate };
+            var presenter = PreviewRowPresenter(list, rows[2]);
             Arrange(presenter);
             var text = VisualDescendants(presenter).OfType<TextBlock>().ToDictionary(block => block.Text);
             Assert.Equal(text["└─ "].Foreground, text["photo.png"].Foreground);
@@ -1938,12 +1940,13 @@ public sealed class EditorTests(ITestOutputHelper output)
             var primary = Assert.IsType<SolidColorBrush>(window.FindResource("Surface")).Color;
             var frame = Assert.IsType<Border>(window.FindName("RunSplitFrame"));
             Assert.Equal(primary, Assert.IsType<SolidColorBrush>(frame.Background).Color);
-            var card = Assert.IsType<Border>(Assert.IsType<DataTemplate>(window.FindResource("GraphNode")).LoadContent());
-            Assert.Same(window.FindResource("GraphNodeSurface"), card.Background);
-            Assert.Equal(new Thickness(1.125), card.BorderThickness);
             canvas.Measure(new Size(800, 500));
             canvas.Arrange(new Rect(0, 0, 800, 500));
             PumpUntil(window.Dispatcher, () => editor.Items.Contains(source));
+            var surface = window.FindResource("GraphNodeSurface");
+            var card = Assert.Single(VisualDescendants(editor).OfType<Border>(), border =>
+                ReferenceEquals(border.DataContext, source) && ReferenceEquals(border.Background, surface));
+            Assert.Equal(new Thickness(1.125), card.BorderThickness);
             editor.SelectedItem = source;
             Assert.InRange(frame.TranslatePoint(new Point(frame.ActualWidth, 0), canvas).X, 776, 799);
             Assert.InRange(run.TranslatePoint(new Point(), canvas).Y, 1, 24);
@@ -3304,7 +3307,7 @@ public sealed class EditorTests(ITestOutputHelper output)
             editor.SelectedItems!.Add(node);
             ClickAction(window, "Copy");
             var edit = Assert.IsType<MenuItem>(Assert.IsType<Menu>(window.FindName("MainMenu")).Items[1]);
-            Assert.Equal(new[] { "Copy", "Paste", "Undo", "Redo", "Collapse", "Fit", "Preferences", "Hotkeys" },
+            Assert.Equal(new[] { "Copy", "Paste", "Undo", "Redo", "Collapse", "Fit", "Preferences", "VisualScheme", "Hotkeys" },
                 edit.Items.OfType<MenuItem>().Select(item => item.Tag));
             Assert.Equal("Ctrl+Z", ActionItem(window, "Undo").InputGestureText);
             Assert.Equal("Ctrl+Alt+Z", ActionItem(window, "Redo").InputGestureText);
@@ -6927,7 +6930,7 @@ public sealed class EditorTests(ITestOutputHelper output)
     [Fact]
     public Task WiresAndPortsUseTheSameColorForTheirDataType() => RunOnSta(() =>
     {
-        var window = new MainWindow();
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences());
         try
         {
             var graph = new WorkflowGraph();
@@ -6973,7 +6976,7 @@ public sealed class EditorTests(ITestOutputHelper output)
     [Fact]
     public Task AboutMenuOpensTheOwnedNodeDirInformationDialog() => RunOnSta(() =>
     {
-        var window = new MainWindow
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences())
         {
             ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
             Left = -10000, Top = -10000
@@ -7028,7 +7031,7 @@ public sealed class EditorTests(ITestOutputHelper output)
                     }
                     Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(caption.FindName("TitleText")).FontWeight);
                     var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
-                    Assert.Equal("NodeDir version 0.0.049", message.Text);
+                    Assert.Equal("NodeDir version 0.0.050", message.Text);
                     Assert.Equal(FontWeights.Normal, message.FontWeight);
                     var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
                     Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);
@@ -7076,10 +7079,276 @@ public sealed class EditorTests(ITestOutputHelper output)
         finally { window.Close(); }
     });
 
+    [Fact]
+    public Task PresetsUseDistinctTonesOfTheDefaultSemanticColors() => RunOnSta(() =>
+    {
+        var names = new[] { "Light", "Slate", "Warm" };
+        foreach (var role in VisualSchemeColor.All)
+        {
+            var colors = names.Select(name => VisualScheme.Presets.Single(preset => preset.Name == name).Scheme.ColorFor(role)).ToArray();
+            var original = VisualScheme.Dark.ColorFor(role);
+            Assert.DoesNotContain(original, colors);
+            Assert.Equal(names.Length, colors.Distinct().Count());
+            Assert.True(VisualScheme.Contrast(Color.FromRgb(239, 239, 239), colors[0]) >= (role.IsPort ? 3 : 4.5),
+                $"Light {role.Label}: {colors[0]} does not contrast enough against the node surface.");
+            Assert.True(VisualScheme.Contrast(Color.FromRgb(38, 44, 55), colors[1]) >= 6, $"Slate {role.Label}");
+            Assert.True(VisualScheme.Contrast(Color.FromRgb(46, 39, 35), colors[2]) >= 6, $"Warm {role.Label}");
+        }
+        var light = VisualScheme.Presets.Single(preset => preset.Name == "Light").Scheme;
+        var files = light.ColorFor(VisualSchemeColor.ByKey[nameof(PortType.Files)]);
+        var number = light.ColorFor(VisualSchemeColor.ByKey[nameof(PortType.Number)]);
+        Assert.True(files.B - files.R >= 190);
+        Assert.True(number.R - number.G >= 140);
+    });
+
+    [Fact]
+    public Task HighContrastPresetAppliesExactBaseAndLegibleSemanticColors() => RunOnSta(() =>
+    {
+        var scheme = Assert.Single(VisualScheme.Presets, preset => preset.Name == "High Contrast").Scheme;
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences(VisualScheme: scheme), startupArguments: []);
+        try
+        {
+            var form = new VisualSchemeForm(scheme);
+            Assert.Equal("High Contrast", form.Preset.SelectedItem);
+            Assert.Equal(Colors.Black, BrushColor("Surface"));
+            Assert.Equal(Colors.White, BrushColor("UiText"));
+            Assert.Equal(Color.FromRgb(0, 122, 255), BrushColor("UiAccent"));
+            var surface = BrushColor("GraphNodeSurface");
+            var ports = Assert.IsType<PortBrushConverter.Palette>(window.FindResource("PortColors"));
+            Assert.Equal(ports.Colors.Count, ports.Colors.Values.Select(brush => brush.Color).Distinct().Count());
+            foreach (var role in VisualSchemeColor.All)
+            {
+                var applied = role.IsPort ? ports.Colors[Enum.Parse<PortType>(role.Key)].Color : BrushColor(role.Key);
+                Assert.True(VisualScheme.Contrast(surface, applied) >= 7, role.Label);
+            }
+        }
+        finally { window.Close(); }
+
+        Color BrushColor(string key) => Assert.IsType<SolidColorBrush>(window.FindResource(key)).Color;
+    });
+
+    [Fact]
+    public Task VisualSchemeSavesLiveAndPreservesOtherPreferences() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-visual-scheme-");
+        var path = Path.Combine(folder.FullName, "preferences.json");
+        var initial = new WatchFolderPlaceholderPreferences("CUSTOM.txt", 512, 9, 350);
+        initial.Save(path);
+        var graph = new WorkflowGraph();
+        graph.Add(NodeKind.GoTo);
+        graph.Add(NodeKind.Variable);
+        var project = Path.Combine(folder.FullName, "theme.ndir");
+        ProjectFile.Save(project, graph, new(AutomaticPreview: false), folder.FullName);
+        var window = new MainWindow(initial, preferencesPath: path, startupArguments: [])
+        {
+            ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = -10000, Top = -10000
+        };
+        try
+        {
+            window.Show();
+            window.OpenProject(project);
+            window.UpdateLayout();
+            var caption = Assert.IsType<TextBlock>(window.FindName("CaptionTitle"));
+            var terminal = Assert.IsType<RichTextBox>(window.FindName("TerminalOutput"));
+            var darkBackground = Assert.IsType<SolidColorBrush>(window.Background).Color;
+            var darkNode = Assert.IsType<SolidColorBrush>(window.FindResource("GraphNodeSurface")).Color;
+            var darkIcon = Assert.IsType<Image>(window.FindName("CaptionIcon")).Source;
+            var activeGraph = window.DataContext;
+
+            Edit((dialog, form) =>
+            {
+                Assert.Equal("Dark", form.Preset.SelectedItem);
+                var pages = Assert.Single(VisualDescendants(form).OfType<TabControl>());
+                Assert.Equal(new[] { "Main", "Others" }, pages.Items.OfType<TabItem>().Select(page => page.Header));
+                Assert.IsType<DockPanel>(form.Preset.Parent);
+                Assert.Same(form, ((DockPanel)form.Preset.Parent).Parent);
+                Select(form.Preset, "Light");
+                Select(form.UiFont, "Arial");
+                Select(form.MonospaceFont, "Courier New");
+                Assert.Equal(7, VisualDescendants(form).OfType<Border>().Count(border => border.OpacityMask is DrawingBrush));
+                Assert.Equal(3, VisualDescendants(pages).OfType<VisualSchemeForm.ColorSwatch>().Count());
+                pages.SelectedIndex = 1;
+                dialog.UpdateLayout();
+                Assert.True(form.Preset.IsVisible);
+                Assert.False(form.BackgroundColor.IsVisible);
+                Assert.Equal(VisualSchemeColor.All.Count, VisualDescendants(pages).OfType<VisualSchemeForm.ColorSwatch>().Count());
+                PickColor(dialog, OtherSwatch(pages, "Files"), Color.FromRgb(160, 37, 120));
+                Assert.Equal("Custom", form.Preset.SelectedItem);
+                Select(form.Preset, "Light");
+                Assert.Equal(1, pages.SelectedIndex);
+                Assert.Equal(VisualScheme.Presets.Single(preset => preset.Name == "Light").Scheme.ColorFor(VisualSchemeColor.ByKey["Files"]),
+                    OtherSwatch(pages, "Files").Color);
+                Assert.Equal(darkBackground, Assert.IsType<SolidColorBrush>(window.Background).Color);
+                dialog.Close();
+
+                void Select(ComboBox box, string option)
+                {
+                    dialog.UpdateLayout();
+                    Assert.True(box.Focus());
+                    SendKey(Key.F4);
+                    var popup = Assert.IsType<Popup>(box.Template.FindName("PART_Popup", box));
+                    PumpUntil(dialog.Dispatcher, () => popup.IsOpen && PresentationSource.FromVisual(popup.Child) is not null);
+                    var index = box.Items.IndexOf(option);
+                    for (var step = 0; box.ItemContainerGenerator.ContainerFromIndex(index) is null && step < box.Items.Count; step++)
+                    {
+                        SendKey(Key.Down);
+                        box.UpdateLayout();
+                    }
+                    var item = Assert.IsType<ComboBoxItem>(box.ItemContainerGenerator.ContainerFromIndex(index));
+                    item.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                    {
+                        RoutedEvent = UIElement.MouseLeftButtonUpEvent, Source = item
+                    });
+                    Assert.Equal(option, box.SelectedItem);
+                    Assert.False(box.IsDropDownOpen);
+
+                    void SendKey(Key key) => InputManager.Current.ProcessInput(new KeyEventArgs(Keyboard.PrimaryDevice,
+                        PresentationSource.FromVisual(box)!, 0, key) { RoutedEvent = Keyboard.KeyDownEvent, Source = box });
+                }
+            });
+            Assert.Equal(initial, WatchFolderPlaceholderPreferences.Load(path));
+
+            Edit((dialog, form) =>
+            {
+                form.Preset.SelectedItem = "Light";
+                Assert.Equal(Color.FromRgb(245, 245, 245), form.BackgroundColor.Color);
+                var pages = Assert.Single(VisualDescendants(form).OfType<TabControl>());
+                pages.SelectedIndex = 1;
+                form.TextColor.Color = form.BackgroundColor.Color;
+                dialog.PrimaryAction.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                Assert.True(dialog.IsVisible);
+                Assert.Equal(0, pages.SelectedIndex);
+                Assert.Equal(initial, WatchFolderPlaceholderPreferences.Load(path));
+                form.TextColor.Color = Color.FromRgb(32, 32, 32);
+                var handle = new WindowInteropHelper(dialog).Handle;
+                var originalAccent = form.AccentColor.Color;
+                var chosen = Color.FromRgb(44, 100, 150);
+                var dismiss = ModalTestWindow.ChooseColorAsync(handle, chosen, accept: false);
+                form.AccentColor.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                dismiss.GetAwaiter().GetResult();
+                Assert.Equal(originalAccent, form.AccentColor.Color);
+                var pick = ModalTestWindow.ChooseColorAsync(handle, chosen, accept: true);
+                form.AccentColor.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                pick.GetAwaiter().GetResult();
+                Assert.Equal(chosen, form.AccentColor.Color);
+                form.BaseSize.Text = "16";
+                form.UiFont.SelectedItem = "Arial";
+                form.MonospaceFont.SelectedItem = "Courier New";
+                pages.SelectedIndex = 1;
+                dialog.UpdateLayout();
+                PickColor(dialog, OtherSwatch(pages, "Files"), Color.FromRgb(160, 37, 120));
+                PickColor(dialog, OtherSwatch(pages, "Auto Preview on"), Color.FromRgb(22, 103, 92));
+                PickColor(dialog, OtherSwatch(pages, "Debug Mode active"), Color.FromRgb(73, 49, 129));
+                Assert.Equal(Color.FromRgb(94, 167, 242), Assert.IsType<PortBrushConverter.Palette>(window.FindResource("PortColors")).Colors[PortType.Files].Color);
+                Assert.Equal("Custom", form.Preset.SelectedItem);
+                dialog.PrimaryAction.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            });
+            Assert.Same(activeGraph, window.DataContext);
+            Assert.Equal("Arial", caption.FontFamily.Source);
+            Assert.Equal(16, caption.FontSize);
+            Assert.Equal("Courier New", terminal.Document.FontFamily.Source);
+            Assert.Equal(15, terminal.Document.FontSize);
+            Assert.NotEqual(darkBackground, Assert.IsType<SolidColorBrush>(window.Background).Color);
+            Assert.NotEqual(darkNode, Assert.IsType<SolidColorBrush>(window.FindResource("GraphNodeSurface")).Color);
+            window.UpdateLayout();
+            var editor = Assert.IsType<GraphEditor>(window.FindName("Editor"));
+            var title = Assert.Single(VisualDescendants(editor).OfType<TextBlock>(), text =>
+                text.Text == "Go To" && text.DataContext is NodeCard);
+            var typeSelector = Assert.Single(VisualDescendants(editor).OfType<ComboBox>(), box =>
+                box.IsVisible && System.Windows.Automation.AutomationProperties.GetName(box) == "Variable type");
+            var textBrush = window.FindResource("UiText");
+            Assert.Same(textBrush, title.Foreground);
+            Assert.Equal("Arial", title.FontFamily.Source);
+            Assert.Equal(16, title.FontSize);
+            Assert.Same(textBrush, typeSelector.Foreground);
+            Assert.Equal("Arial", typeSelector.FontFamily.Source);
+            Assert.Equal(16, typeSelector.FontSize);
+            var face = Assert.IsAssignableFrom<FrameworkElement>(typeSelector.Template.FindName("PART_ContentPresenter", typeSelector));
+            Assert.Same(textBrush, face.GetValue(TextBlock.ForegroundProperty));
+            var port = Assert.Single(VisualDescendants(editor).OfType<System.Windows.Shapes.Ellipse>(), item =>
+                item.Name == "PART_Connector" && item.DataContext is NodePort { Type: PortType.Files });
+            var lightPorts = Assert.IsType<PortBrushConverter.Palette>(window.FindResource("PortColors"));
+            Assert.Same(lightPorts.Colors[PortType.Files], port.Stroke);
+            Assert.Equal(Color.FromRgb(160, 37, 120), lightPorts.Colors[PortType.Files].Color);
+            Assert.NotEqual(lightPorts.Colors[PortType.Files].Color, lightPorts.Colors[PortType.String].Color);
+            var auto = Assert.IsType<ToggleButton>(window.FindName("AutomaticPreviewToggle"));
+            var outline = Assert.IsType<Border>(auto.Template.FindName("PreviewChrome", auto));
+            var inactive = outline.BorderBrush;
+            Assert.Same(window.FindResource("AutoPreviewOff"), inactive);
+            auto.IsChecked = true;
+            Assert.Equal(Color.FromRgb(22, 103, 92), Assert.IsType<SolidColorBrush>(outline.BorderBrush).Color);
+            auto.IsChecked = false;
+            Assert.Same(inactive, outline.BorderBrush);
+            Assert.Equal(Color.FromRgb(73, 49, 129), Assert.IsType<SolidColorBrush>(Assert.IsType<TextBlock>(window.FindName("PreviewDebugStatus")).Foreground).Color);
+            Assert.NotSame(darkIcon, Assert.IsType<Image>(window.FindName("CaptionIcon")).Source);
+            var newPreferences = WatchFolderPlaceholderPreferences.Load(path);
+            Assert.Equal(initial, newPreferences with { VisualScheme = null });
+            var saved = Assert.IsType<VisualScheme>(newPreferences.VisualScheme);
+            Assert.Equal(new VisualScheme("#F5F5F5", "#202020", "#2C6496", "Arial", "Courier New", 16), saved with { ColorOverrides = null });
+            Assert.Equal(VisualSchemeColor.All.Count, saved.ColorOverrides!.Count);
+            Assert.Equal("#A02578", saved.ColorOverrides[nameof(PortType.Files)]);
+            var reopened = new MainWindow(newPreferences, startupArguments: []);
+            try
+            {
+                Assert.Equal(16, reopened.FontSize);
+                Assert.Equal(Assert.IsType<SolidColorBrush>(window.Background).Color, Assert.IsType<SolidColorBrush>(reopened.Background).Color);
+            }
+            finally { reopened.Close(); }
+
+            Edit((dialog, form) =>
+            {
+                Assert.Equal(16, dialog.FontSize);
+                Assert.Same(window.FindResource("Frame"), Assert.IsType<Border>(dialog.Content).BorderBrush);
+                form.Preset.IsDropDownOpen = true;
+                var dropdown = Assert.IsType<Popup>(form.Preset.Template.FindName("PART_Popup", form.Preset));
+                PumpUntil(dialog.Dispatcher, () => dropdown.IsOpen && PresentationSource.FromVisual(dropdown.Child) is not null);
+                var selected = Assert.IsType<ComboBoxItem>(form.Preset.ItemContainerGenerator.ContainerFromIndex(form.Preset.SelectedIndex));
+                selected.UpdateLayout();
+                var selectedLabel = Assert.Single(VisualDescendants(selected).OfType<TextBlock>(), block => block.Text == "Custom");
+                Assert.Same(textBrush, selectedLabel.Foreground);
+                form.Preset.IsDropDownOpen = false;
+                form.Preset.SelectedItem = "Dark";
+                dialog.PrimaryAction.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            });
+            Assert.Equal(darkBackground, Assert.IsType<SolidColorBrush>(window.Background).Color);
+            Assert.Equal(13, caption.FontSize);
+            Assert.Equal(initial, WatchFolderPlaceholderPreferences.Load(path));
+        }
+        finally { window.Close(); folder.Delete(recursive: true); }
+
+        static VisualSchemeForm.ColorSwatch OtherSwatch(TabControl pages, string label) =>
+            Assert.Single(VisualDescendants(pages).OfType<VisualSchemeForm.ColorSwatch>(), swatch =>
+                System.Windows.Automation.AutomationProperties.GetLabeledBy(swatch) is TextBlock text && text.Text == label);
+
+        static void PickColor(SettingsDialog owner, VisualSchemeForm.ColorSwatch swatch, Color color)
+        {
+            swatch.BringIntoView();
+            var pick = ModalTestWindow.ChooseColorAsync(new WindowInteropHelper(owner).Handle, color, accept: true);
+            swatch.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            pick.GetAwaiter().GetResult();
+            Assert.Equal(color, swatch.Color);
+        }
+
+        void Edit(Action<SettingsDialog, VisualSchemeForm> edit)
+        {
+            var inspect = window.Dispatcher.InvokeAsync(() =>
+            {
+                var dialog = Assert.Single(window.OwnedWindows.OfType<SettingsDialog>(), item => item.IsVisible);
+                try { edit(dialog, Assert.Single(VisualDescendants(dialog).OfType<VisualSchemeForm>())); }
+                finally { if (dialog.IsVisible) dialog.Close(); }
+            }, DispatcherPriority.ApplicationIdle);
+            ClickAction(window, "VisualScheme");
+            Assert.True(inspect.Task.IsCompleted);
+            inspect.Task.GetAwaiter().GetResult();
+        }
+    });
+
     [Theory]
     [InlineData("PropertyReference", "Property Reference")]
     [InlineData("Hotkeys", "Hotkeys")]
     [InlineData("Preferences", "Project Preferences")]
+    [InlineData("VisualScheme", "Visual Scheme")]
     public Task EditorMenuDialogsUseTheOwnedNodeDirChrome(string action, string title) => RunOnSta(() =>
     {
         static void AssertDottedPreferenceRow(Label label, TextBox field)
@@ -7156,6 +7425,14 @@ public sealed class EditorTests(ITestOutputHelper output)
                         case "Hotkeys":
                             var rows = VisualDescendants(surface).OfType<Button>().Where(button => button.Tag is string).ToArray();
                             Assert.NotEmpty(rows);
+                            foreach (var shortcut in rows)
+                            {
+                                var shortcutRow = Assert.IsType<DockPanel>(shortcut.Parent);
+                                var leader = Assert.Single(shortcutRow.Children.OfType<Border>());
+                                Assert.Same(shortcut.FindResource("DialogDottedLeader"), leader.Style);
+                                Assert.IsType<DrawingBrush>(leader.OpacityMask);
+                                Assert.False(leader.IsHitTestVisible);
+                            }
                             var first = rows[0];
                             var second = rows[1];
                             var secondOriginal = second.Content;
@@ -9204,6 +9481,9 @@ public sealed class EditorTests(ITestOutputHelper output)
             var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
             var sort = graph.Add(NodeKind.Sort);
             var presenter = new ContentPresenter { Content = sort, ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
+            presenter.Resources.Add("TextSubtle", window.FindResource("TextSubtle"));
+            presenter.Resources.Add("Muted", window.FindResource("Muted"));
+            presenter.Resources.Add("UiSizeEyebrow", window.FindResource("UiSizeEyebrow"));
             presenter.Measure(new Size(320, 420));
             presenter.Arrange(new Rect(0, 0, 320, 420));
             Assert.Single(VisualDescendants(presenter).OfType<Connector>(), connector => ReferenceEquals(connector.DataContext, sort.DescendingPort));
@@ -9316,12 +9596,21 @@ public sealed class EditorTests(ITestOutputHelper output)
 
     private static (TextBlock Prefix, TextBlock Name) RenderRow(ListBox list, object item)
     {
-        var presenter = new ContentPresenter { Content = item, ContentTemplate = list.ItemTemplate };
-        presenter.SetValue(System.Windows.Documents.TextElement.ForegroundProperty, list.Foreground);
+        var presenter = PreviewRowPresenter(list, item);
         presenter.ApplyTemplate();
         var row = Assert.IsType<StackPanel>(VisualTreeHelper.GetChild(presenter, 0));
         var name = Assert.IsType<TextBlock>(list.ItemTemplate.FindName("FileName", presenter));
         return (Assert.IsType<TextBlock>(row.Children[0]), name);
+    }
+
+    private static ContentPresenter PreviewRowPresenter(ListBox list, object item)
+    {
+        var presenter = new ContentPresenter { Content = item, ContentTemplate = list.ItemTemplate };
+        // A detached presenter cannot walk up to the live window for its dynamic palette.
+        foreach (var key in new[] { "StatusWarning", "StatusSuccess", "StatusError", "StatusInfo", "MonoFont", "UiSizeSmall" })
+            presenter.Resources.Add(key, list.FindResource(key));
+        presenter.SetValue(System.Windows.Documents.TextElement.ForegroundProperty, list.Foreground);
+        return presenter;
     }
 
     private static void PumpUntil(Dispatcher dispatcher, Func<bool> ready)

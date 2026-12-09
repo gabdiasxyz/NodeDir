@@ -1,12 +1,4 @@
 ﻿<Application x:Class="NodeDir.Desktop.App"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             ThemeMode="Dark">
-    <Application.Resources>
-        <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#BEBEBE" />
-        <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#ADADAD" />
-        <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#9C9C9C" />
-        <SolidColorBrush x:Key="AccentFillColorSelectedTextBackgroundBrush" Color="#505050" />
-        <SolidColorBrush x:Key="TextOnAccentFillColorSelectedTextBrush" Color="#F0F0F0" />
-    </Application.Resources>
-</Application>
+             ThemeMode="Dark" />

@@ -1,7 +1,7 @@
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
-using System.Windows.Media;
+using System.Windows.Controls;
 using System.Windows.Media.Animation;
 
 namespace NodeDir.Desktop;
@@ -10,9 +10,6 @@ public partial class MainWindow
 {
     private DoubleAnimationUsingKeyFrames? _errorBannerAnimation;
     private readonly Queue<(string Title, WorkflowNotice Notice)> _queuedNotices = new();
-    private static readonly (Brush Border, Brush Background) MessageColors = (BannerBrush(0x5D9A6C), BannerBrush(0x222722));
-    private static readonly (Brush Border, Brush Background) WarningColors = (BannerBrush(0xC5A858), BannerBrush(0x2B2820));
-    private static readonly (Brush Border, Brush Background) ErrorColors = (BannerBrush(0xA75D5D), BannerBrush(0x272222));
 
     private void ReportError(string title, Exception error) => ReportError(title, error.Message);
 
@@ -36,15 +33,15 @@ public partial class MainWindow
 
     private void ShowNotice(string title, WorkflowNotice notice)
     {
-        var (border, background) = notice.Severity switch
+        var palette = notice.Severity switch
         {
-            NoticeSeverity.Message => MessageColors,
-            NoticeSeverity.Warning => WarningColors,
-            _ => ErrorColors
+            NoticeSeverity.Message => "NoticeMessage",
+            NoticeSeverity.Warning => "NoticeWarning",
+            _ => "NoticeError"
         };
         var prefix = notice.Prefix;
-        ErrorBanner.BorderBrush = border;
-        ErrorBanner.Background = background;
+        ErrorBanner.SetResourceReference(Border.BorderBrushProperty, palette + "Border");
+        ErrorBanner.SetResourceReference(Border.BackgroundProperty, palette + "Background");
         ErrorBannerPrefix.Text = prefix;
         ErrorBannerMessage.Text = prefix.Length == 0 ? notice.Message : " " + notice.Message;
         AutomationProperties.SetName(ErrorBannerText, notice.DisplayText);
@@ -78,13 +75,6 @@ public partial class MainWindow
         ErrorBanner.BeginAnimation(OpacityProperty, null);
         ErrorBannerMessage.Text = "";
         AutomationProperties.SetName(ErrorBannerText, "");
-    }
-
-    private static Brush BannerBrush(int rgb)
-    {
-        var brush = new SolidColorBrush(Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb));
-        brush.Freeze();
-        return brush;
     }
 
     protected override void OnClosed(EventArgs e)

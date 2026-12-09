@@ -1,33 +1,46 @@
 using System.Globalization;
+using System.Windows;
 using System.Windows.Data;
 using System.Windows.Media;
 
 namespace NodeDir.Desktop;
 
-public sealed class PortBrushConverter : IValueConverter
+public sealed class PortBrushConverter : IMultiValueConverter
 {
-    private static readonly Brush Files = Create(94, 167, 242);
-    private static readonly Brush FileGroups = Create(120, 214, 155);
-    private static readonly Brush Number = Create(239, 110, 110);
-    private static readonly Brush String = Create(235, 198, 83);
-    private static readonly Brush Boolean = Create(177, 134, 245);
+    public static readonly DependencyProperty PaletteProperty = DependencyProperty.RegisterAttached("Palette", typeof(Palette),
+        typeof(PortBrushConverter), new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.Inherits));
+    private static readonly Palette Default = CreatePalette(VisualScheme.Dark, color => color);
 
-    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) => value switch
+    public static Palette? GetPalette(DependencyObject target) => (Palette?)target.GetValue(PaletteProperty);
+    public static void SetPalette(DependencyObject target, Palette? value) => target.SetValue(PaletteProperty, value);
+
+    public object Convert(object[] values, Type targetType, object? parameter, CultureInfo culture)
     {
-        PortType.Files => Files,
-        PortType.FileGroups => FileGroups,
-        PortType.Number => Number,
-        PortType.String => String,
-        PortType.Boolean => Boolean,
-        _ => Brushes.LightGray
-    };
+        var palette = values[1] as Palette ?? Default;
+        return values[0] is PortType type && palette.Colors.TryGetValue(type, out var brush) ? brush : palette.Fallback;
+    }
 
-    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) => Binding.DoNothing;
+    public object[] ConvertBack(object? value, Type[] targetTypes, object? parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
 
-    private static Brush Create(byte red, byte green, byte blue)
+    public sealed class Palette
     {
-        var brush = new SolidColorBrush(Color.FromRgb(red, green, blue));
-        brush.Freeze();
-        return brush;
+        internal IReadOnlyDictionary<PortType, SolidColorBrush> Colors { get; }
+        internal SolidColorBrush Fallback { get; }
+
+        internal Palette(IReadOnlyDictionary<PortType, SolidColorBrush> colors, SolidColorBrush fallback) => (Colors, Fallback) = (colors, fallback);
+    }
+
+    internal static Palette CreatePalette(VisualScheme scheme, Func<Color, Color> adjust)
+    {
+        return new(Enum.GetValues<PortType>().ToDictionary(type => type,
+            type => Make(scheme.ColorFor(VisualSchemeColor.ByKey[type.ToString()]))), Make(Colors.LightGray));
+
+        SolidColorBrush Make(Color color)
+        {
+            var brush = new SolidColorBrush(adjust(color));
+            brush.Freeze();
+            return brush;
+        }
     }
 }

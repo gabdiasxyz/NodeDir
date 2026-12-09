@@ -90,9 +90,10 @@ public partial class MainWindow
         var enabled = tab?.Journal is not null;
         var error = tab?.DebugError;
         var showIndicator = enabled || error is not null;
-        var brush = (Brush)FindResource(error is null ? "DebugStatusText" : "DebugErrorText");
+        var color = error is null ? "DebugActive" : "StatusDebugError";
         PreviewDebugStatus.Text = error is null ? "Debug Mode is active" : $"Debug Mode error: {error}";
-        PreviewDebugStatus.Foreground = RunDebugIndicator.Stroke = brush;
+        PreviewDebugStatus.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, color);
+        RunDebugIndicator.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, color);
         PreviewDebugStatus.Visibility = RunDebugIndicator.Visibility = showIndicator ? Visibility.Visible : Visibility.Collapsed;
         RunOptionsChevron.Visibility = showIndicator ? Visibility.Collapsed : Visibility.Visible;
         RunOptionsButton.IsEnabled = tab is { DebugRestoring: false } && !_running && !CloseEditsLocked;

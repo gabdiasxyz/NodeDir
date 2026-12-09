@@ -79,6 +79,20 @@ public partial class MainWindow
         TerminalOutput.ScrollToEnd();
     }
 
+    private void RefreshTerminalTypography()
+    {
+        var document = TerminalOutput.Document;
+        var start = document.ContentStart.GetOffsetToPosition(TerminalOutput.Selection.Start);
+        var end = document.ContentStart.GetOffsetToPosition(TerminalOutput.Selection.End);
+        var x = TerminalOutput.HorizontalOffset;
+        var y = TerminalOutput.VerticalOffset;
+        ShowTerminal();
+        if (document.ContentStart.GetPositionAtOffset(start) is { } from && document.ContentStart.GetPositionAtOffset(end) is { } to)
+            TerminalOutput.Selection.Select(from, to);
+        TerminalOutput.ScrollToHorizontalOffset(x);
+        TerminalOutput.ScrollToVerticalOffset(y);
+    }
+
     private readonly record struct TerminalEntry(string Text, ToolTerminalOutput? Tool = null);
     private VisibleToolOutput? _visibleTool;
     private int _longestAsciiLine;
@@ -121,12 +135,15 @@ public partial class MainWindow
             var muted = (SolidColorBrush)FindResource("Muted");
             var span = new Span { Foreground = muted };
             inlines.Add(span);
-            _visibleTool = new(tool, span, muted.Color, FitTerminalLine);
+            var surface = ((SolidColorBrush)FindResource("SurfaceRecessed")).Color;
+            var text = ((SolidColorBrush)FindResource("UiText")).Color;
+            _visibleTool = new(tool, span, muted.Color, surface, text, FitTerminalLine);
             _visibleTool.Update();
         }
     }
 
-    private sealed class VisibleToolOutput(ToolTerminalOutput output, Span span, Color muted, Action<string> fitLine)
+    private sealed class VisibleToolOutput(ToolTerminalOutput output, Span span, Color muted, Color surface, Color textColor,
+        Action<string> fitLine)
     {
         private readonly List<Span> _rows = [];
         private LineBreak? _trailingBreak;
@@ -177,7 +194,10 @@ public partial class MainWindow
                 if (foreground is { } color)
                 {
                     // Soften the ANSI palette without losing its hue or making dark colors illegible.
-                    var brush = new SolidColorBrush(Color.FromRgb(Dim(color.R, muted.R), Dim(color.G, muted.G), Dim(color.B, muted.B)));
+                    var softened = Color.FromRgb(Dim(color.R, muted.R), Dim(color.G, muted.G), Dim(color.B, muted.B));
+                    if (VisualScheme.Luminance(surface) > VisualScheme.Luminance(textColor))
+                        softened = VisualSchemeResources.ContrastingColor(surface, textColor, softened, 4.5);
+                    var brush = new SolidColorBrush(softened);
                     brush.Freeze();
                     run.Foreground = brush;
                 }

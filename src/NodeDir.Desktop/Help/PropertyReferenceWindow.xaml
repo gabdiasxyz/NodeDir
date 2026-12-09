@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:NodeDir.Desktop"
-        WindowStartupLocation="CenterOwner" ThemeMode="Dark" Title="Property Reference" Width="960" Height="555" MinWidth="680" MinHeight="360" ResizeMode="CanResize"
+        FontFamily="{DynamicResource UiFont}" FontSize="{DynamicResource UiSize}" WindowStartupLocation="CenterOwner" Title="Property Reference" Width="960" Height="555" MinWidth="680" MinHeight="360" ResizeMode="CanResize"
         FocusManager.FocusedElement="{Binding ElementName=PropertyFilter}" Loaded="LoadReference" Closed="ReferenceClosed">
     <WindowChrome.WindowChrome>
         <WindowChrome CaptionHeight="0" GlassFrameThickness="0" ResizeBorderThickness="5" />
@@ -21,7 +21,7 @@
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
             <local:DialogCaption />
-            <Grid Grid.Row="1" Background="{StaticResource Surface}">
+            <Grid Grid.Row="1" Background="{DynamicResource Surface}">
                 <Grid Margin="14,11,14,9">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
@@ -29,7 +29,7 @@
                     <RowDefinition Height="*" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
-                <TextBlock Text="Windows properties available to Sort" FontSize="14" FontWeight="SemiBold" />
+                <TextBlock Text="Windows properties available to Sort" FontSize="{DynamicResource UiSizeLarge}" FontWeight="SemiBold" />
                 <DockPanel Grid.Row="1" Margin="0,10,0,8">
                     <Label Content="_Filter" Target="{Binding ElementName=PropertyFilter}" VerticalAlignment="Center" Padding="0,0,8,0" />
                     <TextBox x:Name="PropertyFilter" Style="{StaticResource DialogInput}" TextChanged="FilterChanged"
@@ -37,9 +37,9 @@
                 </DockPanel>
                 <DataGrid x:Name="Properties" Grid.Row="2" IsReadOnly="True" AutoGenerateColumns="False" CanUserAddRows="False"
                           CanUserDeleteRows="False" SelectionUnit="Cell" ClipboardCopyMode="ExcludeHeader" HeadersVisibility="Column"
-                          Background="{StaticResource SurfaceRecessed}" RowBackground="{StaticResource SurfaceRecessed}" AlternatingRowBackground="{StaticResource SurfacePanel}" AlternationCount="2"
-                          Foreground="#F0F0F0" BorderBrush="{StaticResource Frame}" RowHeaderWidth="0" GridLinesVisibility="Horizontal"
-                          HorizontalGridLinesBrush="{StaticResource Line}" EnableRowVirtualization="True">
+                          Background="{DynamicResource SurfaceRecessed}" RowBackground="{DynamicResource SurfaceRecessed}" AlternatingRowBackground="{DynamicResource SurfacePanel}" AlternationCount="2"
+                          Foreground="{DynamicResource UiText}" BorderBrush="{DynamicResource Frame}" RowHeaderWidth="0" GridLinesVisibility="Horizontal"
+                          HorizontalGridLinesBrush="{DynamicResource Line}" EnableRowVirtualization="True">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Canonical property" Binding="{Binding CanonicalName}" Width="245" />
                         <DataGridTextColumn Header="What it reads" Binding="{Binding Purpose}" Width="*" MinWidth="135" />
@@ -49,7 +49,7 @@
                 </DataGrid>
                 <StackPanel Grid.Row="3" Margin="0,8,0,0">
                     <TextBlock x:Name="ReferenceStatus" Text="Loading the Windows Property System catalog…" TextWrapping="Wrap" />
-                    <TextBlock Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,3,0,0"
+                    <TextBlock Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,3,0,0"
                                Text="Examples are shared by property group, not confirmed for every property. All means no specific format is required. A blank cell means no example is listed." />
                 </StackPanel>
                 </Grid>

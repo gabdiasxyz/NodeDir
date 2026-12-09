@@ -10,14 +10,14 @@
         <Setter Property="ResizeMode" Value="NoResize" />
         <Setter Property="ShowInTaskbar" Value="False" />
         <Setter Property="Background" Value="Transparent" />
-        <Setter Property="Foreground" Value="{StaticResource NodeIcon}" />
-        <Setter Property="FontFamily" Value="Segoe UI" />
-        <Setter Property="FontSize" Value="13" />
+        <Setter Property="Foreground" Value="{DynamicResource NodeIcon}" />
+        <Setter Property="FontFamily" Value="{DynamicResource UiFont}" />
+        <Setter Property="FontSize" Value="{DynamicResource UiSize}" />
         <Setter Property="UseLayoutRounding" Value="True" />
     </Style>
     <Style x:Key="DialogFrame" TargetType="Border">
-        <Setter Property="Background" Value="{StaticResource SurfacePanel}" />
-        <Setter Property="BorderBrush" Value="{StaticResource Frame}" />
+        <Setter Property="Background" Value="{DynamicResource SurfacePanel}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Frame}" />
         <Setter Property="BorderThickness" Value="0.85" />
         <Setter Property="CornerRadius" Value="8" />
         <Setter Property="UseLayoutRounding" Value="False" />
@@ -26,15 +26,70 @@
     <Style x:Key="DialogFooter" TargetType="Border">
         <Setter Property="Padding" Value="12,4,12,10" />
     </Style>
+    <DrawingBrush x:Key="DialogDotMask" TileMode="Tile" Viewport="0,0,6,2" ViewportUnits="Absolute"
+                  Viewbox="0,0,6,2" ViewboxUnits="Absolute" Stretch="None">
+        <DrawingBrush.Drawing>
+            <GeometryDrawing Brush="White">
+                <GeometryDrawing.Geometry>
+                    <EllipseGeometry Center="3,1" RadiusX="0.85" RadiusY="0.85" />
+                </GeometryDrawing.Geometry>
+            </GeometryDrawing>
+        </DrawingBrush.Drawing>
+    </DrawingBrush>
+    <Style x:Key="DialogDottedLeader" TargetType="Border">
+        <Setter Property="Height" Value="2" />
+        <Setter Property="Margin" Value="10,0,10,6" />
+        <Setter Property="VerticalAlignment" Value="Bottom" />
+        <Setter Property="Opacity" Value="0.4" />
+        <Setter Property="IsHitTestVisible" Value="False" />
+        <Setter Property="Background" Value="{DynamicResource Muted}" />
+        <Setter Property="OpacityMask" Value="{StaticResource DialogDotMask}" />
+    </Style>
+    <Style x:Key="DialogTab" TargetType="TabItem">
+        <Setter Property="Foreground" Value="{DynamicResource NodeIcon}" />
+        <Setter Property="Background" Value="{DynamicResource Surface}" />
+        <Setter Property="Height" Value="30" />
+        <Setter Property="Padding" Value="10,0" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="TabItem">
+                    <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                        <ContentPresenter ContentSource="Header" VerticalAlignment="Center" RecognizesAccessKey="True" />
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+        <Style.Triggers>
+            <Trigger Property="IsSelected" Value="True">
+                <Setter Property="Background" Value="{DynamicResource SurfaceHover}" />
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+    <Style x:Key="DialogTabs" TargetType="TabControl">
+        <Setter Property="KeyboardNavigation.TabNavigation" Value="Local" />
+        <Setter Property="ItemContainerStyle" Value="{StaticResource DialogTab}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="TabControl">
+                    <DockPanel>
+                        <TabPanel DockPanel.Dock="Top" IsItemsHost="True" />
+                        <Border Background="{DynamicResource SurfaceRecessed}">
+                            <ContentPresenter x:Name="PART_SelectedContentHost" ContentSource="SelectedContent" MinHeight="215" />
+                        </Border>
+                    </DockPanel>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
     <Style x:Key="DialogInput" TargetType="TextBox">
         <Setter Property="MinHeight" Value="28" />
         <Setter Property="Padding" Value="7,3" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
-        <Setter Property="Background" Value="{StaticResource SurfaceRecessed}" />
-        <Setter Property="BorderBrush" Value="{StaticResource Frame}" />
-        <Setter Property="Foreground" Value="{StaticResource NodeIcon}" />
-        <Setter Property="SelectionBrush" Value="{StaticResource Frame}" />
-        <Setter Property="CaretBrush" Value="{StaticResource NodeIcon}" />
+        <Setter Property="Background" Value="{DynamicResource SurfaceRecessed}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Frame}" />
+        <Setter Property="Foreground" Value="{DynamicResource NodeIcon}" />
+        <Setter Property="SelectionBrush" Value="{DynamicResource Frame}" />
+        <Setter Property="CaretBrush" Value="{DynamicResource NodeIcon}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="Template">
             <Setter.Value>
@@ -45,15 +100,15 @@
                                       VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
                     </Border>
                     <ControlTemplate.Triggers>
-                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="InputFrame" Property="BorderBrush" Value="{StaticResource Muted}" /></Trigger>
-                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="InputFrame" Property="BorderBrush" Value="#BEBEBE" /></Trigger>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="InputFrame" Property="BorderBrush" Value="{DynamicResource Muted}" /></Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="InputFrame" Property="BorderBrush" Value="{DynamicResource UiAccent}" /></Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
     </Style>
     <Style x:Key="DialogComboBoxItem" TargetType="ComboBoxItem">
-        <Setter Property="Foreground" Value="{StaticResource NodeIcon}" />
+        <Setter Property="Foreground" Value="{DynamicResource NodeIcon}" />
         <Setter Property="Padding" Value="7,3" />
         <Setter Property="Template">
             <Setter.Value>
@@ -62,8 +117,8 @@
                         <ContentPresenter VerticalAlignment="Center" />
                     </Border>
                     <ControlTemplate.Triggers>
-                        <Trigger Property="IsSelected" Value="True"><Setter TargetName="Option" Property="Background" Value="{StaticResource SurfaceControl}" /></Trigger>
-                        <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Option" Property="Background" Value="{StaticResource Frame}" /></Trigger>
+                        <Trigger Property="IsSelected" Value="True"><Setter TargetName="Option" Property="Background" Value="{DynamicResource SurfaceControl}" /></Trigger>
+                        <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Option" Property="Background" Value="{DynamicResource ChoiceHighlight}" /></Trigger>
                         <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Option" Property="Opacity" Value="0.5" /></Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -73,9 +128,9 @@
     <Style x:Key="DialogComboBox" TargetType="ComboBox">
         <Setter Property="MinHeight" Value="28" />
         <Setter Property="Padding" Value="7,3" />
-        <Setter Property="Background" Value="{StaticResource SurfaceRecessed}" />
-        <Setter Property="BorderBrush" Value="{StaticResource Frame}" />
-        <Setter Property="Foreground" Value="{StaticResource NodeIcon}" />
+        <Setter Property="Background" Value="{DynamicResource SurfaceRecessed}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Frame}" />
+        <Setter Property="Foreground" Value="{DynamicResource NodeIcon}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="ItemContainerStyle" Value="{StaticResource DialogComboBoxItem}" />
@@ -107,7 +162,7 @@
                         </Grid>
                         <Popup x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True" Focusable="False"
                                IsOpen="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
-                            <Border Background="{StaticResource SurfaceRecessed}" BorderBrush="{StaticResource Frame}"
+                            <Border Background="{DynamicResource SurfaceRecessed}" BorderBrush="{DynamicResource Frame}"
                                     BorderThickness="1" CornerRadius="4" Padding="2"
                                     MinWidth="{TemplateBinding ActualWidth}" MaxHeight="{TemplateBinding MaxDropDownHeight}">
                                 <ScrollViewer CanContentScroll="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
@@ -117,9 +172,9 @@
                         </Popup>
                     </Grid>
                     <ControlTemplate.Triggers>
-                        <Trigger Property="IsMouseOver" Value="True"><Setter Property="BorderBrush" Value="{StaticResource Muted}" /></Trigger>
-                        <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter Property="BorderBrush" Value="#BEBEBE" /></Trigger>
-                        <Trigger Property="IsDropDownOpen" Value="True"><Setter Property="BorderBrush" Value="#BEBEBE" /></Trigger>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter Property="BorderBrush" Value="{DynamicResource Muted}" /></Trigger>
+                        <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter Property="BorderBrush" Value="{DynamicResource UiAccent}" /></Trigger>
+                        <Trigger Property="IsDropDownOpen" Value="True"><Setter Property="BorderBrush" Value="{DynamicResource UiAccent}" /></Trigger>
                         <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5" /></Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -130,19 +185,19 @@
         <Setter Property="MinWidth" Value="72" />
         <Setter Property="MinHeight" Value="28" />
         <Setter Property="Padding" Value="10,4" />
-        <Setter Property="Foreground" Value="{StaticResource NodeIcon}" />
+        <Setter Property="Foreground" Value="{DynamicResource NodeIcon}" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
-                    <Border x:Name="Plate" Background="{StaticResource SurfaceControl}" CornerRadius="5" Padding="{TemplateBinding Padding}">
+                    <Border x:Name="Plate" Background="{DynamicResource SurfaceControl}" CornerRadius="5" Padding="{TemplateBinding Padding}">
                         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True" />
                     </Border>
                     <ControlTemplate.Triggers>
-                        <Trigger Property="IsDefaulted" Value="True"><Setter TargetName="Plate" Property="Background" Value="{StaticResource SurfaceHover}" /></Trigger>
-                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Plate" Property="Background" Value="#333333" /></Trigger>
-                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Plate" Property="Background" Value="#393939" /></Trigger>
-                        <Trigger Property="IsPressed" Value="True"><Setter TargetName="Plate" Property="Background" Value="#404040" /></Trigger>
+                        <Trigger Property="IsDefaulted" Value="True"><Setter TargetName="Plate" Property="Background" Value="{DynamicResource SurfaceHover}" /></Trigger>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Plate" Property="Background" Value="{DynamicResource ControlHover}" /></Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Plate" Property="Background" Value="{DynamicResource ControlFocused}" /></Trigger>
+                        <Trigger Property="IsPressed" Value="True"><Setter TargetName="Plate" Property="Background" Value="{DynamicResource ControlPressed}" /></Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>

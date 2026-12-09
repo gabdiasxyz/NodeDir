@@ -2,8 +2,8 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:local="clr-namespace:NodeDir.Desktop"
                     xmlns:core="clr-namespace:NodeDir.Core;assembly=NodeDir.Core">
-    <SolidColorBrush x:Key="NodeIcon" Color="#E4E4E4" />
-    <Pen x:Key="NodeIconStroke" Brush="{StaticResource NodeIcon}" Thickness="1.5"
+    <SolidColorBrush x:Key="NodeIconOriginalInk" Color="#E4E4E4" />
+    <Pen x:Key="NodeIconStroke" Brush="{StaticResource NodeIconOriginalInk}" Thickness="1.5"
          StartLineCap="Round" EndLineCap="Round" LineJoin="Round" />
 
     <DrawingImage x:Key="NodeIcon.contains">
@@ -618,7 +618,7 @@
     </DrawingImage>
     <DrawingImage x:Key="NodeIcon.trim-string">
         <DrawingImage.Drawing>
-            <GeometryDrawing Brush="{StaticResource NodeIcon}" Geometry="M2,3 H6 V5 H4 V15 H6 V17 H2 Z M14,3 H18 V17 H14 V15 H16 V5 H14 Z M6,9 H14 V11 H6 Z" />
+            <GeometryDrawing Brush="{StaticResource NodeIconOriginalInk}" Geometry="M2,3 H6 V5 H4 V15 H6 V17 H2 Z M14,3 H18 V17 H14 V15 H16 V5 H14 Z M6,9 H14 V11 H6 Z" />
         </DrawingImage.Drawing>
     </DrawingImage>
     <DrawingImage x:Key="NodeIcon.has-files">

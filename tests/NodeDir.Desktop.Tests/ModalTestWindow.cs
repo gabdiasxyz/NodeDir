@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Media;
 
 namespace NodeDir.Desktop.Tests;
 
@@ -26,6 +27,36 @@ internal static class ModalTestWindow
 
     [DllImport("user32.dll")]
     private static extern nint GetLastActivePopup(nint window);
+
+    // Drive only the native picker owned by this test window, without desktop mouse input.
+    internal static Task ChooseColorAsync(nint owner, Color color, bool accept) => Task.Run(() =>
+    {
+        nint popup = 0;
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            popup = GetWindow(owner, 6 /* GW_ENABLEDPOPUP */);
+            return popup != 0 && popup != owner && GetDlgItem(popup, 706 /* COLOR_RED */) != 0;
+        }, TimeSpan.FromSeconds(4)), "The owned Windows color picker did not open.");
+        var confirmed = false;
+        try
+        {
+            Assert.True(SetDlgItemInt(popup, 706, color.R, false));
+            Assert.True(SetDlgItemInt(popup, 707, color.G, false));
+            Assert.True(SetDlgItemInt(popup, 708, color.B, false));
+            confirmed = accept;
+        }
+        finally { PostMessage(popup, 0x0111 /* WM_COMMAND */, confirmed ? 1u : 2u, 0); }
+    });
+
+    [DllImport("user32.dll")]
+    private static extern nint GetWindow(nint window, uint command);
+
+    [DllImport("user32.dll")]
+    private static extern nint GetDlgItem(nint dialog, int id);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetDlgItemInt(nint dialog, int id, uint value, [MarshalAs(UnmanagedType.Bool)] bool signed);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

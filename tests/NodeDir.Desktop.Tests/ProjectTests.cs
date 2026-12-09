@@ -40,6 +40,148 @@ public sealed class ProjectTests
         finally { directory.Delete(recursive: true); }
     }
 
+    [Theory]
+    [InlineData("{\"FontSize\":\"large\"}")]
+    [InlineData("[]")]
+    public void PreferencesLoadKeepsOperationalSettingsWhenVisualSchemeHasWrongJsonTypes(string scheme)
+    {
+        var directory = Directory.CreateTempSubdirectory("nodedir-malformed-scheme-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "preferences.json");
+            File.WriteAllText(path, $$"""
+                {"WatchFolderPlaceholders":"custom.txt","MaxDebugCacheMiB":640,"AutosaveDelaySeconds":12,
+                 "AutoPreviewDelayMilliseconds":900,"VisualScheme":{{scheme}}}
+                """);
+            Assert.Equal(new WatchFolderPlaceholderPreferences("custom.txt", 640, 12, 900),
+                WatchFolderPlaceholderPreferences.Load(path));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task VisualSchemeSaveDoesNotOverwriteNewerOperationalPreferencesOrApplyThemLocally(bool fileExists) => RunOnSta(() =>
+    {
+        var directory = Directory.CreateTempSubdirectory("nodedir-scheme-merge-");
+        var path = Path.Combine(directory.FullName, "preferences.json");
+        var initial = new WatchFolderPlaceholderPreferences("initial.txt", 512, 9, 350);
+        var latest = new WatchFolderPlaceholderPreferences("newer.txt", 640, 12, 900);
+        var window = CreatePreferencesWindow(directory, initial);
+        try
+        {
+            window.Show();
+            UsePreferencesDialog<VisualSchemeForm>(window, "VisualScheme", (dialog, form) =>
+            {
+                if (fileExists)
+                    latest.Save(path);
+                form.BaseSize.Text = "16";
+                dialog.PrimaryAction.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            });
+            var saved = WatchFolderPlaceholderPreferences.Load(path);
+            Assert.Equal(VisualScheme.Dark with { FontSize = 16 }, saved.VisualScheme);
+            Assert.Equal(fileExists ? latest : initial, saved with { VisualScheme = null });
+            Assert.Equal(16, window.FontSize);
+            AssertPreferenceIntervals(window, 9, 350);
+            UsePreferencesDialog<PreferencesForm>(window, "Preferences", (_, form) =>
+            {
+                Assert.Equal("initial.txt", form.PlaceholderFiles.Text);
+                Assert.Equal("512", form.DebugCache.Text);
+                Assert.Equal("9", form.AutosaveDelay.Text);
+                Assert.Equal("350", form.AutoPreviewDelay.Text);
+            });
+        }
+        finally { window.Close(); directory.Delete(recursive: true); }
+    });
+
+    [Fact]
+    public Task OperationalPreferencesSaveKeepsNewerSchemeAndUneditedFieldsOnDiskOnly() => RunOnSta(() =>
+    {
+        var directory = Directory.CreateTempSubdirectory("nodedir-operational-merge-");
+        var path = Path.Combine(directory.FullName, "preferences.json");
+        var initial = new WatchFolderPlaceholderPreferences("initial.txt", 512, 9, 350);
+        var latest = new WatchFolderPlaceholderPreferences("newer.txt", 640, 12, 900, VisualScheme.Dark with { FontSize = 16 });
+        var window = CreatePreferencesWindow(directory, initial);
+        try
+        {
+            window.Show();
+            UsePreferencesDialog<PreferencesForm>(window, "Preferences", (dialog, form) =>
+            {
+                latest.Save(path);
+                form.AutosaveDelay.Text = "20";
+                dialog.PrimaryAction.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            });
+            Assert.Equal(latest with { AutosaveDelaySeconds = 20 }, WatchFolderPlaceholderPreferences.Load(path));
+            Assert.Equal(13, window.FontSize);
+            AssertPreferenceIntervals(window, 20, 350);
+            UsePreferencesDialog<VisualSchemeForm>(window, "VisualScheme", (_, form) => Assert.Equal("13", form.BaseSize.Text));
+            UsePreferencesDialog<PreferencesForm>(window, "Preferences", (_, form) =>
+            {
+                Assert.Equal("initial.txt", form.PlaceholderFiles.Text);
+                Assert.Equal("512", form.DebugCache.Text);
+                Assert.Equal("20", form.AutosaveDelay.Text);
+                Assert.Equal("350", form.AutoPreviewDelay.Text);
+            });
+        }
+        finally { window.Close(); directory.Delete(recursive: true); }
+    });
+
+    private static MainWindow CreatePreferencesWindow(DirectoryInfo directory, WatchFolderPlaceholderPreferences initial) =>
+        new(initial, shortcutPath: Path.Combine(directory.FullName, "hotkeys.json"),
+            preferencesPath: Path.Combine(directory.FullName, "preferences.json"), startupArguments: [])
+        {
+            ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = -10000, Top = -10000
+        };
+
+    private static void AssertPreferenceIntervals(MainWindow window, int autosaveSeconds, int previewMilliseconds)
+    {
+        Assert.Equal(TimeSpan.FromSeconds(autosaveSeconds), Interval("_autosave"));
+        Assert.Equal(TimeSpan.FromMilliseconds(previewMilliseconds), Interval("_refresh"));
+
+        TimeSpan Interval(string field) => Assert.IsType<DispatcherTimer>(typeof(MainWindow).GetField(field,
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(window)).Interval;
+    }
+
+    private static void UsePreferencesDialog<TForm>(MainWindow window, string action, Action<SettingsDialog, TForm> edit)
+        where TForm : FrameworkElement
+    {
+        var inspect = window.Dispatcher.InvokeAsync(() =>
+        {
+            var dialog = Assert.Single(window.OwnedWindows.OfType<SettingsDialog>(), item => item.IsVisible);
+            try { edit(dialog, Assert.IsType<TForm>(Assert.IsType<ContentPresenter>(dialog.FindName("Body")).Content)); }
+            finally { if (dialog.IsVisible) dialog.Close(); }
+        }, DispatcherPriority.ApplicationIdle);
+        ClickMenu(window, action);
+        Assert.True(inspect.Task.IsCompleted);
+        inspect.Task.GetAwaiter().GetResult();
+    }
+
+    [Fact]
+    public void PreferencesSaveDoesNotBypassABusyPathLock()
+    {
+        var directory = Directory.CreateTempSubdirectory("nodedir-preferences-lock-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "preferences.json");
+            var otherPath = Path.Combine(directory.FullName, "other-preferences.json");
+            var initial = new WatchFolderPlaceholderPreferences("initial.txt");
+            var theme = VisualScheme.Dark with { FontSize = 16 };
+            initial.Save(path);
+            using (File.Open(path + ".lock", FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                initial.Save(otherPath);
+                Assert.Equal(initial, WatchFolderPlaceholderPreferences.Load(otherPath));
+                Assert.Throws<IOException>(() => initial.SaveVisualScheme(path, theme));
+                Assert.Equal(initial, WatchFolderPlaceholderPreferences.Load(path));
+            }
+            initial.SaveVisualScheme(path, theme);
+            Assert.Equal(initial with { VisualScheme = theme }, WatchFolderPlaceholderPreferences.Load(path));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     [Fact]
     public void RoundTripRestoresGraphAndPreferencesWithPortablePaths()
     {

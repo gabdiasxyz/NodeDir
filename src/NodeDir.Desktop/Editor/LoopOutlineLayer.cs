@@ -9,14 +9,22 @@ namespace NodeDir.Desktop;
 public sealed class LoopOutlineLayer : FrameworkElement
 {
     private const double Padding = 13;
-    private static readonly Brush Fill = MakeBrush(12);
-    private static readonly Brush Stroke = MakeBrush(132);
+    private static readonly DependencyProperty LoopFillProperty = DependencyProperty.Register("LoopFill", typeof(Brush),
+        typeof(LoopOutlineLayer), new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
+    private static readonly DependencyProperty LoopStrokeProperty = DependencyProperty.Register("LoopStroke", typeof(Brush),
+        typeof(LoopOutlineLayer), new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
     private GraphEditor? _editor;
     private WorkflowGraph? _graph;
     private LoopScope[]? _scopes;
     private Rect[] _bounds = [];
     private readonly HashSet<ItemContainer> _containers = [];
     internal IReadOnlyList<Geometry> Outlines { get; private set; } = [];
+
+    public LoopOutlineLayer()
+    {
+        SetResourceReference(LoopFillProperty, "LoopFill");
+        SetResourceReference(LoopStrokeProperty, "LoopStroke");
+    }
 
     internal void Bind(GraphEditor editor, WorkflowGraph graph)
     {
@@ -155,16 +163,9 @@ public sealed class LoopOutlineLayer : FrameworkElement
         var zoom = editor.ViewportZoom;
         var location = editor.ViewportLocation;
         drawingContext.PushTransform(new MatrixTransform(zoom, 0, 0, zoom, -location.X * zoom, -location.Y * zoom));
-        var pen = new Pen(Stroke, 1.15 / zoom) { LineJoin = PenLineJoin.Round };
+        var pen = new Pen((Brush?)GetValue(LoopStrokeProperty), 1.15 / zoom) { LineJoin = PenLineJoin.Round };
         foreach (var outline in Outlines)
-            drawingContext.DrawGeometry(Fill, pen, outline);
+            drawingContext.DrawGeometry((Brush?)GetValue(LoopFillProperty), pen, outline);
         drawingContext.Pop();
-    }
-
-    private static Brush MakeBrush(byte alpha)
-    {
-        var brush = new SolidColorBrush(Color.FromArgb(alpha, 207, 207, 207));
-        brush.Freeze();
-        return brush;
     }
 }

@@ -19,6 +19,7 @@ internal sealed partial class MessageDialog : Window
     {
         InitializeComponent();
         Owner = owner;
+        VisualSchemeResources.Inherit(this, owner);
         Icon = owner.Icon ?? WindowIcons.DefaultApplication;
         Title = title;
         MessageText.Text = message;

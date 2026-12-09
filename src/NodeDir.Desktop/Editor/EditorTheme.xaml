@@ -4,53 +4,43 @@
     <ResourceDictionary.MergedDictionaries>
         <ResourceDictionary Source="NodeIcons.xaml" />
     </ResourceDictionary.MergedDictionaries>
-    <SolidColorBrush x:Key="Surface" Color="#161616" />
-    <SolidColorBrush x:Key="SurfaceRecessed" Color="#121212" />
-    <SolidColorBrush x:Key="SurfacePanel" Color="#1C1C1C" />
-    <SolidColorBrush x:Key="SurfaceControl" Color="#252525" />
-    <SolidColorBrush x:Key="SurfaceHover" Color="#2C2C2C" />
-    <SolidColorBrush x:Key="Line" Color="#454545" />
-    <SolidColorBrush x:Key="Frame" Color="#555555" />
-    <SolidColorBrush x:Key="GraphNodeSurface" Color="#1C1C1C" />
-    <SolidColorBrush x:Key="GraphNodeOutline" Color="#343434" />
-    <SolidColorBrush x:Key="GraphNodeSelectedOutline" Color="#BEBEBE" />
-    <SolidColorBrush x:Key="Muted" Color="#AAAAAA" />
     <BooleanToVisibilityConverter x:Key="ShowWhenTrue" />
     <local:PortBrushConverter x:Key="PortBrush" />
 
     <Style x:Key="WindowCaptionIcon" TargetType="Image">
+        <Setter Property="Source" Value="{DynamicResource CaptionImage}" />
         <Setter Property="Width" Value="16" />
         <Setter Property="Height" Value="16" />
         <Setter Property="Margin" Value="0,0,7,0" />
     </Style>
     <Style x:Key="WindowCaptionTitle" TargetType="TextBlock">
-        <Setter Property="FontFamily" Value="Segoe UI" />
-        <Setter Property="FontSize" Value="13" />
+        <Setter Property="FontFamily" Value="{DynamicResource UiFont}" />
+        <Setter Property="FontSize" Value="{DynamicResource UiSize}" />
         <Setter Property="FontWeight" Value="Normal" />
         <Setter Property="VerticalAlignment" Value="Center" />
         <Setter Property="TextTrimming" Value="CharacterEllipsis" />
     </Style>
 
-    <DrawingBrush x:Key="CanvasDots" TileMode="Tile" Viewport="0,0,20,20" ViewportUnits="Absolute" Stretch="None">
-        <DrawingBrush.Drawing>
-            <DrawingGroup>
-                <GeometryDrawing Brush="{StaticResource SurfaceRecessed}" Geometry="M0,0 H20 V20 H0 Z" />
-                <GeometryDrawing Brush="#222222">
-                    <GeometryDrawing.Geometry>
-                        <EllipseGeometry Center="1,1" RadiusX="0.7" RadiusY="0.7" />
-                    </GeometryDrawing.Geometry>
-                </GeometryDrawing>
-            </DrawingGroup>
-        </DrawingBrush.Drawing>
-    </DrawingBrush>
     <Style x:Key="MutedText" TargetType="TextBlock">
-        <Setter Property="Foreground" Value="{StaticResource Muted}" />
-        <Setter Property="FontSize" Value="12" />
+        <Setter Property="Foreground" Value="{DynamicResource Muted}" />
+        <Setter Property="FontSize" Value="{DynamicResource UiSizeSmall}" />
     </Style>
     <Style x:Key="Eyebrow" TargetType="TextBlock" BasedOn="{StaticResource MutedText}">
-        <Setter Property="FontSize" Value="10" />
+        <Setter Property="FontSize" Value="{DynamicResource UiSizeEyebrow}" />
         <Setter Property="FontWeight" Value="Bold" />
     </Style>
+    <DataTemplate x:Key="SchemeChoiceLabel">
+        <TextBlock Text="{Binding}" FontFamily="{DynamicResource UiFont}" FontSize="{DynamicResource UiSize}">
+            <TextBlock.Style>
+                <Style TargetType="TextBlock">
+                    <Setter Property="Foreground" Value="{DynamicResource UiText}" />
+                    <Style.Triggers>
+                        <Trigger Property="IsEnabled" Value="False"><Setter Property="Foreground" Value="{DynamicResource Muted}" /></Trigger>
+                    </Style.Triggers>
+                </Style>
+            </TextBlock.Style>
+        </TextBlock>
+    </DataTemplate>
     <Style x:Key="NodeBooleanField" TargetType="CheckBox">
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="HorizontalAlignment" Value="Left" />
@@ -59,8 +49,8 @@
                 <ControlTemplate TargetType="CheckBox">
                     <StackPanel x:Name="CheckContent" Orientation="Horizontal" Background="Transparent">
                         <Border x:Name="CheckFrame" Width="12" Height="12" VerticalAlignment="Center" Margin="0,0,6,0"
-                                CornerRadius="2" BorderThickness="1" BorderBrush="#BEBEBE" Background="{StaticResource SurfaceRecessed}">
-                            <Path x:Name="CheckMark" Data="M 0,3 L 2.5,5.5 L 7,0" Stroke="#F0F0F0" StrokeThickness="1.3"
+                                CornerRadius="2" BorderThickness="1" BorderBrush="{DynamicResource UiAccent}" Background="{DynamicResource SurfaceRecessed}">
+                            <Path x:Name="CheckMark" Data="M 0,3 L 2.5,5.5 L 7,0" Stroke="{DynamicResource UiText}" StrokeThickness="1.3"
                                   StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
                                   HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
                         </Border>
@@ -68,8 +58,8 @@
                     </StackPanel>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsChecked" Value="True"><Setter TargetName="CheckMark" Property="Visibility" Value="Visible" /></Trigger>
-                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="CheckFrame" Property="BorderBrush" Value="#F0F0F0" /></Trigger>
-                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="CheckFrame" Property="BorderBrush" Value="#F0F0F0" /></Trigger>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="CheckFrame" Property="BorderBrush" Value="{DynamicResource UiText}" /></Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="CheckFrame" Property="BorderBrush" Value="{DynamicResource UiText}" /></Trigger>
                         <Trigger Property="IsEnabled" Value="False"><Setter TargetName="CheckContent" Property="Opacity" Value="0.5" /></Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -77,9 +67,9 @@
         </Setter>
     </Style>
     <Style TargetType="Button">
-        <Setter Property="Foreground" Value="#F0F0F0" />
-        <Setter Property="Background" Value="{StaticResource SurfaceControl}" />
-        <Setter Property="BorderBrush" Value="{StaticResource Frame}" />
+        <Setter Property="Foreground" Value="{DynamicResource UiText}" />
+        <Setter Property="Background" Value="{DynamicResource SurfaceControl}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Frame}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="Padding" Value="12,7" />
         <Setter Property="Cursor" Value="Hand" />
@@ -92,8 +82,8 @@
                                           VerticalAlignment="{TemplateBinding VerticalContentAlignment}" RecognizesAccessKey="True" />
                     </Border>
                     <ControlTemplate.Triggers>
-                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Chrome" Property="BorderBrush" Value="#BEBEBE" /></Trigger>
-                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Chrome" Property="BorderBrush" Value="#BEBEBE" /></Trigger>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource UiAccent}" /></Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource UiAccent}" /></Trigger>
                         <Trigger Property="IsPressed" Value="True"><Setter TargetName="Chrome" Property="Opacity" Value="0.75" /></Trigger>
                         <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Chrome" Property="Opacity" Value="0.5" /></Trigger>
                     </ControlTemplate.Triggers>
@@ -107,23 +97,23 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ToggleButton">
-                    <Border x:Name="PreviewChrome" Background="{StaticResource Surface}" BorderBrush="#E47C7C" BorderThickness="1.5" CornerRadius="5">
+                    <Border x:Name="PreviewChrome" Background="{DynamicResource Surface}" BorderBrush="{DynamicResource AutoPreviewOff}" BorderThickness="1.5" CornerRadius="5">
                         <Viewbox Width="17" Height="17" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
                             <Canvas Width="24" Height="24">
-                                <Path Stroke="#F0F0F0" StrokeThickness="1.8" StrokeLineJoin="Round"
+                                <Path Stroke="{DynamicResource UiText}" StrokeThickness="1.8" StrokeLineJoin="Round"
                                       Data="M2,12 C7,4 17,4 22,12 C17,20 7,20 2,12 Z M15,12 A3,3 0 1 0 9,12 A3,3 0 1 0 15,12" />
-                                <Path x:Name="PreviewSlash" Stroke="#F0F0F0" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                <Path x:Name="PreviewSlash" Stroke="{DynamicResource UiText}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                                       Data="M4,4 L20,20" />
                             </Canvas>
                         </Viewbox>
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="PreviewChrome" Property="BorderBrush" Value="#78D69B" />
+                            <Setter TargetName="PreviewChrome" Property="BorderBrush" Value="{DynamicResource AutoPreviewOn}" />
                             <Setter TargetName="PreviewSlash" Property="Visibility" Value="Collapsed" />
                         </Trigger>
-                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="PreviewChrome" Property="Background" Value="{StaticResource SurfaceHover}" /></Trigger>
-                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="PreviewChrome" Property="Background" Value="#393939" /></Trigger>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="PreviewChrome" Property="Background" Value="{DynamicResource SurfaceHover}" /></Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="PreviewChrome" Property="Background" Value="{DynamicResource ControlFocused}" /></Trigger>
                         <Trigger Property="IsPressed" Value="True"><Setter TargetName="PreviewChrome" Property="Opacity" Value="0.75" /></Trigger>
                         <Trigger Property="IsEnabled" Value="False"><Setter TargetName="PreviewChrome" Property="Opacity" Value="0.5" /></Trigger>
                     </ControlTemplate.Triggers>
@@ -132,12 +122,12 @@
         </Setter>
     </Style>
     <Style x:Key="NodeField" TargetType="TextBox">
-        <Setter Property="Foreground" Value="#F0F0F0" />
-        <Setter Property="Background" Value="{StaticResource SurfaceRecessed}" />
-        <Setter Property="BorderBrush" Value="{StaticResource Frame}" />
-        <Setter Property="FontFamily" Value="Consolas" />
+        <Setter Property="Foreground" Value="{DynamicResource UiText}" />
+        <Setter Property="Background" Value="{DynamicResource SurfaceRecessed}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Frame}" />
+        <Setter Property="FontFamily" Value="{DynamicResource MonoFont}" />
         <!-- Fit 24 Consolas cells inside the arranged node field's near-symmetric insets. -->
-        <Setter Property="FontSize" Value="12.4" />
+        <Setter Property="FontSize" Value="{DynamicResource FieldSize}" />
         <Setter Property="MinHeight" Value="20" />
         <Setter Property="Margin" Value="0,4,0,0" />
         <!-- Match the native text host's horizontal inset vertically, even after wrapping. -->
@@ -156,24 +146,36 @@
             <Setter.Value>
                 <ControlTemplate TargetType="nodify:Connector">
                     <Grid Background="Transparent">
-                        <Ellipse x:Name="PART_Connector" Width="13" Height="13" Fill="{StaticResource SurfaceRecessed}" Stroke="{Binding DisplayType, Converter={StaticResource PortBrush}}" StrokeThickness="2" />
+                        <Ellipse x:Name="PART_Connector" Width="13" Height="13" Fill="{DynamicResource SurfaceRecessed}" StrokeThickness="2">
+                            <Ellipse.Stroke>
+                                <MultiBinding Converter="{StaticResource PortBrush}" Mode="OneWay">
+                                    <Binding Path="DisplayType" />
+                                    <Binding Path="(local:PortBrushConverter.Palette)" RelativeSource="{RelativeSource Self}" />
+                                </MultiBinding>
+                            </Ellipse.Stroke>
+                        </Ellipse>
                     </Grid>
                     <ControlTemplate.Triggers>
-                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="PART_Connector" Property="Fill" Value="{Binding DisplayType, Converter={StaticResource PortBrush}}" /></Trigger>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="PART_Connector" Property="Fill" Value="{Binding Stroke, RelativeSource={RelativeSource Self}}" /></Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
     </Style>
     <Style x:Key="GraphSelection" TargetType="Rectangle">
-        <Setter Property="Stroke" Value="#A0A0A0" />
-        <Setter Property="Fill" Value="#30606060" />
+        <Setter Property="Stroke" Value="{DynamicResource SelectionOutline}" />
+        <Setter Property="Fill" Value="{DynamicResource SelectionFill}" />
         <Setter Property="StrokeThickness" Value="1" />
         <Setter Property="IsHitTestVisible" Value="False" />
     </Style>
     <DataTemplate x:Key="PendingGraphLink">
-        <nodify:PendingConnection IsHitTestVisible="False"
-                                  Stroke="{Binding Source.DisplayType, RelativeSource={RelativeSource Self}, Converter={StaticResource PortBrush}, FallbackValue=#BEBEBE}">
+        <nodify:PendingConnection IsHitTestVisible="False">
+            <nodify:PendingConnection.Stroke>
+                <MultiBinding Converter="{StaticResource PortBrush}" Mode="OneWay">
+                    <Binding Path="Source.DisplayType" RelativeSource="{RelativeSource Self}" />
+                    <Binding Path="(local:PortBrushConverter.Palette)" RelativeSource="{RelativeSource Self}" />
+                </MultiBinding>
+            </nodify:PendingConnection.Stroke>
             <nodify:PendingConnection.Template>
                 <ControlTemplate TargetType="nodify:PendingConnection">
                     <Canvas>
@@ -193,7 +195,14 @@
                            SourceOffsetMode="None" TargetOffsetMode="None" Spacing="0" ArrowEnds="None">
             <nodify:Connection.Style>
                 <Style TargetType="nodify:Connection">
-                    <Setter Property="Stroke" Value="{Binding From.Type, Converter={StaticResource PortBrush}}" />
+                    <Setter Property="Stroke">
+                        <Setter.Value>
+                            <MultiBinding Converter="{StaticResource PortBrush}" Mode="OneWay">
+                                <Binding Path="From.Type" />
+                                <Binding Path="(local:PortBrushConverter.Palette)" RelativeSource="{RelativeSource Self}" />
+                            </MultiBinding>
+                        </Setter.Value>
+                    </Setter>
                     <Setter Property="StrokeThickness" Value="2.5" />
                     <Style.Triggers>
                         <Trigger Property="nodify:BaseConnection.IsSelected" Value="True">

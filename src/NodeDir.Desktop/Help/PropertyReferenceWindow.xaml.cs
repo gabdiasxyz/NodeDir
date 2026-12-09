@@ -9,11 +9,18 @@ public partial class PropertyReferenceWindow : Window
     private IReadOnlyList<PropertyReferenceRow> _rows = [];
     private bool _closed;
 
-    public PropertyReferenceWindow() => InitializeComponent();
+    public PropertyReferenceWindow() : this(null) { }
 
-    internal PropertyReferenceWindow(Window owner) : this()
+    internal PropertyReferenceWindow(Window? owner)
     {
+        InitializeComponent();
+        if (owner is null)
+        {
+            VisualSchemeResources.Apply(this, VisualScheme.Dark);
+            return;
+        }
         Owner = owner;
+        VisualSchemeResources.Inherit(this, owner);
         Icon = owner.Icon ?? WindowIcons.DefaultApplication;
     }
 

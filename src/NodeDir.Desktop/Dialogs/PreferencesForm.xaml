@@ -3,29 +3,9 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:ClassModifier="internal" Focusable="False" IsTabStop="False">
     <UserControl.Resources>
-        <Style x:Key="PreferencesTab" TargetType="TabItem">
-            <Setter Property="Foreground" Value="{DynamicResource NodeIcon}" />
-            <Setter Property="Background" Value="{DynamicResource Surface}" />
-            <Setter Property="Height" Value="30" />
-            <Setter Property="Padding" Value="10,0" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="TabItem">
-                        <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
-                            <ContentPresenter ContentSource="Header" VerticalAlignment="Center" RecognizesAccessKey="True" />
-                        </Border>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-            <Style.Triggers>
-                <Trigger Property="IsSelected" Value="True">
-                    <Setter Property="Background" Value="{DynamicResource SurfaceHover}" />
-                </Trigger>
-            </Style.Triggers>
-        </Style>
         <Style x:Key="PreferenceDescription" TargetType="TextBlock">
             <Setter Property="Foreground" Value="{DynamicResource Muted}" />
-            <Setter Property="FontSize" Value="11" />
+            <Setter Property="FontSize" Value="{DynamicResource UiSizeHint}" />
             <Setter Property="TextWrapping" Value="Wrap" />
             <Setter Property="Margin" Value="0,3,0,0" />
         </Style>
@@ -34,39 +14,11 @@
             <Setter Property="Padding" Value="0" />
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
-        <DrawingBrush x:Key="PreferenceDotMask" TileMode="Tile" Viewport="0,0,6,2" ViewportUnits="Absolute"
-                      Viewbox="0,0,6,2" ViewboxUnits="Absolute" Stretch="None">
-            <DrawingBrush.Drawing>
-                <GeometryDrawing Brush="White">
-                    <GeometryDrawing.Geometry>
-                        <EllipseGeometry Center="3,1" RadiusX="0.85" RadiusY="0.85" />
-                    </GeometryDrawing.Geometry>
-                </GeometryDrawing>
-            </DrawingBrush.Drawing>
-        </DrawingBrush>
-        <Style x:Key="PreferenceDottedLeader" TargetType="Border">
-            <Setter Property="Height" Value="2" />
-            <Setter Property="Margin" Value="10,0,10,6" />
-            <Setter Property="VerticalAlignment" Value="Bottom" />
-            <Setter Property="Opacity" Value="0.4" />
-            <Setter Property="IsHitTestVisible" Value="False" />
-            <Setter Property="Background" Value="{DynamicResource Muted}" />
-            <Setter Property="OpacityMask" Value="{StaticResource PreferenceDotMask}" />
-        </Style>
+
     </UserControl.Resources>
     <StackPanel Background="{DynamicResource Surface}">
-        <TabControl x:Name="Pages" KeyboardNavigation.TabNavigation="Local">
-            <TabControl.Template>
-                <ControlTemplate TargetType="TabControl">
-                    <DockPanel>
-                        <TabPanel DockPanel.Dock="Top" IsItemsHost="True" />
-                        <Border Background="{DynamicResource SurfaceRecessed}">
-                            <ContentPresenter x:Name="PART_SelectedContentHost" ContentSource="SelectedContent" MinHeight="215" />
-                        </Border>
-                    </DockPanel>
-                </ControlTemplate>
-            </TabControl.Template>
-            <TabItem x:Name="ProjectPage" Header="Project" Style="{StaticResource PreferencesTab}">
+        <TabControl x:Name="Pages" Style="{DynamicResource DialogTabs}">
+            <TabItem x:Name="ProjectPage" Header="Project">
                 <StackPanel Margin="18,14">
                     <StackPanel x:Name="ProjectOptions">
                         <CheckBox x:Name="AutoPreview" Content="Auto Preview" Style="{DynamicResource NodeBooleanField}" Foreground="{DynamicResource NodeIcon}" Margin="0,0,0,6" />
@@ -81,12 +33,12 @@
                         <Label x:Name="UndoDepthLabel" DockPanel.Dock="Left" Content="_Undo Depth" Target="{Binding ElementName=UndoDepth}" Style="{StaticResource PreferenceNumberLabel}" />
                         <TextBox x:Name="UndoDepth" DockPanel.Dock="Right" Width="64" Style="{DynamicResource DialogInput}"
                                  AutomationProperties.LabeledBy="{Binding ElementName=UndoDepthLabel}" />
-                        <Border Style="{StaticResource PreferenceDottedLeader}" />
+                        <Border Style="{DynamicResource DialogDottedLeader}" />
                     </DockPanel>
                     <TextBlock Text="For this session. Use 0 to disable history." Style="{StaticResource PreferenceDescription}" />
                 </StackPanel>
             </TabItem>
-            <TabItem x:Name="ApplicationPage" Header="Application" Style="{StaticResource PreferencesTab}">
+            <TabItem x:Name="ApplicationPage" Header="Application">
                 <StackPanel Margin="18,14">
                     <Label x:Name="PlaceholderLabel" Content="Preview Placeholder Files" Target="{Binding ElementName=PlaceholderFiles}"
                            Foreground="{DynamicResource NodeIcon}" Padding="0,0,0,4" />
@@ -98,25 +50,25 @@
                         <Label x:Name="DebugCacheLabel" DockPanel.Dock="Left" Content="Max Debug Cache (MiB)" Target="{Binding ElementName=DebugCache}" Style="{StaticResource PreferenceNumberLabel}" />
                         <TextBox x:Name="DebugCache" DockPanel.Dock="Right" Width="64" Style="{DynamicResource DialogInput}" ToolTip="Applies to new Debug Mode sessions."
                                  AutomationProperties.LabeledBy="{Binding ElementName=DebugCacheLabel}" />
-                        <Border Style="{StaticResource PreferenceDottedLeader}" />
+                        <Border Style="{DynamicResource DialogDottedLeader}" />
                     </DockPanel>
                     <DockPanel Margin="0,6,0,0">
                         <Label x:Name="AutosaveDelayLabel" DockPanel.Dock="Left" Content="Autosave delay (s)" Target="{Binding ElementName=AutosaveDelay}" Style="{StaticResource PreferenceNumberLabel}" />
                         <TextBox x:Name="AutosaveDelay" DockPanel.Dock="Right" Width="64" Style="{DynamicResource DialogInput}"
                                  ToolTip="Wait after editing before autosaving an existing project. Range: 1–120 seconds."
                                  AutomationProperties.LabeledBy="{Binding ElementName=AutosaveDelayLabel}" />
-                        <Border Style="{StaticResource PreferenceDottedLeader}" />
+                        <Border Style="{DynamicResource DialogDottedLeader}" />
                     </DockPanel>
                     <DockPanel Margin="0,6,0,0">
                         <Label x:Name="AutoPreviewDelayLabel" DockPanel.Dock="Left" Content="Auto Preview delay (ms)" Target="{Binding ElementName=AutoPreviewDelay}" Style="{StaticResource PreferenceNumberLabel}" />
                         <TextBox x:Name="AutoPreviewDelay" DockPanel.Dock="Right" Width="64" Style="{DynamicResource DialogInput}"
                                  ToolTip="Wait before refreshing Auto Preview. Range: 100–5000 milliseconds."
                                  AutomationProperties.LabeledBy="{Binding ElementName=AutoPreviewDelayLabel}" />
-                        <Border Style="{StaticResource PreferenceDottedLeader}" />
+                        <Border Style="{DynamicResource DialogDottedLeader}" />
                     </DockPanel>
                 </StackPanel>
             </TabItem>
         </TabControl>
-        <TextBlock x:Name="ValidationError" Foreground="Salmon" Visibility="Collapsed" Margin="18,0,18,12" TextWrapping="Wrap" />
+        <TextBlock x:Name="ValidationError" Foreground="{DynamicResource StatusValidation}" Visibility="Collapsed" Margin="18,0,18,12" TextWrapping="Wrap" />
     </StackPanel>
 </UserControl>

@@ -12,6 +12,7 @@ internal sealed partial class SettingsDialog : Window
     {
         InitializeComponent();
         Owner = owner;
+        VisualSchemeResources.Inherit(this, owner);
         Icon = owner.Icon ?? WindowIcons.DefaultApplication;
         Title = title;
         Width = width;
