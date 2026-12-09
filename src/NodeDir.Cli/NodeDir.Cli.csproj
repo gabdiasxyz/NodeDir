@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\NodeDir.Core\NodeDir.Core.csproj" />
+    <None Update="README.md" Pack="true" PackagePath="/" />
   </ItemGroup>
 
   <PropertyGroup>
@@ -9,6 +10,11 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <PackAsTool>true</PackAsTool>
+    <PackageId>NodeDir.Cli</PackageId>
+    <ToolCommandName>nodedir</ToolCommandName>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <Description>Run and debug saved NodeDir workflows without the desktop editor.</Description>
   </PropertyGroup>
 
 </Project>

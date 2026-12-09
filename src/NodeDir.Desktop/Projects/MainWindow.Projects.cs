@@ -199,7 +199,8 @@ public partial class MainWindow
             if (FindProject(path) is { } existing && existing != tab)
                 throw new InvalidDataException("That project is already open in another tab.");
             var previousFolder = ProjectFolder(tab);
-            var working = ProjectFile.Save(path, tab.Graph, tab.Options, previousFolder);
+            var working = ProjectFile.Save(path, tab.Graph, tab.Options, previousFolder,
+                preserveAlias: string.Equals(path, tab.Path, StringComparison.OrdinalIgnoreCase));
             if (!string.Equals(previousFolder, Path.GetDirectoryName(path), StringComparison.OrdinalIgnoreCase))
             {
                 _applyingSavedPaths = true;

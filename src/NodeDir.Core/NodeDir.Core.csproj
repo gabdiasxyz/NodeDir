@@ -10,6 +10,7 @@
     <PackageReference Include="JsonSchema.Net" Version="9.7.1" />
     <InternalsVisibleTo Include="NodeDir.Tests" />
     <InternalsVisibleTo Include="NodeDir.Desktop" />
+    <InternalsVisibleTo Include="NodeDir.Cli" />
     <EmbeddedResource Include="Templates/move.ndir" LogicalName="NodeDir.move.ndir" />
     <EmbeddedResource Include="Templates/has-files.ndir" LogicalName="NodeDir.has-files.ndir" />
     <EmbeddedResource Include="Templates/split-by-attribute-presence.ndir" LogicalName="NodeDir.split-by-attribute-presence.ndir" />

@@ -7031,7 +7031,7 @@ public sealed class EditorTests(ITestOutputHelper output)
                     }
                     Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(caption.FindName("TitleText")).FontWeight);
                     var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
-                    Assert.Equal("NodeDir version 0.0.050", message.Text);
+                    Assert.Equal("NodeDir version 0.0.051", message.Text);
                     Assert.Equal(FontWeights.Normal, message.FontWeight);
                     var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
                     Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);

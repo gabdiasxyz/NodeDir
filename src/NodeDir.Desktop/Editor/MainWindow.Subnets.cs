@@ -197,7 +197,7 @@ public partial class MainWindow
     }
 
     internal static void ExportSubnet(string path, NodeCard subnet, string pathBase) => Core.ProjectFile.Save(path,
-        new([subnet.CaptureNode() with { X = 0, Y = 0 }], []), new(), pathBase);
+        new([subnet.CaptureNode() with { X = 0, Y = 0 }], []), new(), pathBase, preserveAlias: false);
 
     private void AddSubnet()
     {

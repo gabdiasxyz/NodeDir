@@ -9,6 +9,28 @@ namespace NodeDir.Tests;
 public sealed class ProjectTests
 {
     [Fact]
+    public void ProjectSavePreservesCurrentAliasOnlyForTheSameProject()
+    {
+        using var fixture = new ProjectDirectory();
+        var root = fixture.Folder.FullName;
+        var source = Path.Combine(root, "original.ndir");
+        var target = Path.Combine(root, "target.ndir");
+        GraphData graph = new([new("variable", 0, 0, new() { ["value"] = "abc" })], []);
+        ProjectFile.Save(source, graph, new(), root);
+        ProjectFile.Save(target, graph, new(), root);
+        var opened = ProjectFile.Load(source);
+        ProjectFile.SetAlias(source, "original", expectedAlias: null);
+        ProjectFile.SetAlias(target, "other", expectedAlias: null);
+        ProjectFile.Save(source, opened.Graph, opened.Options, root);
+        Assert.Equal("original", ProjectFile.LoadWithAlias(source).Alias);
+        ProjectFile.Save(target, opened.Graph, opened.Options, root, preserveAlias: false);
+        Assert.Null(ProjectFile.LoadWithAlias(target).Alias);
+        ProjectFile.SetAlias(source, null, expectedAlias: "original");
+        ProjectFile.Save(source, opened.Graph, opened.Options, root);
+        Assert.Null(ProjectFile.LoadWithAlias(source).Alias);
+    }
+
+    [Fact]
     public void BuildStringRoundTripsSparseInputIdsWithoutRetargetingWires()
     {
         using var fixture = new ProjectDirectory();

@@ -12,8 +12,8 @@ internal static class ProjectFile
         return (graph, options);
     }
 
-    public static GraphData Save(string path, WorkflowGraph graph, ProjectOptions options, string? pathBase = null) =>
-        Core.ProjectFile.Save(path, graph.CaptureData(), options, pathBase);
+    public static GraphData Save(string path, WorkflowGraph graph, ProjectOptions options, string? pathBase = null,
+        bool preserveAlias = true) => Core.ProjectFile.Save(path, graph.CaptureData(), options, pathBase, preserveAlias);
 }
 
 internal static class GraphPresentation

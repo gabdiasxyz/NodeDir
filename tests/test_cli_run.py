@@ -12,7 +12,7 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / 'src/NodeDir.Cli/bin/Debug/net10.0/NodeDir.Cli.dll'
-USAGE = 'dotnet run --project src/NodeDir.Cli -- run <.ndir path>'
+USAGE = 'nodedir run <project.ndir|alias>'
 
 
 def node(kind, value, **parameters):
@@ -1528,12 +1528,130 @@ class ProjectRunTests(unittest.TestCase):
         self.assertIn('Could not load project: The project contains an invalid connection.', result.stderr)
         self.assert_no_effects(before)
 
-    def test_help_lists_only_the_project_run_syntax(self):
+    def test_alias_is_stored_in_project_and_can_run_from_another_directory(self):
+        env = {**os.environ, 'NODEDIR_CLI_HOME': str(self.root / 'cli-state')}
+        before = json.loads(self.save(*self.copy_graph()))
+        added = self.run_cli('alias', self.project, 'My_Copy', env=env)
+        self.assertEqual(0, added.returncode, added.stderr)
+        self.assertEqual({**before, 'alias': 'My_Copy'}, json.loads(self.project.read_bytes()))
+        result = self.run_cli('run', 'my_copy', env=env)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(b'original contents', (self.output / self.original.name).read_bytes())
+        removed = self.run_cli('remove-alias', 'MY_COPY', env=env)
+        self.assertEqual(0, removed.returncode, removed.stderr)
+        self.assertEqual(before, json.loads(self.project.read_bytes()))
+        self.assertEqual(1, self.run_cli('run', 'My_Copy', env=env).returncode)
+
+    def test_deleted_project_alias_does_not_run_a_replacement_and_can_be_reused(self):
+        env = {**os.environ, 'NODEDIR_CLI_HOME': str(self.root / 'cli-state')}
+        before = self.save(*self.copy_graph())
+        other = self.folder / 'other.ndir'
+        other.write_bytes(before)
+        self.assertEqual(0, self.run_cli('alias', self.project, 'copy-test', env=env).returncode)
+        conflict = self.run_cli('alias', other, 'COPY-TEST', env=env)
+        self.assertEqual(1, conflict.returncode, conflict.stderr)
+        self.assertEqual(before, other.read_bytes())
+        self.project.unlink()
+        self.assertEqual(1, self.run_cli('run', 'copy-test', env=env).returncode)
+        self.project.write_bytes(before)
+        self.assertEqual(0, self.run_cli('alias', self.project, 'copy-test', env=env).returncode)
+        self.project.unlink()
+        self.project.write_bytes(before)
+        self.assertEqual(1, self.run_cli('run', 'copy-test', env=env).returncode)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(0, self.run_cli('alias', other, 'copy-test', env=env).returncode)
+        self.assertEqual(0, self.run_cli('remove-alias', other, env=env).returncode)
+        self.assertEqual(json.loads(before), json.loads(other.read_bytes()))
+
+    def test_help_lists_run_and_debug(self):
         result = self.run_cli('--help')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines()[0], f'Usage: {USAGE}')
+        self.assertIn('nodedir run <project.ndir|alias>', result.stdout)
+        self.assertIn('nodedir debug <project.ndir|alias>', result.stdout)
+        self.assertIn('nodedir alias <project.ndir> <alias>', result.stdout)
+        self.assertIn('nodedir remove-alias <project.ndir|alias>', result.stdout)
+        self.assertIn('Ctrl+C', result.stdout)
         self.assertIn('--allow-open-with', result.stdout)
         self.assertEqual(result.stderr, '')
+
+    @unittest.skipUnless(os.name == 'nt', 'Debug uses Windows filesystem checkpoints')
+    def test_debug_restores_one_shot_and_watch_changes_on_interrupt(self):
+        from queue import Queue
+        from threading import Thread
+
+        for watching in (False, True):
+            with self.subTest(watching=watching):
+                before = self.save([node('watch-folder' if watching else 'goto', './input'),
+                                    node('copy', './output'), {'kind': 'remove', 'parameters': {}}],
+                                   [link(0, 1), link(1, 2, 'copied-sources' if not watching else 'files')], version=4)
+                env = {**os.environ, 'NODEDIR_CLI_HOME': str(self.root / 'cli-state')}
+                reference = str(self.project)
+                if not watching:
+                    added = self.run_cli('alias', reference, 'debug-test', env=env)
+                    self.assertEqual(0, added.returncode, added.stderr)
+                    reference = 'debug-test'
+                    before = self.project.read_bytes()
+                with subprocess.Popen(['dotnet', str(CLI), 'debug', reference], cwd=self.root, env=env,
+                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                      creationflags=subprocess.CREATE_NEW_PROCESS_GROUP) as process:
+                    try:
+                        lines = Queue()
+
+                        def read_status():
+                            assert process.stdout is not None
+                            for line in process.stdout:
+                                lines.put(line.rstrip())
+                            lines.put('<process exited>')
+
+                        Thread(target=read_status, daemon=True).start()
+                        if watching:
+                            self.assertIn('Ctrl+C', lines.get(timeout=10))
+                            self.assertEqual('Watching.', lines.get(timeout=10))
+                            self.assertIn('Copy (node 2): 1 copied.', self.read_watch_batch(lines))
+                            self.assertTrue(self.original.is_file())
+                            (self.source / 'arrival.txt').write_bytes(b'new arrival')
+                            self.assertIn('Copy (node 2): 2 copied.', self.read_watch_batch(lines))
+                            self.assertTrue((self.source / 'arrival.txt').is_file())
+                            self.assertTrue(self.output.is_dir())
+                        else:
+                            self.read_watch_batch(lines)
+                            self.assertIn('Ctrl+C', lines.get(timeout=10))
+                            self.assertFalse(self.original.exists())
+                            self.assertEqual(b'original contents', (self.output / self.original.name).read_bytes())
+                        self.assertIsNone(process.poll())
+                        process.send_signal(signal.CTRL_BREAK_EVENT)
+                        self.assertEqual(0, process.wait(timeout=10))
+                        tail = []
+                        while (line := lines.get(timeout=10)) != '<process exited>':
+                            tail.append(line)
+                        self.assertIn('Debug changes reverted.', tail)
+                    finally:
+                        if process.poll() is None:
+                            process.kill()
+                expected = {'original.txt': b'original contents'}
+                if watching:
+                    expected['arrival.txt'] = b'new arrival'  # External arrival, not a NodeDir effect.
+                self.assertEqual(expected, {f.name: f.read_bytes() for f in self.source.iterdir()})
+                self.assertFalse(self.output.exists())
+                self.assertEqual(before, self.project.read_bytes())
+                self.assertEqual([], list(self.folder.rglob('.nodedir-debug-*')))
+
+    @unittest.skipUnless(os.name == 'nt', 'Debug uses Windows filesystem checkpoints')
+    def test_debug_refuses_irreversible_effects_before_running_or_arming_watch(self):
+        for reader in ('goto', 'watch-folder'):
+            for blocked in (node('zip', './packed.zip'),
+                            {'kind': 'run-tool', 'parameters': {'expression': 'findstr {FilesIn}'}},
+                            {'kind': 'open-with', 'parameters': {'application': 'missing-editor.exe'}}):
+                with self.subTest(reader=reader, writer=blocked['kind']):
+                    before = self.save([node(reader, './input'), node('copy', './output'), blocked],
+                                       [link(0, 1), link(0, 2)], version=4)
+                    result = self.run_cli('debug', self.project)
+                    self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+                    self.assertIn('its effects are not reversible', result.stderr)
+                    # A final clean filesystem alone could hide an earlier Copy and rollback.
+                    self.assertEqual('', result.stdout)
+                    self.assertFalse((self.folder / 'packed.zip').exists())
+                    self.assert_no_effects(before)
 
     def test_documented_dotnet_run_command_resolves_connected_relative_paths(self):
         nodes = [node('goto', 'input'), node('copy', ''), node('variable', './output'),
@@ -1553,11 +1671,20 @@ class ProjectRunTests(unittest.TestCase):
         before = self.save(*self.copy_graph())
         for args in [(), ('run',), ('run', 'other.json'), ('run', self.project, '--preview'),
                      ('preview', self.project), ('goto', self.source), ('filter-by-extension', '.txt'),
-                     ('sort', 'System.Size', 'asc'), ('select-range', '0', '1')]:
+                     ('sort', 'System.Size', 'asc'), ('select-range', '0', '1'),
+                     ('debug',), ('debug', self.project, '--allow-run-tool')]:
             with self.subTest(args=args):
                 result = self.run_cli(*args)
                 self.assertEqual(result.returncode, 2, result.stderr)
-                self.assertEqual(result.stderr.splitlines(), [f'Invalid Syntax: {USAGE}'])
+                if not args:
+                    message = "No command specified. See 'nodedir --help'."
+                elif args[0] == 'run':
+                    message = f'Invalid Syntax: {USAGE}'
+                elif args[0] == 'debug':
+                    message = 'Invalid Syntax: nodedir debug <project.ndir|alias>'
+                else:
+                    message = f"Unknown command: {args[0]}. See 'nodedir --help'."
+                self.assertEqual(result.stderr.splitlines(), [message])
                 self.assertEqual(result.stdout, '')
                 self.assert_no_effects(before)
 

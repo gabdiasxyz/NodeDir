@@ -28,8 +28,23 @@ public sealed class DebugFileJournal(long maximumBytes)
 
     internal static bool SupportsEffect(string node) => node is "copy" or "remove" or "rename" or "create-folder" or "replace-text";
 
+    // The CLI rejects unsupported effects before arming Watch or publishing any temporary results.
+    internal static string? FindUnsupportedEffect(GraphData graph)
+    {
+        foreach (var node in graph.Nodes)
+        {
+            if (node.Network is { } child && FindUnsupportedEffect(child) is { } nested)
+                return nested;
+            if (NodeRegistry.TryGet(node.Kind, out var definition) && definition.HasEffects && !SupportsEffect(definition.Id))
+                return definition.Name;
+        }
+        return null;
+    }
+
     // Run/Watch owns the journal until it has drained; the caller must not revert concurrently.
-    public void Revert()
+    public void Revert() => Revert(" Resolve the conflict and choose Revert again.");
+
+    internal void Revert(string retryInstruction)
     {
         _reverting = true;
         try
@@ -40,7 +55,7 @@ public sealed class DebugFileJournal(long maximumBytes)
                 try { entry.Undo(); }
                 catch (Exception error) when (FileSafety.IsFileError(error))
                 {
-                    throw new IOException($"Debug restore stopped at {entry.Path}: {error.Message} Resolve the conflict and choose Revert again.", error);
+                    throw new IOException($"Debug restore stopped at {entry.Path}: {error.Message}{retryInstruction}", error);
                 }
                 _entries.RemoveAt(_entries.Count - 1);
                 _used -= entry.Cost;
