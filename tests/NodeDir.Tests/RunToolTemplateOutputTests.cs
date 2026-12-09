@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using NodeDir.Core;
 
 namespace NodeDir.Tests;
@@ -82,6 +83,121 @@ public sealed class RunToolTemplateOutputTests
         if (outcome == "success") Assert.Equal("derived", File.ReadAllText(output));
         else if (outcome == "raced") Assert.Equal("sentinel", File.ReadAllText(output));
         else Assert.False(File.Exists(output));
+    }
+
+    [Theory]
+    [InlineData(false, "failed")]
+    [InlineData(true, "failed")]
+    [InlineData(true, "cancelled")]
+    [InlineData(true, "collision")]
+    [InlineData(true, "success")]
+    public void StagedCleanupRemovesPrivateTreeWithoutTouchingLinkTargets(bool folderOutput, string outcome)
+    {
+        using var fixture = new Fixture();
+        var original = fixture.Source("source.txt");
+        var output = Path.Combine(fixture.Root, "derived.txt");
+        var tool = folderOutput ? fixture.Tool("{FilesIn} {StagedOutputFolder}", "folder", output)
+            : fixture.Tool("{FilesIn} {StagedOutput}", "file", output);
+        using var stop = new CancellationTokenSource();
+        string? stageRoot = null, generated = null, scratch = null, alias = null, hardLink = null;
+        var originalAttributes = File.GetAttributes(original);
+        if (OperatingSystem.IsWindows()) originalAttributes |= FileAttributes.ReadOnly;
+        File.SetAttributes(original, originalAttributes);
+        var approval = new RunToolAuthorization([fixture.Executable], (start, _) =>
+        {
+            var staged = start.ArgumentList[1];
+            stageRoot = Path.GetDirectoryName(staged)!;
+            generated = folderOutput ? Path.Combine(staged, "piece.txt") : staged;
+            File.WriteAllText(generated, "generated");
+            if (OperatingSystem.IsWindows() && outcome != "success") File.SetAttributes(generated, FileAttributes.ReadOnly);
+            var scratchFolder = Directory.CreateDirectory(Path.Combine(stageRoot, "scratch", "nested")).FullName;
+            scratch = Path.Combine(scratchFolder, "leftover.txt");
+            File.WriteAllText(scratch, "scratch");
+            if (OperatingSystem.IsWindows()) File.SetAttributes(scratch, FileAttributes.ReadOnly);
+            alias = Path.Combine(scratchFolder, "alias");
+            CreateDirectoryLink(alias, Path.GetDirectoryName(original)!);
+            if (OperatingSystem.IsWindows())
+            {
+                hardLink = Path.Combine(scratchFolder, "hardlink.txt");
+                Assert.True(CreateHardLink(hardLink, original, 0), Marshal.GetLastWin32Error().ToString());
+            }
+            if (outcome == "collision") File.WriteAllText(output, "sentinel");
+            if (outcome == "cancelled") stop.Cancel();
+            return outcome == "failed" ? 9 : 0;
+        });
+
+        try
+        {
+            if (outcome == "cancelled")
+                Assert.ThrowsAny<OperationCanceledException>(() => fixture.Run(tool, approval, stop.Token));
+            else
+            {
+                var result = fixture.Run(tool, approval);
+                if (outcome == "success")
+                {
+                    Assert.Equal([Path.Combine(output, "piece.txt")], result.Files);
+                    Assert.Equal("generated", File.ReadAllText(Assert.Single(result.Files)));
+                    Assert.Empty(result.Effect!.Diagnostics);
+                }
+                else
+                {
+                    Assert.Empty(result.Files);
+                    Assert.Single(result.Effect!.Diagnostics);
+                }
+            }
+            Assert.NotNull(stageRoot);
+            Assert.False(Path.Exists(stageRoot), $"Staging folder survived: {stageRoot}");
+            Assert.Equal("original", File.ReadAllText(original));
+            Assert.Equal(originalAttributes, File.GetAttributes(original));
+            if (outcome == "collision") Assert.Equal("sentinel", File.ReadAllText(output));
+            else if (outcome != "success") Assert.False(Path.Exists(output));
+        }
+        finally
+        {
+            // Keep fixture teardown from masking the regression when the staging tree leaks.
+            if (Directory.Exists(alias)) Directory.Delete(alias);
+            if (OperatingSystem.IsWindows())
+            {
+                File.SetAttributes(original, FileAttributes.Normal);
+                foreach (var file in new[] { generated, scratch, hardLink })
+                    if (File.Exists(file)) File.SetAttributes(file, FileAttributes.Normal);
+            }
+        }
+    }
+
+    [Fact]
+    public void StagedCleanupReportsLockedFileWithoutLeavingDeletableSiblings()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        fixture.Source("source.txt");
+        var output = Path.Combine(fixture.Root, "derived.txt");
+        var tool = fixture.Tool("{FilesIn} {StagedOutput}", "file", output);
+        FileStream? lockHandle = null;
+        string? staged = null, scratch = null;
+        var approval = new RunToolAuthorization([fixture.Executable], (start, _) =>
+        {
+            staged = start.ArgumentList[1];
+            File.WriteAllText(staged, "generated");
+            lockHandle = File.Open(staged, FileMode.Open, FileAccess.Read, FileShare.Read);
+            scratch = Path.Combine(Path.GetDirectoryName(staged)!, "scratch.txt");
+            File.WriteAllText(scratch, "scratch");
+            return 9;
+        });
+
+        try
+        {
+            var result = fixture.Run(tool, approval);
+            Assert.Empty(result.Files);
+            Assert.Collection(result.Effect!.Diagnostics,
+                diagnostic => Assert.Contains("exit code 9", diagnostic.Reason),
+                diagnostic => Assert.Contains("Could not clean up Run Tool staging", diagnostic.Reason));
+            Assert.True(File.Exists(staged));
+            Assert.NotNull(scratch);
+            Assert.False(File.Exists(scratch));
+            Assert.False(Path.Exists(output));
+        }
+        finally { lockHandle?.Dispose(); }
     }
 
     [Theory]
@@ -243,6 +359,219 @@ public sealed class RunToolTemplateOutputTests
         Assert.Contains("standalone {FilesIn}", result.Error);
         Assert.Empty(result.Files);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WatchRunToolChecksItsOutputBeforeLaunching(bool watchedDestination)
+    {
+        using var fixture = new Fixture();
+        var input = fixture.Source("source.txt");
+        var parent = watchedDestination ? Path.GetDirectoryName(input)! : fixture.Root;
+        var output = Path.Combine(parent, "result.txt");
+        var graph = new GraphData([fixture.Goto with { Kind = "watch-folder" },
+            fixture.Tool("{FilesIn} {A}", "file", output, new() { ["input-a"] = output, ["input-a-type"] = "String" })],
+            [new(0, 1, "files", "files")]);
+        var launches = 0;
+        var approval = new RunToolAuthorization([fixture.Executable], (start, _) =>
+        {
+            launches++;
+            File.WriteAllText(start.ArgumentList[1], "converted");
+            return 0;
+        });
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        NodeResult? result = null;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => WatchWorkflow.RunAsync(graph, fixture.Root, fixture.Root,
+            () => { }, (results, _) => { result = results[1]; stop.Cancel(); }, stop.Token, runTool: approval));
+        Assert.NotNull(result);
+        Assert.Equal(watchedDestination ? 0 : 1, launches);
+        if (watchedDestination)
+        {
+            Assert.Contains("cannot write into a watched folder", Assert.Single(result.Effect!.Diagnostics).Reason);
+            Assert.False(File.Exists(output));
+        }
+        else
+        {
+            Assert.Equal([output], result.Files);
+            Assert.Equal("converted", File.ReadAllText(output));
+        }
+    }
+
+    [Fact]
+    public async Task WatchIgnoresItsStagedPublicationButKeepsConcurrentAndReplacementArrivals()
+    {
+        using var fixture = new Fixture();
+        var original = fixture.Source("source.txt");
+        var inbox = Path.GetDirectoryName(original)!;
+        var output = Path.Combine(inbox, "derived.txt");
+        var arrival = Path.Combine(inbox, "incoming.txt");
+        var graph = new GraphData([fixture.Goto with { Kind = "watch-folder" },
+            fixture.Tool("{FilesIn} {StagedOutput}", "file", output)], [new(0, 1, "files", "files")]);
+        var launches = 0;
+        var approval = new RunToolAuthorization([fixture.Executable], (start, _) =>
+        {
+            Assert.Equal(1, ++launches);
+            Assert.NotEqual(inbox, Path.GetDirectoryName(start.ArgumentList[1]));
+            File.WriteAllText(start.ArgumentList[1], "published");
+            File.WriteAllText(arrival, "arrived while the tool was running");
+            return 0;
+        });
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var runs = System.Threading.Channels.Channel.CreateUnbounded<IReadOnlyDictionary<int, NodeResult>>();
+        var session = WatchWorkflow.RunAsync(graph, fixture.Root, fixture.Root, () => { },
+            (results, _) => runs.Writer.TryWrite(results), stop.Token, runTool: approval);
+        try
+        {
+            var initial = await runs.Reader.ReadAsync(stop.Token);
+            Assert.Equal([output], initial[1].Files);
+            Assert.Equal("published", File.ReadAllText(output));
+            var later = await runs.Reader.ReadAsync(stop.Token);
+            Assert.Equal([arrival, original], later[0].Files);
+            Assert.Empty(Directory.GetDirectories(inbox));
+            using var quiet = new CancellationTokenSource(TimeSpan.FromMilliseconds(900));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runs.Reader.ReadAsync(quiet.Token).AsTask());
+
+            // Replace at the same path with an independently created file of the same size.
+            var replacement = Path.Combine(fixture.Root, "replacement.txt");
+            File.WriteAllText(replacement, "different");
+            File.Delete(output);
+            File.Move(replacement, output);
+            var replaced = await runs.Reader.ReadAsync(stop.Token);
+            Assert.Equal([output, arrival, original], replaced[0].Files);
+            Assert.Equal("different", File.ReadAllText(output));
+            Assert.Equal(1, launches);
+        }
+        finally
+        {
+            stop.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => session);
+        }
+    }
+
+    [Theory]
+    [InlineData("success")]
+    [InlineData("failed")]
+    [InlineData("collision")]
+    [InlineData("empty collision")]
+    [InlineData("empty output")]
+    [InlineData("cancelled")]
+    [InlineData("link")]
+    public void StagedOutputFolderPublishesOnlyAVerifiedTree(string outcome)
+    {
+        using var fixture = new Fixture();
+        var input = fixture.Source("source.txt");
+        var output = Path.Combine(fixture.Root, "derived files");
+        var tool = fixture.Tool("{FilesIn} {StagedOutputFolder}", "folder", output);
+        using var stop = new CancellationTokenSource();
+        var launches = 0;
+        var approval = new RunToolAuthorization([fixture.Executable], (start, _) =>
+        {
+            launches++;
+            Assert.Equal(input, start.ArgumentList[0]);
+            Assert.Equal(2, start.ArgumentList.Count);
+            var stage = start.ArgumentList[1];
+            Assert.NotEqual(output, stage);
+            Assert.Empty(Directory.EnumerateFileSystemEntries(stage));
+            Assert.False(Directory.Exists(output));
+            if (outcome == "empty output") return 0;
+            Directory.CreateDirectory(Path.Combine(stage, "nested"));
+            File.WriteAllText(Path.Combine(stage, "index.txt"), "index");
+            File.WriteAllText(Path.Combine(stage, "nested", "part.txt"), "part");
+            if (outcome is "collision" or "empty collision")
+            {
+                Directory.CreateDirectory(output);
+                if (outcome == "collision") File.WriteAllText(Path.Combine(output, "sentinel.txt"), "keep");
+            }
+            if (outcome == "link") CreateDirectoryLink(Path.Combine(stage, "alias"), Path.GetDirectoryName(input)!);
+            if (outcome == "cancelled") stop.Cancel();
+            return outcome == "failed" ? 1 : 0;
+        });
+
+        if (outcome == "cancelled")
+            Assert.ThrowsAny<OperationCanceledException>(() => fixture.Run(tool, approval, stop.Token));
+        else
+        {
+            var result = fixture.Run(tool, approval);
+            if (outcome == "success")
+            {
+                Assert.Equal([Path.Combine(output, "index.txt"), Path.Combine(output, "nested", "part.txt")], result.Files);
+                Assert.Equal([output, output], result.FileRoots);
+            }
+            else
+            {
+                Assert.Empty(result.Files);
+                Assert.Single(result.Effect!.Diagnostics);
+            }
+        }
+        Assert.Equal(1, launches);
+        Assert.Empty(Directory.GetDirectories(fixture.Root, ".nodedir-*.tmp"));
+        Assert.Equal("original", File.ReadAllText(input));
+        if (outcome == "success") Assert.Equal("part", File.ReadAllText(Path.Combine(output, "nested", "part.txt")));
+        else if (outcome == "collision") Assert.Equal("keep", File.ReadAllText(Assert.Single(Directory.GetFiles(output))));
+        else if (outcome == "empty collision") Assert.Empty(Directory.EnumerateFileSystemEntries(output));
+        else Assert.False(Directory.Exists(output));
+    }
+
+    [Theory]
+    [InlineData("file", "{StagedOutputFolder}")]
+    [InlineData("folder", "--dest={StagedOutputFolder}")]
+    [InlineData("folder", "{StagedOutputFolder} {StagedOutputFolder}")]
+    [InlineData("folder", "{StagedOutputFolder} {StagedOutput}")]
+    public void StagedOutputFolderRequiresOneStandaloneFolderOperand(string kind, string argument)
+    {
+        using var fixture = new Fixture();
+        fixture.Source("source.txt");
+        var approval = new RunToolAuthorization([fixture.Executable], (_, _) => throw new Exception("Unexpected launch"));
+        var destination = Path.Combine(fixture.Root, "output");
+        var result = fixture.Run(fixture.Tool("{FilesIn} " + argument, kind, destination), approval);
+        Assert.Contains("standalone {StagedOutputFolder}", result.Error);
+        Assert.False(Path.Exists(destination));
+    }
+
+    [Fact]
+    public async Task WatchPublishesStagedOutputFolderWithoutRetriggering()
+    {
+        using var fixture = new Fixture();
+        var original = fixture.Source("source.txt");
+        var inbox = Path.GetDirectoryName(original)!;
+        var output = Path.Combine(inbox, "results");
+        var watch = fixture.Goto with { Kind = "watch-folder" };
+        watch.Parameters["new-files-only"] = "true";
+        var graph = new GraphData([watch, fixture.Tool("{FilesIn} {StagedOutputFolder}", "folder", output)],
+            [new(0, 1, "files", "files")]);
+        var arrival = Path.Combine(inbox, "arrival.txt");
+        var released = Path.Combine(inbox, "released.txt");
+        var approval = new RunToolAuthorization([fixture.Executable], (start, _) =>
+        {
+            Assert.Equal(arrival, start.ArgumentList[0]);
+            File.WriteAllText(Path.Combine(start.ArgumentList[1], "one.txt"), "one");
+            File.WriteAllText(Path.Combine(start.ArgumentList[1], "two.txt"), "two");
+            File.WriteAllText(released, "independent arrival");
+            return 0;
+        });
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var runs = System.Threading.Channels.Channel.CreateUnbounded<IReadOnlyDictionary<int, NodeResult>>();
+        var session = WatchWorkflow.RunAsync(graph, fixture.Root, fixture.Root, () => File.WriteAllText(arrival, "first arrival"),
+            (results, _) => runs.Writer.TryWrite(results), stop.Token, runTool: approval);
+        try
+        {
+            var first = await runs.Reader.ReadAsync(stop.Token);
+            Assert.Equal([Path.Combine(output, "one.txt"), Path.Combine(output, "two.txt")], first[1].Files);
+            Assert.Equal([released], (await runs.Reader.ReadAsync(stop.Token))[0].Files);
+            Assert.Equal(output, Assert.Single(Directory.GetDirectories(inbox)));
+            using var quiet = new CancellationTokenSource(TimeSpan.FromMilliseconds(900));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runs.Reader.ReadAsync(quiet.Token).AsTask());
+        }
+        finally
+        {
+            stop.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => session);
+        }
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "CreateHardLinkW", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateHardLink(string link, string existing, nint security);
 
     private static void CreateDirectoryLink(string path, string target)
     {

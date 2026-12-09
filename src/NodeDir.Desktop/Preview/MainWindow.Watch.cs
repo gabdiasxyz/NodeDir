@@ -87,7 +87,7 @@ public partial class MainWindow
             var project = tab.Path ?? tab.Name;
             if (RunToolAuthorization.ContainsRunTool(snapshot))
             {
-                var blocked = tab.Journal is not null ? "in Debug Mode" : watching ? "with Watch Folder" : null;
+                var blocked = tab.Journal is not null ? "in Debug Mode" : null;
                 if (blocked is not null)
                 {
                     var reason = $"Run Tool cannot run {blocked}. No workflow was started.";
@@ -98,6 +98,10 @@ public partial class MainWindow
                 var executables = RunToolAuthorization.ConfiguredExecutables(snapshot);
                 var scripts = RunToolAuthorization.ConfiguredPowerShellCommands(snapshot);
                 var lines = Environment.NewLine;
+                var scope = watching ? "this Watch session" : "this Run";
+                var approve = watching ? "Allow and Watch" : "Allow and Run";
+                var watchWarning = watching ? " Unless New Files Only is enabled, each arrival can process existing files again. " +
+                    "Use {StagedOutput} or {StagedOutputFolder} to publish declared results into a watched folder. Keep all other tool writes outside watched folders." : "";
                 _confirmingRunTool = true;
                 try
                 {
@@ -105,11 +109,11 @@ public partial class MainWindow
                     {
                         var message = $"Allow this project to run these local executables on the selected files?{lines}{project}{lines}{lines}" +
                             string.Join(lines, executables) + lines + lines +
-                            "The programs can change files and otherwise act with your permissions. Only approve if you trust the programs and this project's arguments. Approval applies only to this Run.";
-                        if (!_runElevation.IsElevated)
+                            $"The programs can change files and otherwise act with your permissions. Only approve if you trust the programs and this project's arguments. Approval applies only to {scope}." + watchWarning;
+                        if (!_runElevation.IsElevated && !watching)
                             message += lines + lines +
                                 "If Windows requires administrator privileges to start a tool, Run stops and Windows can open the administrator editor. Run never restarts automatically.";
-                        if (!MessageDialog.OptIn(this, "Allow Run Tool", message, "Allow and Run"))
+                        if (!MessageDialog.OptIn(this, "Allow Run Tool", message, approve))
                         {
                             if (!_watchWindowClosed && _projects.Contains(tab))
                                 AppendTerminalLine(tab, "Run canceled: Run Tool was not approved.");
@@ -122,8 +126,8 @@ public partial class MainWindow
                     {
                         var commands = string.Join(lines + lines, scripts.Select((script, index) => $"Command {index + 1}:{lines}{script}"));
                         var message = $"Allow Windows PowerShell to run these exact commands once per input file?{lines}{project}{lines}{lines}" +
-                            "PowerShell runs non-interactively from the project folder. Commands and programs resolved by the shell can change files and otherwise act with your permissions. Only approve if you trust this project and the commands it can resolve. Approval applies only to this Run." + lines + lines + commands;
-                        if (!MessageDialog.OptIn(this, "Allow Run Tool PowerShell Commands", message, "Allow and Run"))
+                            $"PowerShell runs non-interactively from the project folder. Commands and programs resolved by the shell can change files and otherwise act with your permissions. Only approve if you trust this project and the commands it can resolve. Approval applies only to {scope}." + watchWarning + lines + lines + commands;
+                        if (!MessageDialog.OptIn(this, "Allow Run Tool PowerShell Commands", message, approve))
                         {
                             if (!_watchWindowClosed && _projects.Contains(tab))
                                 AppendTerminalLine(tab, "Run canceled: PowerShell commands were not approved.");
@@ -204,8 +208,10 @@ public partial class MainWindow
         ShowPreview();
         try
         {
-            var folder = ProjectFolder(tab);
-            await Task.Run(() => WatchWorkflow.RunAsync(snapshot, _defaultFolder, folder,
+            var watchTools = approvedTools is null ? null : RunToolAuthorization.ForNodeOutput(
+                approvedTools.Executables, approvedTools.PowerShellCommands,
+                (_, text, _, _) => PublishReport(text, static () => { }), _runToolStart);
+            await Task.Run(() => WatchWorkflow.RunAsync(snapshot, _defaultFolder, projectFolder,
                 () => PublishReport("Watching." + Environment.NewLine, () =>
                 {
                     session.IsWatching = true;
@@ -234,7 +240,7 @@ public partial class MainWindow
                         }
                         RequestPreview();
                     });
-                }, stop.Token, OnFolderChanged, tab.Journal, openWith));
+                }, stop.Token, OnFolderChanged, tab.Journal, openWith, watchTools));
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         catch (Exception error)

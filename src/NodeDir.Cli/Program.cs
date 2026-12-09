@@ -59,11 +59,7 @@ Console.CancelKeyPress += cancel;
 try
 {
     var hasRunTool = RunToolAuthorization.ContainsRunTool(graph);
-    if (hasRunTool && watching)
-    {
-        Console.Error.WriteLine("Run Tool cannot run with Watch Folder. Use a project without Watch Folder for manual Run.");
-        return 1;
-    }
+
     if (hasRunTool && !allowRunTool)
     {
         Console.Error.WriteLine("Run Tool requires --allow-run-tool to approve the executable paths in this project.");
@@ -82,9 +78,12 @@ try
     var openWith = allowOpenWith ? OpenWithAuthorization.ForSession([], (_, _) => true) : null;
     if (watching)
     {
+        var watchTools = hasRunTool ? new RunToolAuthorization(RunToolAuthorization.ConfiguredExecutables(graph),
+            (text, isError, _) => (isError ? Console.Error : Console.Out).Write(text),
+            approvedPowerShellCommands: allowShell ? RunToolAuthorization.ConfiguredPowerShellCommands(graph) : []) : null;
         await WatchWorkflow.RunAsync(graph, WorkflowRunner.DefaultFolder, folder,
             () => Console.WriteLine("Watching."), (results, notices) => anyRunFailed |= report.Write(graph, results, notices),
-            stop.Token, openWith: openWith);
+            stop.Token, openWith: openWith, runTool: watchTools);
     }
     else
     {

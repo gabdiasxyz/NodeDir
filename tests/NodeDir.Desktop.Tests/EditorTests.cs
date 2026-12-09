@@ -5365,8 +5365,9 @@ public sealed class EditorTests(ITestOutputHelper output)
             var source = graph.Add("variable");
             var card = new ContentPresenter { Content = watch, ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
             var field = FindParameterField(card, "FOLDER PATH");
-            var browse = Assert.Single(VisualDescendants(card).OfType<Button>(), button => Equals(button.Content, "Browse…"));
-            var port = Assert.Single(watch.Inputs);
+            var browse = Assert.Single(VisualDescendants(card).OfType<Button>(), button =>
+                button.Visibility == Visibility.Visible && Equals(button.Content, "Browse…"));
+            var port = Assert.Single(watch.Inputs, input => input.Id == "value");
             Assert.Equal(PortType.String, port.Type);
             Assert.Single(VisualDescendants(card).OfType<WireConnector>(), connector => connector.Visibility == Visibility.Visible && ReferenceEquals(port, connector.DataContext));
             Assert.Equal("", field.Text);
@@ -5381,6 +5382,26 @@ public sealed class EditorTests(ITestOutputHelper output)
             graph.Disconnect(port);
             Assert.True(field.IsEnabled && browse.IsEnabled);
             Assert.Equal(folder.FullName, field.Text);
+
+            var onlyNew = Assert.Single(watch.Fields, parameter => parameter.Definition.Id == "new-files-only");
+            Assert.Equal(PortType.Boolean, onlyNew.Port.Type);
+            Assert.Single(VisualDescendants(card).OfType<WireConnector>(), connector =>
+                connector.Visibility == Visibility.Visible && ReferenceEquals(onlyNew.Port, connector.DataContext));
+            var toggle = Assert.Single(VisualDescendants(card).OfType<CheckBox>(), box =>
+                box.Visibility == Visibility.Visible && ReferenceEquals(onlyNew, box.DataContext));
+            Assert.False(toggle.IsChecked);
+            toggle.SetCurrentValue(CheckBox.IsCheckedProperty, true);
+            var flag = graph.Add("variable");
+            flag.VariableType = PortType.Boolean;
+            flag.Value = "false";
+            Assert.True(graph.Connect(flag.Output, onlyNew.Port));
+            Assert.False(toggle.IsEnabled);
+            ClickAction(window, "Save");
+            var restored = ProjectFile.Load(project).Graph;
+            Assert.Equal("new-files-only", Assert.Single(restored.Links).To.Id);
+            Assert.Equal("true", Assert.Single(restored.Nodes[0].Fields, parameter => parameter.Definition.Id == "new-files-only").Value);
+            graph.Disconnect(onlyNew.Port);
+            Assert.True(toggle.IsEnabled && toggle.IsChecked == true);
         }
         finally
         {
@@ -6822,7 +6843,7 @@ public sealed class EditorTests(ITestOutputHelper output)
                     Assert.NotNull(Assert.IsType<Image>(caption.FindName("ApplicationIcon")).Source);
                     Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(caption.FindName("TitleText")).FontWeight);
                     var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
-                    Assert.Equal("NodeDir version 0.0.045", message.Text);
+                    Assert.Equal("NodeDir version 0.0.046", message.Text);
                     Assert.Equal(FontWeights.Normal, message.FontWeight);
                     var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
                     Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);
@@ -7682,6 +7703,42 @@ public sealed class EditorTests(ITestOutputHelper output)
             Assert.Equal(startError == 740 ? 1 : 2, toolAttempts);
             Assert.Equal("test bytes", File.ReadAllText(fixture.Copied));
             Assert.Equal(startError != 740, Directory.Exists(later));
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public Task WatchRunToolUsesConsentForTheSessionAndStreamsOnArrival() => RunOnSta(() =>
+    {
+        using var fixture = new AdministratorRunFixture("Run Tool");
+        var folder = Path.GetDirectoryName(fixture.Path)!;
+        var input = Directory.CreateDirectory(Path.Combine(folder, "watched"));
+        File.WriteAllText(Path.Combine(input.FullName, "first.txt"), "watch-tool initial");
+        var graph = new WorkflowGraph();
+        var watcher = graph.Add("watch-folder");
+        watcher.Value = input.FullName;
+        var tool = graph.Add("run-tool");
+        tool.Fields.Single(field => field.Definition.Id == "expression").Value =
+            $"\"{Path.Combine(Environment.SystemDirectory, "findstr.exe")}\" /L /C:watch-tool {{FilesIn}}";
+        Assert.True(graph.Connect(watcher.Output, tool.Input));
+        ProjectFile.Save(fixture.Path, graph, new(AutomaticPreview: false), folder);
+        var window = new MainWindow();
+        try
+        {
+            window.OpenProjects([fixture.Path]);
+            fixture.RunWithConsent(window, "Allow Run Tool", approve: false);
+            Assert.DoesNotContain("Watching.", fixture.Terminal(window));
+            fixture.RunWithConsent(window, "Allow Run Tool", approve: true, inspect: () =>
+            {
+                var owner = new WindowInteropHelper(window).EnsureHandle();
+                var dialog = ModalTestWindow.GetMessageDialog(window, owner);
+                Assert.Contains("this Watch session", Assert.IsType<TextBlock>(dialog.FindName("MessageText")).Text);
+            });
+            PumpUntil(window.Dispatcher, () => fixture.Terminal(window).Contains("watch-tool initial"));
+            File.WriteAllText(Path.Combine(input.FullName, "second.txt"), "watch-tool arrival");
+            PumpUntil(window.Dispatcher, () => fixture.Terminal(window).Contains("watch-tool arrival"));
+            Assert.IsType<Button>(window.FindName("RunProjectButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(window.Dispatcher, () => fixture.Terminal(window).Contains("Run stopped."));
         }
         finally { window.Close(); }
     });

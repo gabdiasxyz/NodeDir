@@ -885,7 +885,7 @@ public sealed class ProjectTests
             var path = Path.Combine(fixture.FullName, "Watched.ndir");
             var inbox = fixture.CreateSubdirectory("Inbox");
             var graph = new WorkflowGraph();
-            graph.Add("watch-folder").Fields.Single().Value = inbox.FullName;
+            graph.Add("watch-folder").Fields.Single(field => field.Definition.Id == "value").Value = inbox.FullName;
             ProjectFile.Save(path, graph, new(AutomaticPreview: false));
             window.OpenProject(path);
             window.Show();

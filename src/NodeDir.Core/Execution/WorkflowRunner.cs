@@ -22,12 +22,19 @@ public static class WorkflowRunner
     {
         if (WatchWorkflow.ContainsWatcher(graph))
             throw new InvalidOperationException("Start Watch Folder with WatchWorkflow.RunAsync.");
+        ValidateRunTools(graph, journal, runTool, "Run");
+        return new WorkflowEvaluation(defaultFolder, pathBase, execute: true, cancellationToken, reportNotice,
+            journal: journal, openWith: openWith, runTool: runTool).Evaluate(graph);
+    }
+
+    internal static void ValidateRunTools(GraphData graph, DebugFileJournal? journal, RunToolAuthorization? runTool, string operation)
+    {
         if (RunToolAuthorization.ContainsRunTool(graph))
         {
             if (journal is not null)
                 throw journal.Refuse("Run Tool cannot run in Debug Mode because its effects are not reversible.");
             if (runTool is null)
-                throw new InvalidOperationException("Run Tool requires explicit approval before Run.");
+                throw new InvalidOperationException($"Run Tool requires explicit approval before {operation}.");
             graph.Validate();
             foreach (var executable in RunToolAuthorization.ConfiguredExecutables(graph))
                 runTool.RequireApproval(executable);
@@ -37,8 +44,6 @@ public static class WorkflowRunner
             if (scripts.Count > 0)
                 _ = RunToolPowerShell.ResolveShell();
         }
-        return new WorkflowEvaluation(defaultFolder, pathBase, execute: true, cancellationToken, reportNotice,
-            journal: journal, openWith: openWith, runTool: runTool).Evaluate(graph);
     }
 
     public static IReadOnlyDictionary<int, NodeResult> Preview(GraphData graph, string defaultFolder, string pathBase,

@@ -11,13 +11,14 @@ internal static class RunToolNode
     private const string Batch = "batch", OutputPath = "output-path";
     private const string Original = "original", FileOutput = "file", FolderOutput = "folder";
     private const string StagedOutput = "StagedOutput";
+    private const string StagedOutputFolder = "StagedOutputFolder";
     private const string InputPrefix = "Input";
 
     internal static NodeDefinition Definition { get; } = new(Id, Name,
-        "Run an approved command such as magick identify {FilesIn} once per file. Use {A} or {InputA} for a scalar or per-file input. Manual Run only. Use Shell opts into Windows PowerShell; placeholders must be standalone arguments of a simple command. " +
+        "Run an approved command such as magick identify {FilesIn} once per file. Use {A} or {InputA} for a scalar or per-file input. Use Shell opts into Windows PowerShell; placeholders must be standalone arguments of a simple command. " +
         "Direct commands can return files from a new file or folder at an absolute Output Path. Pass that path to the command separately, " +
-        "or for File output use one standalone {StagedOutput} argument instead. This gives the approved tool a temporary path with the same extension " +
-        "and publishes the file on success without overwriting. This does not sandbox the tool. " +
+        "or use a standalone {StagedOutput} for File or {StagedOutputFolder} for Folder. The tool writes to a temporary location; " +
+        "on success NodeDir publishes to a new Output Path without overwriting or retriggering the same Watch session. This does not sandbox the tool. " +
         "Batch runs a direct command once, expanding each standalone {FilesIn} to one argument per current file in selection order. Other arguments and Output Path use scalar values or the first eligible row. " +
         "If a tool starts but needs administrator privileges for its work, use Open with Administrator Privileges before running the project.",
         PortType.Files, PortType.Files, [new(Expression, "Expression", PortType.String, "", Connectable: false, Multiline: true),
@@ -84,12 +85,17 @@ internal static class RunToolNode
         {
             permission.RequireApproval(executable!);
             var arguments = command!.Arguments;
-            var stagedReferences = arguments.SelectMany(parts => parts).Count(IsStagedReference);
-            stageOutput = stagedReferences > 0;
-            if (stageOutput && (outputKind != FileOutput || stagedReferences != 1 || !arguments.Any(IsStagedArgument)))
+            var stagedFileReferences = arguments.SelectMany(parts => parts).Count(part => IsReference(part, StagedOutput));
+            var stagedFolderReferences = arguments.SelectMany(parts => parts).Count(part => IsReference(part, StagedOutputFolder));
+            if (stagedFolderReferences > 0 && (outputKind != FolderOutput || stagedFileReferences != 0 ||
+                stagedFolderReferences != 1 || !arguments.Any(argument => IsStandaloneReference(argument, StagedOutputFolder))))
+                return new([], "Run Tool requires exactly one standalone {StagedOutputFolder} argument with Output Kind set to folder, without {StagedOutput}.");
+            if (stagedFileReferences > 0 && (outputKind != FileOutput || stagedFileReferences != 1 ||
+                !arguments.Any(argument => IsStandaloneReference(argument, StagedOutput))))
                 return new([], "Run Tool requires exactly one standalone {StagedOutput} argument with Output Kind set to file.");
+            stageOutput = stagedFileReferences > 0 || stagedFolderReferences > 0;
             var unknown = arguments.SelectMany(parts => parts).FirstOrDefault(part => part.Kind == ParameterReferences.PartKind.Reference &&
-                part.Text is not (FilesIn or StagedOutput) && (ParameterId(part.Text) is not { } id || !context.ValueTypes.ContainsKey(id)));
+                part.Text is not (FilesIn or StagedOutput or StagedOutputFolder) && (ParameterId(part.Text) is not { } id || !context.ValueTypes.ContainsKey(id)));
             if (unknown.Kind == ParameterReferences.PartKind.Reference)
                 return new([], $"Unknown Run Tool argument reference {{{unknown.Text}}}. Escape literal braces as {{ and }} by doubling them.");
             if (batch && (!command.Arguments.Any(IsFilesArgument) || command.Arguments.Any(argument => !IsFilesArgument(argument) && argument.Any(IsFilesReference))))
@@ -148,19 +154,19 @@ internal static class RunToolNode
         {
             context.CancellationToken.ThrowIfCancellationRequested();
             var path = input.Files[row];
-            RunToolStagedFile? staging = null;
+            RunToolStaging? staging = null;
             try
             {
                 if (!IsEligible(row))
                     throw new IOException("The input must be a current absolute file path.");
                 string? Value(string id) => context.ValueAt(id, input, row, ordinal);
-                var destination = returnsOriginals ? null : RequireAbsentOutput(Value(OutputPath), context.PathBase, folderOutput);
+                var destination = returnsOriginals ? null : RequireAbsentOutput(Value(OutputPath), context, folderOutput, stageOutput);
                 if (stageOutput)
-                    staging = new(destination!);
+                    staging = new(destination!, folderOutput);
                 var exitCode = shell is not null
                     ? permission.RunShell(shell, path, Value, context.PathBase, context.ToolExecution, context.CancellationToken)
                     : permission.Run(DirectStart(executable!, command!, path, ordinal, Value,
-                        batchRows?.Select(index => input.Files[index]), staging?.FilePath),
+                        batchRows?.Select(index => input.Files[index]), staging?.OutputPath),
                         context.ToolExecution, context.CancellationToken);
                 if (exitCode != 0)
                     throw new IOException($"Tool exited with exit code {exitCode}.");
@@ -189,11 +195,24 @@ internal static class RunToolNode
                 {
                     if (staging is null)
                         outputs.AddRange(ReadOutputs(destination, folderOutput, context));
+                    else if (folderOutput)
+                    {
+                        var files = ReadOutputs(staging.OutputPath, true, context, stagedFolder: true);
+                        if (files.Length == 0)
+                            throw new IOException("Run Tool staged output folder does not contain any files.");
+                        context.CancellationToken.ThrowIfCancellationRequested();
+                        // The complete tree is moved to a fresh child directory. Watch Folder
+                        // is nonrecursive, so none of its files is a new watched entry.
+                        staging.PublishFolder(destination);
+                        outputs.AddRange(files.Select(file =>
+                            (Path.Combine(destination, Path.GetRelativePath(staging.OutputPath, file.Path)), destination)));
+                    }
                     else
                     {
-                        VerifyOutputFile(staging.FilePath);
+                        VerifyOutputFile(staging.OutputPath);
                         context.CancellationToken.ThrowIfCancellationRequested();
-                        if (!FileSafety.TryMoveWithoutOverwrite(staging.FilePath, destination))
+                        var publish = context.PublishStagedFile ?? FileSafety.TryMoveWithoutOverwrite;
+                        if (!publish(staging.OutputPath, destination))
                             throw new IOException($"Run Tool Output Path already exists: '{destination}'.");
                         outputs.Add((destination, Path.GetDirectoryName(destination)!));
                     }
@@ -208,7 +227,7 @@ internal static class RunToolNode
                 try { staging?.Dispose(); }
                 catch (Exception error) when (FileSafety.IsFileError(error))
                 {
-                    var message = $"Could not clean up Run Tool staging at '{staging!.FilePath}': {error.Message}";
+                    var message = $"Could not clean up Run Tool staging at '{staging!.OutputPath}': {error.Message}";
                     Trace.TraceWarning(message);
                     diagnostics.Add(new(path, message, Skipped: false));
                 }
@@ -216,21 +235,23 @@ internal static class RunToolNode
         }
     }
 
-    private static string RequireAbsentOutput(string? path, string pathBase, bool folderOutput)
+    private static string RequireAbsentOutput(string? path, NodeContext context, bool folderOutput, bool staged)
     {
         if (folderOutput && path is not null)
             path = Path.TrimEndingDirectorySeparator(path);
         if (string.IsNullOrEmpty(path) || !Path.IsPathFullyQualified(path) || Path.GetDirectoryName(path) is not { } folder ||
             Path.GetFileName(path) is not { Length: > 0 } name || !ArchiveFiles.IsSafeName(name))
             throw new IOException("Run Tool Output Path must be an absolute local path with an ordinary name.");
-        var (_, key) = FileEntryKeys.GetLocalDestination(folder, pathBase, preview: false, Name, requireOrdinaryFolders: true);
+        var (_, key) = FileEntryKeys.GetLocalDestination(folder, context.PathBase, preview: false, Name, requireOrdinaryFolders: true);
+        if (!staged || context.PublishStagedFile is null)
+            context.CheckWatchDestination?.Invoke(key);
         var destination = Path.Combine(key, name);
         if (FileSafety.ReadAttributes(destination) is not null)
             throw new IOException($"Run Tool Output Path already exists: '{destination}'.");
         return destination;
     }
 
-    private static (string Path, string Root)[] ReadOutputs(string destination, bool folderOutput, NodeContext context)
+    private static (string Path, string Root)[] ReadOutputs(string destination, bool folderOutput, NodeContext context, bool stagedFolder = false)
     {
         if (!folderOutput)
         {
@@ -240,11 +261,16 @@ internal static class RunToolNode
         var files = new List<string>();
         var pending = new Stack<string>();
         pending.Push(destination);
-        var options = new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.Device, IgnoreInaccessible = false };
+        var options = new EnumerationOptions
+        {
+            AttributesToSkip = stagedFolder ? 0 : FileAttributes.ReparsePoint | FileAttributes.Device,
+            IgnoreInaccessible = false
+        };
         while (pending.TryPop(out var directory))
         {
             context.CancellationToken.ThrowIfCancellationRequested();
             FileEntryKeys.GetLocalDestination(directory, context.PathBase, preview: false, Name, requireOrdinaryFolders: true);
+            using var scope = stagedFolder ? new ArchiveFiles.DirectoryScope(directory, create: false) : null;
             foreach (var entry in Directory.EnumerateFileSystemEntries(directory, "*", options))
             {
                 context.CancellationToken.ThrowIfCancellationRequested();
@@ -253,7 +279,11 @@ internal static class RunToolNode
                 if (name.Length is not (> 0 and <= 255) || !FileSafety.IsValidFilename(name) || name.IndexOfAny(['/', '\\', ':']) >= 0 ||
                     FileSafety.ReadAttributes(entry) is not { } attributes ||
                     (attributes & (FileAttributes.ReparsePoint | FileAttributes.Device)) != 0)
+                {
+                    if (stagedFolder)
+                        throw new IOException($"Run Tool staged output contains an invalid entry or link: '{entry}'.");
                     continue;
+                }
                 if (attributes.HasFlag(FileAttributes.Directory))
                     pending.Push(entry);
                 else
@@ -285,8 +315,10 @@ internal static class RunToolNode
     private static bool IsFilesReference(ParameterReferences.Part part) => part.Kind == ParameterReferences.PartKind.Reference && part.Text == FilesIn;
     private static bool IsFilesArgument(ParameterReferences.Part[] parts) => parts is [var part] && IsFilesReference(part);
 
-    private static bool IsStagedReference(ParameterReferences.Part part) => part.Kind == ParameterReferences.PartKind.Reference && part.Text == StagedOutput;
-    private static bool IsStagedArgument(ParameterReferences.Part[] parts) => parts is [var part] && IsStagedReference(part);
+    private static bool IsReference(ParameterReferences.Part part, string reference) =>
+        part.Kind == ParameterReferences.PartKind.Reference && part.Text == reference;
+    private static bool IsStandaloneReference(ParameterReferences.Part[] parts, string reference) =>
+        parts is [var part] && IsReference(part, reference);
 
     private static ProcessStartInfo DirectStart(string executable, Command command, string path, int ordinal, Func<string, string?> value,
         IEnumerable<string>? batchPaths, string? stagedPath)
@@ -295,7 +327,7 @@ internal static class RunToolNode
         var remaining = 30_000;
         foreach (var argument in command.Arguments)
         {
-            if (stagedPath is not null && IsStagedArgument(argument))
+            if (stagedPath is not null && (IsStandaloneReference(argument, StagedOutput) || IsStandaloneReference(argument, StagedOutputFolder)))
             {
                 AddArgument(stagedPath);
                 continue;

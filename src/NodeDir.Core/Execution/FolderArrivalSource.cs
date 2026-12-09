@@ -1,15 +1,16 @@
 using System.ComponentModel;
 using System.Threading.Channels;
+using Microsoft.Win32.SafeHandles;
 
 namespace NodeDir.Core;
 
-// One initial batch per folder; after that only notifications schedule work.
+// Optional initial batch per folder; after that only notifications schedule work.
 internal sealed class FolderArrivalSource : IDisposable
 {
-    internal sealed record Folder(int Node, string Display, string Key);
-    private enum ChangeKind { Created, Renamed, Deleted }
+    internal sealed record Folder(int Node, string Display, string Key, bool NewFilesOnly, bool ProcessExistingFiles, bool WatchFileChanges);
+    private enum ChangeKind { Created, Modified, Renamed, Deleted }
     private readonly record struct Change(PendingFolder State, ChangeKind Kind, string Path, string? OldPath = null);
-    private readonly record struct FileStamp(long Size, DateTime Modified, FileIdentity.Witness? Identity = null);
+    private readonly record struct FileStamp(long Size, DateTime Modified, FileIdentity.Witness? Identity = null, long ChangeTime = 0);
     private readonly record struct SelectionEntry(string Path, FileStamp? Stamp);
 
     private static readonly TimeSpan Quiet = TimeSpan.FromMilliseconds(250);
@@ -24,9 +25,12 @@ internal sealed class FolderArrivalSource : IDisposable
     {
         public Folder Folder { get; } = folder;
         public FileIdentity.DirectoryId? Identity { get; } = identity;
-        public bool InitialPending { get; set; } = true;
+        public bool InitialPending { get; set; } = !folder.NewFilesOnly || folder.ProcessExistingFiles;
         public HashSet<string> Arrivals { get; } = new(PathComparer);
-        public bool HasPendingWork => InitialPending || Arrivals.Count > 0;
+        public HashSet<string> Modifications { get; } = new(PathComparer);
+        public Dictionary<string, FileStamp> Delivered { get; } = new(PathComparer);
+        public Dictionary<string, FileStamp> Publications { get; } = new(PathComparer);
+        public bool HasPendingWork => InitialPending || Arrivals.Count > 0 || Modifications.Count > 0;
         public long Version { get; set; }
         public SelectionEntry[]? Previous { get; set; }
     }
@@ -40,7 +44,12 @@ internal sealed class FolderArrivalSource : IDisposable
                 var state = new PendingFolder(folder, OperatingSystem.IsWindows() ? FileIdentity.ReadDirectory(folder.Key) : null);
                 _folders.Add(state);
                 WatchParent(folder);
-                var watcher = CreateWatcher(folder.Key, folder, NotifyFilters.FileName | NotifyFilters.DirectoryName);
+                // Keep execution notifications separate from richer Preview invalidation.
+                var filters = NotifyFilters.FileName | NotifyFilters.DirectoryName;
+                if (folder.WatchFileChanges) filters |= NotifyFilters.LastWrite | NotifyFilters.Size;
+                var watcher = CreateWatcher(folder.Key, folder, filters);
+                if (folder.WatchFileChanges)
+                    watcher.Changed += (_, e) => Record(new(state, ChangeKind.Modified, e.FullPath));
                 watcher.Created += (_, e) => Record(new(state, ChangeKind.Created, e.FullPath));
                 watcher.Deleted += (_, e) => Record(new(state, ChangeKind.Deleted, e.FullPath));
                 watcher.Renamed += (_, e) =>
@@ -53,11 +62,13 @@ internal sealed class FolderArrivalSource : IDisposable
                 // Preview invalidation is independent of whether a notification can trigger effects.
                 if (onFolderChanged is not null)
                 {
-                    watcher.NotifyFilter |= NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.Attributes | NotifyFilters.CreationTime;
-                    watcher.Created += (_, _) => onFolderChanged();
-                    watcher.Renamed += (_, _) => onFolderChanged();
-                    watcher.Deleted += (_, _) => onFolderChanged();
-                    watcher.Changed += (_, _) => onFolderChanged();
+                    var previewWatcher = folder.WatchFileChanges ? CreateWatcher(folder.Key, folder, filters) : watcher;
+                    previewWatcher.NotifyFilter |= NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.Attributes | NotifyFilters.CreationTime;
+                    previewWatcher.Created += (_, _) => onFolderChanged();
+                    previewWatcher.Renamed += (_, _) => onFolderChanged();
+                    previewWatcher.Deleted += (_, _) => onFolderChanged();
+                    previewWatcher.Changed += (_, _) => onFolderChanged();
+                    if (!ReferenceEquals(previewWatcher, watcher)) previewWatcher.EnableRaisingEvents = true;
                 }
                 watcher.EnableRaisingEvents = true;
                 CheckLocation(state);
@@ -69,6 +80,34 @@ internal sealed class FolderArrivalSource : IDisposable
             Dispose();
             throw;
         }
+    }
+
+    internal bool PublishStagedFile(string source, string destination)
+    {
+        var parent = Path.GetDirectoryName(destination);
+        var state = _folders.Find(state => PathComparer.Equals(state.Folder.Key, parent));
+        if (state is null)
+            return FileSafety.TryMoveWithoutOverwrite(source, destination);
+
+        CheckLocation(state);
+        // Stamp the same open file after the rename changes its metadata. Keep writers
+        // out until then, and never adopt an independent replacement at the destination.
+        if (OperatingSystem.IsWindows())
+        {
+            using var handle = FileIdentity.OpenForRead(source, shareDelete: true);
+            if (!IsOrdinary(File.GetAttributes(handle)))
+                throw new IOException("Run Tool staged output is not ready for publication.");
+            if (!FileSafety.TryMoveWithoutOverwrite(source, destination))
+                return false;
+            state.Publications[destination] = Stamp(handle);
+            return true;
+        }
+
+        var stamp = Probe(source) ?? throw new IOException("Run Tool staged output is not ready for publication.");
+        if (!FileSafety.TryMoveWithoutOverwrite(source, destination))
+            return false;
+        state.Publications[destination] = stamp;
+        return true;
     }
 
     private FileSystemWatcher CreateWatcher(string path, Folder folder, NotifyFilters filters)
@@ -176,9 +215,15 @@ internal sealed class FolderArrivalSource : IDisposable
                 // selection. Consume them here; later notifications schedule a fresh batch.
                 state.InitialPending = false;
                 state.Arrivals.Clear();
+                state.Modifications.Clear();
                 state.Previous = null;
                 if (run)
+                {
+                    if (state.Folder.WatchFileChanges)
+                        foreach (var entry in snapshot!)
+                            if (entry.Stamp is { } stamp) state.Delivered[entry.Path] = stamp;
                     return (state.Folder, snapshot!.Select(entry => entry.Path).ToArray());
+                }
             }
         }
     }
@@ -195,14 +240,26 @@ internal sealed class FolderArrivalSource : IDisposable
                 case ChangeKind.Created:
                     state.Arrivals.Add(change.Path);
                     break;
+                case ChangeKind.Modified:
+                    state.Modifications.Add(change.Path);
+                    break;
                 case ChangeKind.Renamed:
                     // A rename within the folder only carries forward an existing trigger.
                     // Move-in is normally Created, or a rename with no old name.
                     if (change.OldPath is null || state.Arrivals.Remove(change.OldPath))
                         state.Arrivals.Add(change.Path);
+                    if (change.OldPath is not null)
+                    {
+                        if (state.Modifications.Remove(change.OldPath)) state.Modifications.Add(change.Path);
+                        if (state.Delivered.Remove(change.OldPath, out var previous)) state.Delivered[change.Path] = previous;
+                        ForgetMissingPublication(state, change.OldPath);
+                    }
                     break;
                 case ChangeKind.Deleted:
                     state.Arrivals.Remove(change.Path);
+                    state.Modifications.Remove(change.Path);
+                    state.Delivered.Remove(change.Path);
+                    ForgetMissingPublication(state, change.Path);
                     break;
             }
             state.Version++;
@@ -211,16 +268,45 @@ internal sealed class FolderArrivalSource : IDisposable
         ThrowIfStopped(token);
     }
 
+    private static void ForgetMissingPublication(PendingFolder state, string path)
+    {
+        if (state.Publications.ContainsKey(path) && ReadAttributes(path) is null)
+            state.Publications.Remove(path);
+    }
+
+    private static bool ShouldExcludePublication(PendingFolder state, string path)
+    {
+        if (!state.Publications.TryGetValue(path, out var published) || Probe(path, metadataOnly: true) is not { } stamp)
+            return false;
+        var matches = published.Identity is { } prior && stamp.Identity is { } current
+            ? (prior.Volume, prior.IndexHigh, prior.IndexLow) == (current.Volume, current.IndexHigh, current.IndexLow)
+            : published == stamp;
+        if (!matches)
+            state.Publications.Remove(path);
+        return matches && (!state.Folder.WatchFileChanges || published == stamp);
+    }
+
     private static SelectionEntry[]? Capture(PendingFolder state, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         CheckLocation(state);
         var arrivals = new HashSet<string>(PathComparer);
-        foreach (var path in state.Arrivals)
+        foreach (var path in state.Arrivals.Concat(state.Modifications).Distinct(PathComparer))
         {
             token.ThrowIfCancellationRequested();
-            if (ReadAttributes(path) is { } attributes && IsOrdinary(attributes))
-                arrivals.Add(path);
+            if (ReadAttributes(path) is not { } attributes || !IsOrdinary(attributes))
+                continue;
+            if (ShouldExcludePublication(state, path))
+                continue;
+            if (!state.Arrivals.Contains(path))
+            {
+                var stamp = Probe(path);
+                if (stamp is null)
+                    return null;
+                if (state.Delivered.TryGetValue(path, out var previous) && previous == stamp.Value)
+                    continue;
+            }
+            arrivals.Add(path);
         }
         if (!state.InitialPending && arrivals.Count == 0)
             return []; // A directory, link, or vanished file must not activate the workflow.
@@ -230,7 +316,9 @@ internal sealed class FolderArrivalSource : IDisposable
         var selection = new List<SelectionEntry>();
         try
         {
-            foreach (var path in GoToNode.ListFolder(state.Folder.Key))
+            IEnumerable<string> paths = state.Folder.NewFilesOnly && !state.InitialPending
+                ? arrivals.Order(StringComparer.Ordinal).ToArray() : GoToNode.ListFolder(state.Folder.Key);
+            foreach (var path in paths)
             {
                 token.ThrowIfCancellationRequested();
                 if (ReadAttributes(path) is not { } attributes || (attributes & FileAttributes.Directory) != 0)
@@ -238,6 +326,8 @@ internal sealed class FolderArrivalSource : IDisposable
                 FileStamp? stamp = null;
                 if (IsOrdinary(attributes))
                 {
+                    if (ShouldExcludePublication(state, path))
+                        continue;
                     stamp = Probe(path);
                     if (stamp is null)
                         return null;
@@ -262,14 +352,17 @@ internal sealed class FolderArrivalSource : IDisposable
         catch (Exception error) when (IsMissing(error)) { return null; }
     }
 
-    private static FileStamp? Probe(string path)
+    private static FileStamp Stamp(SafeFileHandle handle) =>
+        new(0, default, FileIdentity.Read(handle), FileIdentity.ReadChangeTime(handle));
+
+    private static FileStamp? Probe(string path, bool metadataOnly = false)
     {
         try
         {
             if (OperatingSystem.IsWindows())
             {
-                using var handle = FileIdentity.OpenForRead(path);
-                return IsOrdinary(File.GetAttributes(handle)) ? new(0, default, FileIdentity.Read(handle)) : null;
+                using var handle = metadataOnly ? FileIdentity.OpenForMetadata(path) : FileIdentity.OpenForRead(path);
+                return IsOrdinary(File.GetAttributes(handle)) ? Stamp(handle) : null;
             }
             using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             return new(stream.Length, File.GetLastWriteTimeUtc(stream.SafeFileHandle));

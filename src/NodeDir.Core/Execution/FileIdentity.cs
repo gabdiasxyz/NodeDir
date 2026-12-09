@@ -18,10 +18,24 @@ internal static class FileIdentity
         return OpenEntry(path, readAttributes | (delete ? deleteAccess : 0));
     }
 
-    public static SafeFileHandle OpenForRead(string path)
+    public static SafeFileHandle OpenForRead(string path, bool shareDelete = false)
     {
         const uint genericRead = 0x80000000, sequentialScan = 0x08000000;
-        return OpenEntry(path, genericRead, sequentialScan);
+        return OpenEntry(path, genericRead, sequentialScan, shareDelete ? FileShare.Read | FileShare.Delete : FileShare.Read);
+    }
+
+    internal static SafeFileHandle OpenForMetadata(string path)
+    {
+        const uint readAttributes = 0x80;
+        return OpenEntry(path, readAttributes, share: FileShare.ReadWrite | FileShare.Delete);
+    }
+
+    internal static long ReadChangeTime(SafeFileHandle handle)
+    {
+        const int fileBasicInfo = 0;
+        if (!GetFileInformationByHandleEx(handle, fileBasicInfo, out var info, Marshal.SizeOf<BasicInformation>()))
+            throw NativeError();
+        return info.ChangeTime;
     }
 
     internal readonly record struct DirectoryId(uint Volume, uint IndexHigh, uint IndexLow);
@@ -53,10 +67,10 @@ internal static class FileIdentity
         return new(info.Volume, info.IndexHigh, info.IndexLow);
     }
 
-    private static SafeFileHandle OpenEntry(string path, uint access, uint flags = 0)
+    private static SafeFileHandle OpenEntry(string path, uint access, uint flags = 0, FileShare share = FileShare.Read)
     {
-        const uint shareRead = 1, openExisting = 3, openReparsePoint = 0x00200000;
-        var handle = CreateFile(path, access, shareRead, IntPtr.Zero,
+        const uint openExisting = 3, openReparsePoint = 0x00200000;
+        var handle = CreateFile(path, access, (uint)share, IntPtr.Zero,
             openExisting, flags | openReparsePoint, IntPtr.Zero);
         if (handle.IsInvalid)
         {
@@ -107,6 +121,13 @@ internal static class FileIdentity
         public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BasicInformation
+    {
+        public long CreationTime, LastAccessTime, LastWriteTime, ChangeTime;
+        public uint Attributes;
+    }
+
     [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
     private static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr security,
         uint disposition, uint flags, IntPtr template);
@@ -114,6 +135,10 @@ internal static class FileIdentity
     [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInformation information);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass, out BasicInformation information, int size);
 
     [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

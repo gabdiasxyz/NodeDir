@@ -13,6 +13,7 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
     internal RunToolAuthorization? RunTool { get; init; }
     internal RunToolExecution? ToolExecution { get; init; }
     internal Action<string>? CheckWatchDestination { get; init; }
+    internal Func<string, string, bool>? PublishStagedFile { get; init; }
     public string DefaultFolder { get; } = defaultFolder;
     public string PathBase { get; } = pathBase;
     public NodeResult? Input { get; } = input;

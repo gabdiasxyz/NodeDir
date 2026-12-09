@@ -121,11 +121,67 @@ class ProjectRunTests(unittest.TestCase):
         self.assertIn('02 missing.txt', result.stderr)
         self.assertIn('exit code 1', result.stderr)
 
-        self.save([node('watch-folder', './input'), tool], [link(0, 1)], version=4)
-        watching = self.run_cli('run', self.project, '--allow-run-tool')
-        self.assertEqual(1, watching.returncode, watching.stderr)
-        self.assertIn('cannot run with Watch Folder', watching.stderr)
-        self.assertNotIn('Watching.', watching.stdout)
+    @unittest.skipUnless(os.name == 'nt', 'Uses Windows tar')
+    def test_run_tool_publishes_staged_output_folder_from_saved_project(self):
+        from zipfile import ZipFile
+        tar = Path(os.environ['SystemRoot']) / 'System32' / 'tar.exe'
+        if not tar.is_file():
+            self.skipTest('Windows tar is not installed')
+        self.original.unlink()
+        archive = self.source / 'input with spaces.zip'
+        expected = {'generated file.txt': b'first', 'nested/second.txt': b'second'}
+        with ZipFile(archive, 'w') as bundle:
+            for name, data in expected.items():
+                bundle.writestr(name, data)
+        original = archive.read_bytes()
+        tool = {'kind': 'run-tool', 'parameters': {
+            'expression': f'"{tar}" -xf {{FilesIn}} -C {{StagedOutputFolder}}',
+            'output-kind': 'folder', 'output-path': str(self.output),
+        }}
+        self.save([node('goto', './input'), tool], [link(0, 1)], version=4)
+        self.assertFalse(self.output.exists())
+        run = self.run_cli('run', self.project, '--allow-run-tool')
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertIn('2 succeeded', run.stdout)
+        self.assertEqual(expected, {p.relative_to(self.output).as_posix(): p.read_bytes()
+                                    for p in self.output.rglob('*') if p.is_file()})
+        self.assertEqual(original, archive.read_bytes())
+        self.assertEqual([], list(self.folder.glob('.nodedir-*.tmp')))
+
+    @unittest.skipUnless(os.name == 'nt', 'Uses Windows findstr')
+    def test_watch_run_tool_requires_approval_and_runs_on_arrival(self):
+        from queue import Queue
+        from threading import Thread
+        self.original.write_text('watch-fixture initial\n')
+        tool = {'kind': 'run-tool', 'parameters': {'expression': 'findstr /L /C:watch-fixture {FilesIn}'}}
+        new_only = node('variable', 'true')
+        new_only['variableType'] = 'Boolean'
+        self.save([node('watch-folder', './input', **{'new-files-only': 'false'}), tool, new_only],
+                  [link(0, 1), link(2, 0, 'value', 'new-files-only')], version=4)
+        denied = self.run_cli('run', self.project)
+        self.assertEqual(1, denied.returncode)
+        self.assertIn('requires --allow-run-tool', denied.stderr)
+        with subprocess.Popen(['dotnet', str(CLI), 'run', str(self.project), '--allow-run-tool'],
+                              cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              creationflags=subprocess.CREATE_NEW_PROCESS_GROUP) as process:
+            try:
+                lines = Queue()
+                def read_status():
+                    assert process.stdout is not None
+                    for line in process.stdout:
+                        lines.put(line.rstrip())
+                    lines.put('<process exited>')
+                Thread(target=read_status, daemon=True).start()
+                self.assertEqual('Watching.', lines.get(timeout=10))
+                (self.source / 'new.txt').write_text('watch-fixture arrival\n')
+                batch = self.read_watch_batch(lines)
+                self.assertIn('watch-fixture arrival', batch)
+                self.assertNotIn('watch-fixture initial', batch)
+                process.send_signal(signal.CTRL_BREAK_EVENT)
+                self.assertEqual(0, process.wait(timeout=10))
+            finally:
+                if process.poll() is None:
+                    process.kill()
 
     @unittest.skipUnless(os.name == 'nt', 'Uses the Windows file comparison executable')
     def test_saved_join_by_attribute_pairs_files_for_run_tool(self):

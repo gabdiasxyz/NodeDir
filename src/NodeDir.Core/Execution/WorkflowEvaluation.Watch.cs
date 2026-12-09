@@ -2,7 +2,8 @@ namespace NodeDir.Core;
 
 internal sealed partial class WorkflowEvaluation
 {
-    private sealed record WatchPath((string Folder, string Key)? Location, string? Error = null, bool Deferred = false);
+    private sealed record WatchPath((string Folder, string Key)? Location, string? Error = null, bool Deferred = false,
+        bool NewFilesOnly = false, bool ProcessExistingFiles = false, bool WatchFileChanges = false);
 
     internal static FolderArrivalSource.Folder[] ArmWatchFolders(GraphData graph, string defaultFolder, string pathBase,
         int[] indices, CancellationToken token)
@@ -11,8 +12,9 @@ internal sealed partial class WorkflowEvaluation
         var plan = resolver.ResolveWatchPaths(graph);
         return indices.Select(index =>
         {
-            var (folder, key) = plan.Nodes[index].WatchPath!.Location!.Value;
-            return new FolderArrivalSource.Folder(index, folder, key);
+            var settings = plan.Nodes[index].WatchPath!;
+            var (folder, key) = settings.Location!.Value;
+            return new FolderArrivalSource.Folder(index, folder, key, settings.NewFilesOnly, settings.ProcessExistingFiles, settings.WatchFileChanges);
         }).ToArray();
     }
 
@@ -36,11 +38,19 @@ internal sealed partial class WorkflowEvaluation
                     ResolveNetwork(scope.Child(index));
                 if (data.Node.Kind != WatchFolderNode.Id)
                     continue;
+                var label = "FOLDER PATH";
                 try
                 {
-                    var operand = scope.Source(index, WatchFolderNode.Folder) is { } source
-                        ? ResolveWatchOperand(source) : ParameterReferences.Format(data.ParameterValues.Resolve(WatchFolderNode.Folder, _ => null));
-                    data.WatchPath = new(WatchFolderNode.ResolveFolder(operand, pathBase, preview));
+                    string Operand(string id, string type) => scope.Source(index, id) is { } source
+                        ? ResolveWatchOperand(source, label, type) : ParameterReferences.Format(data.ParameterValues.Resolve(id, _ => null));
+                    var location = WatchFolderNode.ResolveFolder(Operand(WatchFolderNode.Folder, "String"), pathBase, preview);
+                    label = "New Files Only";
+                    var newOnly = bool.Parse(Operand(WatchFolderNode.NewFilesOnly, "Boolean"));
+                    label = "Process Existing Files on Start";
+                    var processExisting = newOnly && bool.Parse(Operand(WatchFolderNode.ProcessExistingFiles, "Boolean"));
+                    label = "Watch File Changes";
+                    var watchChanges = bool.Parse(Operand(WatchFolderNode.WatchFileChanges, "Boolean"));
+                    data.WatchPath = new(location, NewFilesOnly: newOnly, ProcessExistingFiles: processExisting, WatchFileChanges: watchChanges);
                 }
                 catch (Exception error) when (preview && (error is FormatException || IsFileError(error)))
                 {
@@ -48,7 +58,7 @@ internal sealed partial class WorkflowEvaluation
                 }
                 catch (FormatException error)
                 {
-                    throw WatchOperandError($"could not be resolved: {error.Message}");
+                    throw WatchOperandError($"could not be resolved: {error.Message}", label);
                 }
             }
         }
@@ -66,7 +76,7 @@ internal sealed partial class WorkflowEvaluation
         }
     }
 
-    private string ResolveWatchOperand(Request source)
+    private string ResolveWatchOperand(Request source, string label, string type)
     {
         // Preflight just the requested value and its activation dependencies. A named
         // subnet export can provide a path without opening any of its other terminals.
@@ -80,7 +90,7 @@ internal sealed partial class WorkflowEvaluation
             token.ThrowIfCancellationRequested();
             if (!seen.Add(request))
                 continue;
-            ValidateWatchRequest(request);
+            ValidateWatchRequest(request, label);
             foreach (var dependency in EffectDependencies(request))
                 pending.Push(dependency);
         }
@@ -92,27 +102,27 @@ internal sealed partial class WorkflowEvaluation
         {
             var result = signal.Result;
             if (result.PreviewDeferred)
-                throw new PreviewDeferredException($"Watch Folder FOLDER PATH could not be resolved: {result.Error ?? LocalPreviewOnly}");
+                throw new PreviewDeferredException($"Watch Folder {label} could not be resolved: {result.Error ?? LocalPreviewOnly}");
             if (result.Error is { } error)
-                throw WatchOperandError($"could not be resolved: {error}");
+                throw WatchOperandError($"could not be resolved: {error}", label);
             if (result.Series is not null)
-                throw WatchOperandError("requires a scalar String, not a per-file series.");
+                throw WatchOperandError($"requires a scalar {type}, not a per-file series.", label);
             if (gate.Active && !gate.Uncertain && !result.IsInactive && !result.HasLocalPreviewValues && result.Scalar is { } scalar)
                 return scalar;
         }
-        throw WatchOperandError("requires a complete scalar String value before monitoring can start.");
+        throw WatchOperandError($"requires a complete scalar {type} value before monitoring can start.", label);
     }
 
-    private static void ValidateWatchRequest(Request request)
+    private static void ValidateWatchRequest(Request request, string label = "startup input")
     {
         var data = request.Scope.Plan.Nodes[request.Node];
         if (data.Node.Kind == WatchFolderNode.Id)
-            throw WatchOperandError("cannot depend on a Watch Folder trigger.");
+            throw WatchOperandError("cannot depend on a Watch Folder trigger.", label);
         if (request.Scope.Plan.Owners.ContainsKey(request.Node))
-            throw WatchOperandError("cannot depend on a loop iteration.");
+            throw WatchOperandError("cannot depend on a loop iteration.", label);
         if (request.Kind == RequestKind.Value && data.Child is null && (data.Definition.HasEffects || data.Definition.ReportsNotice))
-            throw WatchOperandError($"cannot depend on the effectful node '{data.Definition.Name}'.");
+            throw WatchOperandError($"cannot depend on the effectful node '{data.Definition.Name}'.", label);
     }
 
-    private static IOException WatchOperandError(string detail) => new($"Watch Folder FOLDER PATH {detail}");
+    private static IOException WatchOperandError(string detail, string label) => new($"Watch Folder {label} {detail}");
 }

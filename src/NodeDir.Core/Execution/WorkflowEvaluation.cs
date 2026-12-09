@@ -456,6 +456,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                 WatchSelection = watch is not null && node.Kind == WatchFolderNode.Id ? watch.Selection : null,
                 WatchPreviewFolder = data.WatchPath?.Location,
                 CheckWatchDestination = _checkWatchDestination,
+                PublishStagedFile = watch?.PublishStagedFile,
                 Journal = execute ? journal : null,
                 OpenWith = execute ? openWith : null,
                 RunTool = execute ? runTool : null,

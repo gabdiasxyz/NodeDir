@@ -315,6 +315,157 @@ public sealed class WatchWorkflowTests : IDisposable
         Assert.False(Directory.Exists(PathFor("output")));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task WatchUsesWiredNewFilesOnlyInsteadOfOppositeLiteral(bool onlyNew, bool processExisting)
+    {
+        Directory.CreateDirectory(PathFor("inbox"));
+        var existing = PathFor("inbox/existing.txt");
+        var first = PathFor("inbox/first.txt");
+        var second = PathFor("inbox/second.txt");
+        File.WriteAllText(existing, "existing");
+        var watch = Node("watch-folder", "inbox");
+        watch.Parameters["new-files-only"] = onlyNew ? "false" : "true";
+        if (processExisting) watch.Parameters["process-existing-files"] = "true";
+        var graph = new GraphData([watch,
+            new("variable", 0, 0, new() { ["value"] = onlyNew ? "true" : "false" }, PortType.Boolean)],
+            [new(1, 0, "value", "new-files-only")]);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var runs = Channel.CreateUnbounded<IReadOnlyDictionary<int, NodeResult>>();
+        var started = false;
+        var session = WatchWorkflow.RunAsync(graph, _root, _root, () => started = true,
+            (results, _) => runs.Writer.TryWrite(results), stop.Token);
+        try
+        {
+            if (session.IsCompleted) await session;
+            Assert.True(started);
+            if (!onlyNew || processExisting)
+                Assert.Equal(new[] { existing }, (await runs.Reader.ReadAsync(stop.Token))[0].Files);
+            File.WriteAllText(first, "first");
+            Assert.Equal(onlyNew ? new[] { first } : new[] { existing, first },
+                (await runs.Reader.ReadAsync(stop.Token))[0].Files);
+            File.WriteAllText(second, "second");
+            Assert.Equal(onlyNew ? new[] { second } : new[] { existing, first, second },
+                (await runs.Reader.ReadAsync(stop.Token))[0].Files);
+        }
+        finally { if (started) await Stop(stop, session); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WatchCanTriggerOnAnExistingFileEditedInPlace(bool watchChanges)
+    {
+        Directory.CreateDirectory(PathFor("inbox"));
+        var existing = PathFor("inbox/existing.txt");
+        var arrival = PathFor("inbox/arrival.txt");
+        File.WriteAllText(existing, "before");
+        var watch = Node("watch-folder", "inbox");
+        watch.Parameters["new-files-only"] = "true";
+        if (watchChanges) watch.Parameters["watch-file-changes"] = "true";
+        var graph = new GraphData([watch], []);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var runs = Channel.CreateUnbounded<IReadOnlyDictionary<int, NodeResult>>();
+        var started = false;
+        var session = WatchWorkflow.RunAsync(graph, _root, _root, () => started = true,
+            (result, _) => runs.Writer.TryWrite(result), stop.Token);
+        try
+        {
+            if (session.IsCompleted) await session;
+            Assert.True(started);
+            using (var open = File.Open(existing, FileMode.Append, FileAccess.Write, FileShare.None))
+                open.WriteByte((byte)'!');
+            if (watchChanges)
+                Assert.Equal([existing], (await runs.Reader.ReadAsync(stop.Token))[0].Files);
+            File.WriteAllText(arrival, "new arrival");
+            Assert.Equal([arrival], (await runs.Reader.ReadAsync(stop.Token))[0].Files);
+        }
+        finally { if (started) await Stop(stop, session); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FullWatchExcludesALockedPublicationButIncludesAnIndependentReplacement(bool watchChanges)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var inbox = Directory.CreateDirectory(PathFor("inbox")).FullName;
+        var output = PathFor("inbox/output.txt");
+        var staged = PathFor("staged.txt");
+        var arrival = PathFor("inbox/arrival.txt");
+        File.WriteAllText(staged, "tool");
+        using var source = new FolderArrivalSource([new(0, inbox, inbox, false, false, watchChanges)], null);
+        Assert.Empty(await NextWatchFiles(source));
+        Assert.True(source.PublishStagedFile(staged, output));
+        using (File.Open(output, FileMode.Open, FileAccess.Write, FileShare.None))
+        {
+            File.WriteAllText(arrival, "arrival");
+            Assert.Equal([arrival], await NextWatchFiles(source));
+        }
+
+        File.Move(output, PathFor("original-output.txt")); // Keep its ID alive so it cannot be reused.
+        File.WriteAllText(staged, "tool");
+        File.SetLastWriteTimeUtc(staged, File.GetLastWriteTimeUtc(PathFor("original-output.txt")));
+        File.Move(staged, output);
+        Assert.Equal([arrival, output], await NextWatchFiles(source));
+    }
+
+    [Fact]
+    public async Task WatchChangesDeliversASameSizeEditWithRestoredLastWriteTime()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var inbox = Directory.CreateDirectory(PathFor("inbox")).FullName;
+        var file = PathFor("inbox/existing.txt");
+        File.WriteAllText(file, "before");
+        using var source = new FolderArrivalSource([new(0, inbox, inbox, true, true, true)], null);
+        Assert.Equal([file], await NextWatchFiles(source));
+
+        var originalWrite = File.GetLastWriteTimeUtc(file);
+        using (var writer = File.Open(file, FileMode.Open, FileAccess.Write, FileShare.None))
+            writer.WriteByte((byte)'B');
+        File.SetLastWriteTimeUtc(file, originalWrite);
+        Assert.Equal("Before", File.ReadAllText(file));
+        Assert.Equal(originalWrite, File.GetLastWriteTimeUtc(file));
+        Assert.Equal([file], await NextWatchFiles(source));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WatchChangesDeliversAnExternalEditButNotItsOwnPublication(bool onlyNew)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var inbox = Directory.CreateDirectory(PathFor("inbox")).FullName;
+        var output = PathFor("inbox/output.txt");
+        var staged = PathFor("staged.txt");
+        var arrival = PathFor("inbox/arrival.txt");
+        File.WriteAllText(staged, "tool");
+        using var source = new FolderArrivalSource([new(0, inbox, inbox, onlyNew, true, true)], null);
+        Assert.Empty(await NextWatchFiles(source));
+        Assert.True(source.PublishStagedFile(staged, output));
+        File.WriteAllText(arrival, "arrival");
+        Assert.Equal([arrival], await NextWatchFiles(source));
+
+        var originalWrite = File.GetLastWriteTimeUtc(output);
+        using (var writer = File.Open(output, FileMode.Open, FileAccess.Write, FileShare.None))
+            writer.WriteByte((byte)'T');
+        File.SetLastWriteTimeUtc(output, originalWrite);
+        Assert.Equal("Tool", File.ReadAllText(output));
+        Assert.Equal(originalWrite, File.GetLastWriteTimeUtc(output));
+        Assert.Equal(onlyNew ? [output] : new[] { arrival, output }, await NextWatchFiles(source));
+
+        using var silence = new CancellationTokenSource(TimeSpan.FromSeconds(1.25));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => source.NextAsync(silence.Token));
+    }
+
+    private static async Task<string[]> NextWatchFiles(FolderArrivalSource source)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        return (await source.NextAsync(timeout.Token)).Files;
+    }
+
     [Fact]
     public async Task WiredWatchArmsOnlyItsRequestedPureSubnetExport()
     {

@@ -4,9 +4,15 @@ internal static class WatchFolderNode
 {
     internal const string Id = "watch-folder";
     internal const string Folder = "value";
+    internal const string NewFilesOnly = "new-files-only";
+    internal const string ProcessExistingFiles = "process-existing-files";
+    internal const string WatchFileChanges = "watch-file-changes";
     public static NodeDefinition Definition { get; } = new(Id, "Watch Folder",
-        "Run when a new file arrives; select all files directly in the folder", null, PortType.Files,
-        [new(Folder, "FOLDER PATH", PortType.String, "", IsFolder: true)], Evaluate);
+        "Run when a new file arrives or, with Watch File Changes on, an existing file is written. New Files Only limits each batch to triggered files; enable Process Existing Files on Start to include one initial folder scan in that mode.",
+        null, PortType.Files, [new(Folder, "FOLDER PATH", PortType.String, "", IsFolder: true),
+            new(NewFilesOnly, "New Files Only", PortType.Boolean, "false", Optional: true),
+            new(ProcessExistingFiles, "Process Existing Files on Start", PortType.Boolean, "false", Optional: true),
+            new(WatchFileChanges, "Watch File Changes", PortType.Boolean, "false", Optional: true)], Evaluate);
 
     private static NodeResult Evaluate(NodeContext context)
     {

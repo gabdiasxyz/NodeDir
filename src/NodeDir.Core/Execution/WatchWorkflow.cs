@@ -17,11 +17,11 @@ public static class WatchWorkflow
 
     public static async Task RunAsync(GraphData graph, string defaultFolder, string pathBase, Action started,
         Action<IReadOnlyDictionary<int, NodeResult>, IReadOnlyList<WorkflowNotice>> onRun, CancellationToken token,
-        Action? onFolderChanged = null, DebugFileJournal? journal = null, OpenWithAuthorization? openWith = null)
+        Action? onFolderChanged = null, DebugFileJournal? journal = null, OpenWithAuthorization? openWith = null,
+        RunToolAuthorization? runTool = null)
     {
         graph.Validate();
-        if (RunToolAuthorization.ContainsRunTool(graph))
-            throw new InvalidOperationException("Run Tool cannot run with Watch Folder. Use a project without Watch Folder for manual Run.");
+        WorkflowRunner.ValidateRunTools(graph, journal, runTool, "starting Watch Folder");
         if (journal is not null && OpenWithAuthorization.ContainsOpenWith(graph))
             throw journal.Refuse("Open With cannot run in Debug Mode because its effects are not reversible.");
         foreach (var application in OpenWithAuthorization.ConfiguredApplications(graph))
@@ -52,7 +52,8 @@ public static class WatchWorkflow
             var selection = new NodeResult(files).WithFileRoot(folder.Display);
             var notices = new List<WorkflowNotice>();
             var result = new WorkflowEvaluation(defaultFolder, pathBase, true, token, notices.Add,
-                new WatchRun(folder.Node, selection, watched), journal: journal, openWith: openWith).Evaluate(graph);
+                new WatchRun(folder.Node, selection, watched) { PublishStagedFile = arrivals.PublishStagedFile },
+                journal: journal, openWith: openWith, runTool: runTool).Evaluate(graph);
             onRun(result, notices);
             if (journal?.Failure is not null) return;
         }
@@ -61,6 +62,8 @@ public static class WatchWorkflow
 
 internal sealed record WatchRun(int Node, NodeResult Selection, string[] WatchedFolders)
 {
+    internal Func<string, string, bool>? PublishStagedFile { get; init; }
+
     public void CheckDestination(string directoryKey)
     {
         // Arrivals are nonrecursive. A child is protected only if it is also monitored directly.
