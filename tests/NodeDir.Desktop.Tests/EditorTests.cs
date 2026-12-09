@@ -6543,10 +6543,14 @@ public sealed class EditorTests(ITestOutputHelper output)
                 var dialog = Assert.Single(window.OwnedWindows.OfType<SettingsDialog>());
                 try
                 {
-                    var box = Assert.Single(VisualDescendants(dialog).OfType<PreferencesForm>()).PlaceholderFiles;
+                    var form = Assert.Single(VisualDescendants(dialog).OfType<PreferencesForm>());
+                    var tabs = Assert.Single(VisualDescendants(form).OfType<TabControl>());
+                    tabs.SelectedIndex = 1;
+                    var box = form.PlaceholderFiles;
                     dialog.UpdateLayout();
                     var host = Assert.IsType<ScrollViewer>(box.Template.FindName("PART_ContentHost", box));
                     Assert.Equal(preferences.WatchFolderPlaceholders, box.Text);
+                    SetText("IMAGE.png");
                     Assert.Equal(1, box.LineCount);
                     var oneLineHeight = box.ActualHeight;
                     var left = box.GetRectFromCharacterIndex(0).Left;
@@ -6578,9 +6582,9 @@ public sealed class EditorTests(ITestOutputHelper output)
                     dialog.UpdateLayout();
                     Assert.True(host.VerticalOffset > 0);
                     Assert.Equal(0, host.ScrollableWidth);
-                    output.WriteLine($"Preferences: default 1 line at {oneLineHeight} DIP, left inset {left} DIP; uninterrupted filename {longNameLines} lines; mixed {mixedLines} lines (prefix y={firstLineY}, token y={tokenStartLineY}); capped at {box.ActualHeight} DIP, scrollable height {scrollableHeight} DIP.");
+                    output.WriteLine($"Preferences: single sample at {oneLineHeight} DIP, left inset {left} DIP; uninterrupted filename {longNameLines} lines; mixed {mixedLines} lines (prefix y={firstLineY}, token y={tokenStartLineY}); capped at {box.ActualHeight} DIP, scrollable height {scrollableHeight} DIP.");
 
-                    SetText(preferences.WatchFolderPlaceholders);
+                    SetText("IMAGE.png");
                     Assert.Equal(oneLineHeight, box.ActualHeight);
                     Assert.Equal(0, host.ScrollableHeight);
 
@@ -7024,7 +7028,7 @@ public sealed class EditorTests(ITestOutputHelper output)
                     }
                     Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(caption.FindName("TitleText")).FontWeight);
                     var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
-                    Assert.Equal("NodeDir version 0.0.048", message.Text);
+                    Assert.Equal("NodeDir version 0.0.049", message.Text);
                     Assert.Equal(FontWeights.Normal, message.FontWeight);
                     var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
                     Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);
@@ -7078,7 +7082,27 @@ public sealed class EditorTests(ITestOutputHelper output)
     [InlineData("Preferences", "Project Preferences")]
     public Task EditorMenuDialogsUseTheOwnedNodeDirChrome(string action, string title) => RunOnSta(() =>
     {
-        var owner = new MainWindow
+        static void AssertDottedPreferenceRow(Label label, TextBox field)
+        {
+            var row = Assert.IsAssignableFrom<Panel>(field.Parent);
+            var leader = Assert.Single(row.Children.OfType<Border>(), border => border.OpacityMask is DrawingBrush);
+            var dots = Assert.IsType<DrawingBrush>(leader.OpacityMask);
+            Assert.Equal(TileMode.Tile, dots.TileMode);
+            var dot = Assert.IsType<GeometryDrawing>(dots.Drawing);
+            Assert.IsType<EllipseGeometry>(dot.Geometry);
+            Assert.Same(leader.FindResource("Muted"), leader.Background);
+            Assert.InRange(leader.Opacity, 0.1, 0.6);
+            Assert.False(leader.IsHitTestVisible);
+            var start = leader.TranslatePoint(new Point(), row);
+            Assert.True(start.Y > row.ActualHeight / 2);
+            var labelEnd = label.TranslatePoint(new Point(label.ActualWidth, 0), row).X;
+            var fieldStart = field.TranslatePoint(new Point(), row).X;
+            Assert.True(start.X > labelEnd && start.X + leader.ActualWidth < fieldStart);
+            Assert.True(leader.ActualWidth > field.ActualWidth);
+            Assert.InRange(row.ActualWidth - fieldStart - field.ActualWidth, -1, 1);
+        }
+
+        var owner = new MainWindow(new WatchFolderPlaceholderPreferences())
         {
             ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
             Left = -10000, Top = -10000
@@ -7158,13 +7182,21 @@ public sealed class EditorTests(ITestOutputHelper output)
                                 PresentationSource.FromVisual(target)!, 0, key) { RoutedEvent = Keyboard.PreviewKeyDownEvent });
                             break;
                         case "Preferences":
-                            var headings = VisualDescendants(surface).OfType<TextBlock>().Select(block => block.Text).ToArray();
-                            Assert.Contains("Project", headings);
-                            Assert.Contains("Editing", headings);
-                            Assert.Contains("Watch Folder", headings);
+                            var form = Assert.Single(VisualDescendants(surface).OfType<PreferencesForm>());
+                            var tabs = Assert.Single(VisualDescendants(form).OfType<TabControl>());
+                            Assert.Equal(new[] { "Project", "Application" }, tabs.Items.OfType<TabItem>().Select(item => Assert.IsType<string>(item.Header)));
+                            Assert.Equal(0, tabs.SelectedIndex);
+                            Assert.True(form.UndoDepth.IsVisible);
+                            Assert.False(form.DebugCache.IsVisible);
+                            var projectTab = Assert.IsType<TabItem>(tabs.Items[0]);
+                            var tabPlate = Assert.Single(VisualDescendants(projectTab).OfType<Border>());
+                            Assert.Equal(default, tabPlate.CornerRadius);
+                            Assert.Equal(30, projectTab.ActualHeight);
+                            Assert.Same(form.FindResource("SurfaceHover"), tabPlate.Background);
+                            AssertDottedPreferenceRow(form.UndoDepthLabel, form.UndoDepth);
                             var options = VisualDescendants(surface).OfType<CheckBox>().ToArray();
                             Assert.Equal(4, options.Length);
-                            var clearTerminal = Assert.Single(options, option => Equals(option.Content, "Automatically clears terminal after run"));
+                            var clearTerminal = Assert.Single(options, option => Equals(option.Content, "Clear Terminal when starting a run"));
                             Assert.True(clearTerminal.IsChecked);
                             Assert.Contains("new Run or Watch session", Assert.IsType<string>(clearTerminal.ToolTip));
                             Assert.DoesNotContain(options, option => Equals(option.Content, "Run with administrator privileges"));
@@ -7175,9 +7207,24 @@ public sealed class EditorTests(ITestOutputHelper output)
                                 var foreground = Assert.IsType<SolidColorBrush>(caption.Foreground).Color;
                                 Assert.True(foreground.R >= 220 && foreground.R == foreground.G && foreground.G == foreground.B);
                             });
-                            var label = Assert.Single(VisualDescendants(surface).OfType<Label>(), control => Equals(control.Content, "Watch Folder Placeholder Files"));
+                            Assert.Equal(new Thickness(7, 3, 7, 3), form.UndoDepth.Padding);
+                            form.UndoDepth.Text = "invalid";
+                            tabs.SelectedIndex = 1;
+                            dialog.UpdateLayout();
+                            Assert.False(form.UndoDepth.IsVisible);
+                            Assert.True(form.DebugCache.IsVisible);
+                            AssertDottedPreferenceRow(form.DebugCacheLabel, form.DebugCache);
+                            Assert.Same(form.FindResource("NodeIcon"), form.DebugCacheLabel.Foreground);
+                            var autosaveDelay = Assert.Single(VisualDescendants(form).OfType<Label>(), label => Equals(label.Content, "Autosave delay (s)"));
+                            var previewDelay = Assert.Single(VisualDescendants(form).OfType<Label>(), label => Equals(label.Content, "Auto Preview delay (ms)"));
+                            Assert.Equal("2", Assert.IsType<TextBox>(autosaveDelay.Target).Text);
+                            Assert.Equal("420", Assert.IsType<TextBox>(previewDelay.Target).Text);
+                            AssertDottedPreferenceRow(autosaveDelay, form.AutosaveDelay);
+                            AssertDottedPreferenceRow(previewDelay, form.AutoPreviewDelay);
+                            var label = Assert.Single(VisualDescendants(surface).OfType<Label>(), control => Equals(control.Content, "Preview Placeholder Files"));
                             var placeholderFiles = Assert.IsType<TextBox>(label.Target);
-                            placeholderFiles.Text = WorkflowRunner.DefaultWatchPlaceholders;
+                            Assert.Equal(WorkflowRunner.DefaultWatchPlaceholders, placeholderFiles.Text);
+                            placeholderFiles.Text = "IMAGE.png";
                             dialog.UpdateLayout();
                             Assert.Equal(1, placeholderFiles.LineCount);
                             placeholderFiles.Text = "not-saved.txt";
@@ -7190,11 +7237,22 @@ public sealed class EditorTests(ITestOutputHelper output)
                             dialog.UpdateLayout();
                             Assert.InRange(placeholderFiles.ActualHeight, singleLineHeight + 1, 84);
                             Assert.True(Assert.IsType<ScrollViewer>(placeholderFiles.Template.FindName("PART_ContentHost", placeholderFiles)).ScrollableHeight > 0);
-                            var depthLabel = Assert.Single(VisualDescendants(surface).OfType<Label>(), control => Equals(control.Content, "_Undo Depth"));
-                            var depth = Assert.IsType<TextBox>(depthLabel.Target);
-                            Assert.Equal(depth.Padding, placeholderFiles.Padding);
-                            depth.Text = "0";
-                            Assert.Equal("Save", Assert.Single(VisualDescendants(surface).OfType<Button>(), button => button.IsDefault).Content);
+                            var save = Assert.Single(VisualDescendants(surface).OfType<Button>(), button => button.IsDefault);
+                            Assert.Equal("Save", save.Content);
+                            save.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                            Assert.Equal(0, tabs.SelectedIndex);
+                            Assert.Contains("Undo Depth", form.ValidationError.Text);
+                            form.UndoDepth.Text = "0";
+                            form.DebugCache.Text = "0";
+                            save.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                            Assert.Equal(1, tabs.SelectedIndex);
+                            Assert.Contains("Debug Cache", form.ValidationError.Text);
+                            form.DebugCache.Text = "256";
+                            Assert.IsType<TextBox>(previewDelay.Target).Text = "0";
+                            tabs.SelectedIndex = 0;
+                            save.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                            Assert.Equal(1, tabs.SelectedIndex);
+                            Assert.Contains("Auto Preview delay", form.ValidationError.Text);
                             break;
                     }
                     if (action != "Hotkeys")

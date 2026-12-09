@@ -16,8 +16,9 @@ public partial class MainWindow
     private readonly ObservableCollection<ProjectTab> _projects = [];
     private readonly ObservableCollection<object> _selectedNodes = [];
     private readonly ObservableCollection<object> _selectedLinks = [];
-    private readonly DispatcherTimer _autosave = new() { Interval = TimeSpan.FromSeconds(2) };
+    private readonly DispatcherTimer _autosave = new();
     private readonly HashSet<ProjectTab> _autosaveSuppressed = [];
+    private bool _autosaveDueAfterCloseDecision;
     private bool _confirmingClose;
     private ProjectTab? _active;
     private int _nextUntitled = 2;
@@ -29,23 +30,46 @@ public partial class MainWindow
         Editor.SelectedConnections = _selectedLinks;
         ConfigureWireMarquee();
         ProjectTabs.ItemsSource = _projects;
-        _autosave.Tick += (_, _) =>
-        {
-            // Modal dialogs pump the dispatcher. Leave any queued autosave pending until the decision is complete.
-            if (_confirmingClose || (_openingAdministratorProject && _administratorTransferTab is null) ||
-                _closingDebug || _projects.Any(tab => tab.DebugPending))
-                return;
-            if (_administratorTransferTab is not { Dirty: true })
-                _autosave.Stop();
-            if (_runElevation.IsElevated)
-                return; // Do not perform automatic filesystem writes in the administrator editor.
-            foreach (var tab in _projects.Where(t => t != _administratorTransferTab && !t.Closing && t.Dirty && t.Options.Autosave && t.Path is not null &&
-                         !_autosaveSuppressed.Contains(t)).ToArray())
-                SaveProject(tab, reportError: false);
-        };
+        _autosave.Tick += (_, _) => AutosaveDue();
         Closing += CloseWindowWithDebug;
-        Closed += (_, _) => _autosave.Stop();
+        Closed += (_, _) =>
+        {
+            _autosaveDueAfterCloseDecision = false;
+            _autosave.Stop();
+        };
         UpdateShortcutLabels();
+    }
+
+    private void AutosaveDue()
+    {
+        // Modal dialogs pump the dispatcher, but must not write before the user's decision.
+        if (_confirmingClose || _closingDebug)
+        {
+            _autosaveDueAfterCloseDecision = true;
+            return;
+        }
+        if ((_openingAdministratorProject && _administratorTransferTab is null) || _projects.Any(tab => tab.DebugPending))
+            return;
+        _autosaveDueAfterCloseDecision = false;
+        if (_administratorTransferTab is not { Dirty: true })
+            _autosave.Stop();
+        if (_runElevation.IsElevated)
+            return; // Do not perform automatic filesystem writes in the administrator editor.
+        foreach (var tab in _projects.Where(t => t != _administratorTransferTab && !t.Closing && t.Dirty && t.Options.Autosave && t.Path is not null &&
+                     !_autosaveSuppressed.Contains(t)).ToArray())
+            SaveProject(tab, reportError: false);
+    }
+
+    private void ResumeAutosaveAfterCloseDecision()
+    {
+        if (!_autosaveDueAfterCloseDecision || _confirmingClose || _closingDebug)
+            return;
+        // Let the caller remove accepted tabs or mark them Closing before checking eligibility again.
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            if (_autosaveDueAfterCloseDecision)
+                AutosaveDue();
+        }, DispatcherPriority.Background);
     }
 
     private void AddProject(ProjectTab tab)
@@ -216,6 +240,7 @@ public partial class MainWindow
         _autosaveSuppressed.Remove(tab);
         if (tab.Dirty && tab.Options.Autosave && tab.Path is not null)
         {
+            _autosaveDueAfterCloseDecision = false;
             _autosave.Stop();
             _autosave.Start();
         }
@@ -240,7 +265,11 @@ public partial class MainWindow
                 CommitFocusedFieldEdit();
             return tabs.All(tab => ConfirmCloseTab(tab, quitting));
         }
-        finally { _confirmingClose = false; }
+        finally
+        {
+            _confirmingClose = false;
+            ResumeAutosaveAfterCloseDecision();
+        }
     }
 
     private bool ConfirmCloseTab(ProjectTab tab, bool quitting)

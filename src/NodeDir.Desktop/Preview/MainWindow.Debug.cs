@@ -214,6 +214,7 @@ public partial class MainWindow
             _closingDebug = false;
             if (!_watchWindowClosed)
             {
+                ResumeAutosaveAfterCloseDecision();
                 ShowPreview();
                 if (_active is { DebugPending: false }) QueueAutomaticPreview();
             }

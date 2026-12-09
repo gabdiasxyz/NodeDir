@@ -18,14 +18,23 @@ public sealed class ProjectTests
         try
         {
             var path = Path.Combine(directory.FullName, "preferences.json");
-            Assert.Equal("NEWFILE.png, NEW_FILE.exe, NEW_FILE.mp4, NEW_FILE.txt, NEW_FILE.pdf", WatchFolderPlaceholderPreferences.Load(path).WatchFolderPlaceholders);
+            Assert.Equal("IMAGE.png, PROGRAM.exe, VIDEO.mp4, AUDIO.mp3, TEXT.txt, CODE.cpp, DOCS.pdf, ARCHIVE.zip", WatchFolderPlaceholderPreferences.Load(path).WatchFolderPlaceholders);
             new WatchFolderPlaceholderPreferences("  custom.png, movie.mp4 ,  ").Save(path);
             Assert.Equal("custom.png, movie.mp4", WatchFolderPlaceholderPreferences.Load(path).WatchFolderPlaceholders);
             new WatchFolderPlaceholderPreferences("").Save(path);
             Assert.Equal("", WatchFolderPlaceholderPreferences.Load(path).WatchFolderPlaceholders);
+            var defaults = new WatchFolderPlaceholderPreferences(MaxDebugCacheMiB: 64);
+            defaults.Save(path);
+            Assert.DoesNotContain("WatchFolderPlaceholders", File.ReadAllText(path));
+            Assert.Equal(defaults, WatchFolderPlaceholderPreferences.Load(path));
             File.WriteAllText(path, "{\"WatchFolderPlaceholders\":\"old.txt\"}");
             Assert.Equal(new WatchFolderPlaceholderPreferences("old.txt", 256), WatchFolderPlaceholderPreferences.Load(path));
             new WatchFolderPlaceholderPreferences("new.txt", 64).Save(path);
+            Assert.Equal(new WatchFolderPlaceholderPreferences("new.txt", 64), WatchFolderPlaceholderPreferences.Load(path));
+            var preferences = new WatchFolderPlaceholderPreferences("new.txt", 64, 10, 800);
+            preferences.Save(path);
+            Assert.Equal(preferences, WatchFolderPlaceholderPreferences.Load(path));
+            (preferences with { AutosaveDelaySeconds = 0, AutoPreviewDelayMilliseconds = 6000 }).Save(path);
             Assert.Equal(new WatchFolderPlaceholderPreferences("new.txt", 64), WatchFolderPlaceholderPreferences.Load(path));
         }
         finally { directory.Delete(recursive: true); }
@@ -643,7 +652,8 @@ public sealed class ProjectTests
         var captionQuit = action.StartsWith("CaptionQuit", StringComparison.Ordinal);
         var quitting = captionQuit || action == "QuitDiscard";
         var fixture = Directory.CreateTempSubdirectory("nodedir-close-");
-        var window = new MainWindow
+        var preferences = new WatchFolderPlaceholderPreferences(AutosaveDelaySeconds: 4);
+        var window = new MainWindow(preferences)
         {
             ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
             Left = -10000, Top = -10000
@@ -706,9 +716,9 @@ public sealed class ProjectTests
 
                     if (autosave)
                     {
-                        // Keep the modal dispatcher running past the two-second autosave delay.
+                        // Let a real autosave tick become due while the decision is pending.
                         var elapsed = Stopwatch.StartNew();
-                        PumpUntil(() => elapsed.Elapsed >= TimeSpan.FromSeconds(2.2), TimeSpan.FromSeconds(3));
+                        PumpUntil(() => elapsed.Elapsed >= TimeSpan.FromSeconds(preferences.AutosaveDelaySeconds + 0.15), TimeSpan.FromSeconds(5));
                         whileConfirming = File.ReadAllBytes(path);
                     }
 
@@ -757,9 +767,12 @@ public sealed class ProjectTests
             {
                 Assert.Equal(original, whileConfirming);
                 if (closes)
+                {
+                    window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
                     Assert.Equal(original, File.ReadAllBytes(path));
+                }
                 else
-                    PumpUntil(() => ProjectFile.Load(path).Graph.Nodes.Count == 2, TimeSpan.FromSeconds(3));
+                    PumpUntil(() => ProjectFile.Load(path).Graph.Nodes.Count == 2, TimeSpan.FromSeconds(1));
             }
             else
                 Assert.Equal(savedNodes, ProjectFile.Load(path).Graph.Nodes.Count);

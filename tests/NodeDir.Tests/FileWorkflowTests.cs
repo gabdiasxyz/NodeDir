@@ -1034,14 +1034,14 @@ public class FileWorkflowTests
     public void WatchPreviewCarriesPlaceholdersThroughCopyAndRenameBesideAnIdenticalRealName()
     {
         using var fixture = new FolderFixture();
-        var original = fixture.File("input", "NEW_FILE.txt", "real file");
+        var original = fixture.File("input", "TEXT.txt", "real file");
         var graph = new GraphData([Node("watch-folder", "input"), Node("filter-by-extension", ".txt"), Node("copy", "output"),
             new("rename", 0, 0, new() { ["value"] = "^.+$", ["replacement"] = "renamed" })],
             [new(0, 1, "files", "files"), new(1, 2, "files", "files"), new(2, 3, "files", "files")]);
         var results = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root);
-        Assert.Equal(new[] { "NEWFILE.png", "NEW_FILE.exe", "NEW_FILE.mp4", "NEW_FILE.txt", "NEW_FILE.pdf", "NEW_FILE.txt" },
+        Assert.Equal(new[] { "IMAGE.png", "PROGRAM.exe", "VIDEO.mp4", "AUDIO.mp3", "TEXT.txt", "CODE.cpp", "DOCS.pdf", "ARCHIVE.zip", "TEXT.txt" },
             results[0].Files.Select(Path.GetFileName));
-        Assert.Equal(new[] { "NEW_FILE.txt", "NEW_FILE.txt" }, results[2].Files.Select(Path.GetFileName));
+        Assert.Equal(new[] { "TEXT.txt", "TEXT.txt" }, results[2].Files.Select(Path.GetFileName));
         Assert.Equal(new[] { "renamed.txt", "renamed.txt" }, results[3].Files.Select(Path.GetFileName));
         Assert.Equal("real file", File.ReadAllText(original));
         Assert.False(Directory.Exists(Path.Combine(fixture.Root, "output")));

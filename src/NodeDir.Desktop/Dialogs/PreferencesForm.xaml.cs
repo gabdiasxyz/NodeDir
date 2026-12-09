@@ -11,6 +11,8 @@ internal sealed partial class PreferencesForm : UserControl
     {
         ValidationError.Text = message;
         ValidationError.Visibility = Visibility.Visible;
+        Pages.SelectedItem = field == UndoDepth ? ProjectPage : ApplicationPage;
+        Pages.UpdateLayout();
         field.Focus();
         field.SelectAll();
     }

@@ -17,7 +17,7 @@ public partial class MainWindow : Window
 {
     private WorkflowGraph _graph => _active?.Canvas ?? _emptyGraph;
     private readonly WorkflowGraph _emptyGraph = new();
-    private readonly DispatcherTimer _refresh = new() { Interval = TimeSpan.FromMilliseconds(420) };
+    private readonly DispatcherTimer _refresh = new();
     private readonly PreviewRunner _previewRunner = new();
     private readonly string _defaultFolder = WorkflowRunner.DefaultFolder;
     private IReadOnlyDictionary<NodeCard, NodeResult> _results = new Dictionary<NodeCard, NodeResult>();
@@ -72,6 +72,7 @@ public partial class MainWindow : Window
         StartDragCommand = new EditorCommand(_ => StartDrag());
         FinishDragCommand = new EditorCommand(_ => FinishDrag());
         InitializeComponent();
+        ApplyTimingPreferences();
         Icon = WindowIcons.DefaultApplication;
         if (_runElevation.IsElevated)
             Title = "NodeDir (Administrator)";

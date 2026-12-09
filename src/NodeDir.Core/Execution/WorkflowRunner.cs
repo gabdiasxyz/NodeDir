@@ -12,7 +12,7 @@ namespace NodeDir.Core;
 /// </remarks>
 public static class WorkflowRunner
 {
-    public const string DefaultWatchPlaceholders = "NEWFILE.png, NEW_FILE.exe, NEW_FILE.mp4, NEW_FILE.txt, NEW_FILE.pdf";
+    public const string DefaultWatchPlaceholders = "IMAGE.png, PROGRAM.exe, VIDEO.mp4, AUDIO.mp3, TEXT.txt, CODE.cpp, DOCS.pdf, ARCHIVE.zip";
 
     public static string DefaultFolder => Path.GetPathRoot(Environment.SystemDirectory) ?? Path.GetFullPath("/");
 

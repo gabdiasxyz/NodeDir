@@ -68,7 +68,7 @@ public partial class MainWindow
             case "Preferences": ShowPreferences(); break;
             case "Hotkeys": ShowHotkeys(); break;
             case "PropertyReference": new PropertyReferenceWindow(this).ShowDialog(); break;
-            case "About": MessageDialog.Inform(this, "About NodeDir", "NodeDir version 0.0.048"); break;
+            case "About": MessageDialog.Inform(this, "About NodeDir", "NodeDir version 0.0.049"); break;
         }
     }
 
@@ -113,6 +113,12 @@ public partial class MainWindow
         ExecuteAction(action);
     }
 
+    private void ApplyTimingPreferences()
+    {
+        _autosave.Interval = TimeSpan.FromSeconds(_watchFolderPlaceholderPreferences.AutosaveDelaySeconds);
+        _refresh.Interval = TimeSpan.FromMilliseconds(_watchFolderPlaceholderPreferences.AutoPreviewDelayMilliseconds);
+    }
+
     private void ShowPreferences()
     {
         var tab = _active;
@@ -125,12 +131,16 @@ public partial class MainWindow
         form.ProjectOptions.IsEnabled = tab is not null;
         if (_runElevation.IsElevated)
         {
-            form.ProjectScope.Text = "Applies to the current project. Preview and Autosave are unavailable in the administrator editor.";
             form.AutoPreview.IsEnabled = form.Autosave.IsEnabled = false;
+            form.AutoPreview.ToolTip = form.Autosave.ToolTip = "Unavailable in the administrator editor.";
+            ToolTipService.SetShowOnDisabled(form.AutoPreview, true);
+            ToolTipService.SetShowOnDisabled(form.Autosave, true);
         }
         form.UndoDepth.Text = _undoDepth.ToString();
         form.PlaceholderFiles.Text = _watchFolderPlaceholderPreferences.WatchFolderPlaceholders;
         form.DebugCache.Text = _watchFolderPlaceholderPreferences.MaxDebugCacheMiB.ToString();
+        form.AutosaveDelay.Text = _watchFolderPlaceholderPreferences.AutosaveDelaySeconds.ToString();
+        form.AutoPreviewDelay.Text = _watchFolderPlaceholderPreferences.AutoPreviewDelayMilliseconds.ToString();
         var preferences = _watchFolderPlaceholderPreferences;
         var depth = _undoDepth;
         var dialog = new SettingsDialog(this, "Project Preferences", form, 510, primary: "Save",
@@ -140,10 +150,15 @@ public partial class MainWindow
 
         if (preferences != _watchFolderPlaceholderPreferences)
         {
+            var placeholdersChanged = preferences.WatchFolderPlaceholders != _watchFolderPlaceholderPreferences.WatchFolderPlaceholders;
             _watchFolderPlaceholderPreferences = preferences;
-            InvalidatePreview();
-            QueueAutomaticPreview();
-            ShowPreview();
+            ApplyTimingPreferences();
+            if (placeholdersChanged)
+            {
+                InvalidatePreview();
+                QueueAutomaticPreview();
+                ShowPreview();
+            }
         }
         SetUndoDepth(depth);
         options = new ProjectOptions(form.Autosave.IsChecked == true, form.AutoPreview.IsChecked == true,
@@ -167,11 +182,23 @@ public partial class MainWindow
                 form.ShowError("Enter a positive whole number for Max Debug Cache (MiB).", form.DebugCache);
                 return false;
             }
+            if (!int.TryParse(form.AutosaveDelay.Text, out var autosaveDelay) || !WatchFolderPlaceholderPreferences.IsAutosaveDelayValid(autosaveDelay))
+            {
+                form.ShowError("Enter an Autosave delay from 1 to 120 seconds.", form.AutosaveDelay);
+                return false;
+            }
+            if (!int.TryParse(form.AutoPreviewDelay.Text, out var previewDelay) || !WatchFolderPlaceholderPreferences.IsAutoPreviewDelayValid(previewDelay))
+            {
+                form.ShowError("Enter an Auto Preview delay from 100 to 5000 ms.", form.AutoPreviewDelay);
+                return false;
+            }
             try
             {
-                preferences = new(WatchWorkflow.NormalizePlaceholders(form.PlaceholderFiles.Text), cacheMiB);
-                if (preferences != _watchFolderPlaceholderPreferences)
-                    preferences.Save();
+                var candidate = new WatchFolderPlaceholderPreferences(WatchWorkflow.NormalizePlaceholders(form.PlaceholderFiles.Text),
+                    cacheMiB, autosaveDelay, previewDelay);
+                if (candidate != _watchFolderPlaceholderPreferences)
+                    candidate.Save();
+                preferences = candidate;
                 return true;
             }
             catch (Exception problem) when (IsDocumentError(problem))
