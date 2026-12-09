@@ -7,10 +7,12 @@
   <ItemGroup>
     <PackageReference Include="Nodify" Version="7.3.0" />
     <InternalsVisibleTo Include="NodeDir.Desktop.Tests" />
+    <Resource Include="Assets\NodeDir.ico" />
   </ItemGroup>
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
+    <ApplicationIcon>Assets\NodeDir.ico</ApplicationIcon>
     <TargetFramework>net10.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>

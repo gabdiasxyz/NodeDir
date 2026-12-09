@@ -72,13 +72,11 @@ public partial class MainWindow : Window
         StartDragCommand = new EditorCommand(_ => StartDrag());
         FinishDragCommand = new EditorCommand(_ => FinishDrag());
         InitializeComponent();
+        Icon = WindowIcons.DefaultApplication;
         if (_runElevation.IsElevated)
             Title = "NodeDir (Administrator)";
         ConfigureRunOptions();
-        CaptionIcon.SetBinding(Image.SourceProperty, new Binding(nameof(Icon))
-        {
-            Source = this, TargetNullValue = WindowIcons.DefaultApplication
-        });
+        CaptionIcon.Source = WindowIcons.Caption;
         Editor.AddHandler(LostKeyboardFocusEvent, new KeyboardFocusChangedEventHandler(EndTextEdit), handledEventsToo: true);
         ConfigurePendingWires();
         ConfigureNodePalette();

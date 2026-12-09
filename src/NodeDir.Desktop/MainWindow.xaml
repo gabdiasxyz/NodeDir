@@ -185,14 +185,15 @@
             </Style>
 
             <DataTemplate x:Key="GraphNode">
-                <Border Width="{Binding Width, Mode=OneWay}" CornerRadius="6" Background="{StaticResource Surface}" BorderThickness="1.125"
+                <Border x:Name="GraphNodeFrame" Width="{Binding Width, Mode=OneWay}" CornerRadius="6"
+                        Background="{StaticResource GraphNodeSurface}" BorderThickness="1.125"
                         UseLayoutRounding="False" SnapsToDevicePixels="False">
                     <Border.Style>
                         <Style TargetType="Border">
-                            <Setter Property="BorderBrush" Value="{StaticResource Frame}" />
+                            <Setter Property="BorderBrush" Value="{StaticResource GraphNodeOutline}" />
                             <Style.Triggers>
                                 <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=nodify:ItemContainer}}" Value="True">
-                                    <Setter Property="BorderBrush" Value="#BEBEBE" />
+                                    <Setter Property="BorderBrush" Value="{StaticResource GraphNodeSelectedOutline}" />
                                 </DataTrigger>
                             </Style.Triggers>
                         </Style>

@@ -11,6 +11,9 @@
     <SolidColorBrush x:Key="SurfaceHover" Color="#2C2C2C" />
     <SolidColorBrush x:Key="Line" Color="#454545" />
     <SolidColorBrush x:Key="Frame" Color="#555555" />
+    <SolidColorBrush x:Key="GraphNodeSurface" Color="#1C1C1C" />
+    <SolidColorBrush x:Key="GraphNodeOutline" Color="#343434" />
+    <SolidColorBrush x:Key="GraphNodeSelectedOutline" Color="#BEBEBE" />
     <SolidColorBrush x:Key="Muted" Color="#AAAAAA" />
     <BooleanToVisibilityConverter x:Key="ShowWhenTrue" />
     <local:PortBrushConverter x:Key="PortBrush" />
@@ -19,9 +22,9 @@
         <DrawingBrush.Drawing>
             <DrawingGroup>
                 <GeometryDrawing Brush="{StaticResource SurfaceRecessed}" Geometry="M0,0 H20 V20 H0 Z" />
-                <GeometryDrawing Brush="#282828">
+                <GeometryDrawing Brush="#222222">
                     <GeometryDrawing.Geometry>
-                        <EllipseGeometry Center="1,1" RadiusX="0.8" RadiusY="0.8" />
+                        <EllipseGeometry Center="1,1" RadiusX="0.7" RadiusY="0.7" />
                     </GeometryDrawing.Geometry>
                 </GeometryDrawing>
             </DrawingGroup>
@@ -157,7 +160,20 @@
     </Style>
     <DataTemplate x:Key="PendingGraphLink">
         <nodify:PendingConnection IsHitTestVisible="False"
-                                  Stroke="{Binding Source.DisplayType, RelativeSource={RelativeSource Self}, Converter={StaticResource PortBrush}, FallbackValue=#BEBEBE}" />
+                                  Stroke="{Binding Source.DisplayType, RelativeSource={RelativeSource Self}, Converter={StaticResource PortBrush}, FallbackValue=#BEBEBE}">
+            <nodify:PendingConnection.Template>
+                <ControlTemplate TargetType="nodify:PendingConnection">
+                    <Canvas>
+                        <!-- Offset only the painted wire, to the middle of the 13-DIP port's ring. -->
+                        <nodify:Connection Source="{TemplateBinding SourceAnchor}" Target="{TemplateBinding TargetAnchor}"
+                                           Direction="{TemplateBinding Direction}" Stroke="{TemplateBinding Stroke}"
+                                           StrokeThickness="2.5" StrokeDashArray="1.5 1.8" StrokeDashCap="Round"
+                                           Spacing="0" ArrowEnds="None" SourceOffsetMode="Static" SourceOffset="5.5,0"
+                                           TargetOffsetMode="None" />
+                    </Canvas>
+                </ControlTemplate>
+            </nodify:PendingConnection.Template>
+        </nodify:PendingConnection>
     </DataTemplate>
     <DataTemplate x:Key="GraphLink">
         <nodify:Connection Source="{Binding From.Anchor}" Target="{Binding To.Anchor}" nodify:BaseConnection.IsSelectable="True"

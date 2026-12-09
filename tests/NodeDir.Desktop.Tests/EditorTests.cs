@@ -1936,7 +1936,7 @@ public sealed class EditorTests(ITestOutputHelper output)
             var frame = Assert.IsType<Border>(window.FindName("RunSplitFrame"));
             Assert.Equal(primary, Assert.IsType<SolidColorBrush>(frame.Background).Color);
             var card = Assert.IsType<Border>(Assert.IsType<DataTemplate>(window.FindResource("GraphNode")).LoadContent());
-            Assert.Equal(primary, Assert.IsType<SolidColorBrush>(card.Background).Color);
+            Assert.Same(window.FindResource("GraphNodeSurface"), card.Background);
             Assert.Equal(new Thickness(1.125), card.BorderThickness);
             canvas.Measure(new Size(800, 500));
             canvas.Arrange(new Rect(0, 0, 800, 500));
@@ -3783,6 +3783,19 @@ public sealed class EditorTests(ITestOutputHelper output)
             Assert.True(output.IsPendingConnection);
             Assert.True(pending.IsVisible);
             Assert.False(editor.IsMouseCaptureWithin);
+            pending.TargetAnchor = pending.SourceAnchor + new Vector(100, -40);
+            window.UpdateLayout();
+            var looseWire = Assert.Single(VisualDescendants(pending).OfType<Nodify.Connection>());
+            var bitmap = new RenderTargetBitmap((int)Math.Ceiling(editor.ActualWidth), (int)Math.Ceiling(editor.ActualHeight), 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(editor);
+            Assert.Equal(output.Anchor, pending.SourceAnchor);
+            Assert.Equal(1, looseWire.Opacity);
+            Assert.Equal(new[] { 1.5, 1.8 }, looseWire.StrokeDashArray.ToArray());
+            Assert.Equal(PenLineCap.Round, looseWire.StrokeDashCap);
+            var expectedStart = pending.SourceAnchor + new Vector(5.5, 0);
+            var bounds = looseWire.RenderedGeometry.Bounds;
+            Assert.InRange(Math.Abs(bounds.Left - expectedStart.X), 0, 0.01);
+            Assert.InRange(Math.Abs(bounds.Bottom - expectedStart.Y), 0, 0.01);
             ClickCanvas(wrongType);
             Assert.True(output.IsPendingConnection);
             Assert.Empty(graph.Links);
@@ -6672,6 +6685,49 @@ public sealed class EditorTests(ITestOutputHelper output)
     });
 
     [Fact]
+    public Task BranchedCanvasKeepsNodeSelectionDistinctWithoutMovingConnectors() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var folder = graph.Add(NodeKind.GoTo);
+            var copy = graph.Add(NodeKind.Copy);
+            var filter = graph.Add(NodeKind.FilterByExtension);
+            var variable = graph.Add(NodeKind.Variable);
+            Assert.True(graph.Connect(folder.Output, copy.Input));
+            Assert.True(graph.Connect(folder.Output, filter.Input));
+            Assert.True(graph.Connect(variable.Output, filter.ValuePort));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            window.Show();
+            PumpUntil(window.Dispatcher, () => graph.Nodes.All(node => editor.ItemContainerGenerator.ContainerFromItem(node) is ItemContainer));
+            window.UpdateLayout();
+
+            Border Frame(NodeCard node) => Assert.Single(VisualDescendants(
+                Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(node)))
+                .OfType<Border>(), border => border.Name == "GraphNodeFrame");
+            var frame = Frame(filter);
+            var idle = Assert.IsType<SolidColorBrush>(frame.BorderBrush).Color;
+            var fill = Assert.IsType<SolidColorBrush>(frame.Background).Color;
+            var grid = Assert.IsType<DrawingBrush>(Assert.IsType<Grid>(editor.Parent).Background);
+            var dots = Assert.IsType<SolidColorBrush>(Assert.IsType<GeometryDrawing>(Assert.IsType<DrawingGroup>(grid.Drawing).Children[1]).Brush).Color;
+            Assert.True(dots.R < idle.R);
+            Assert.True(fill.R < idle.R);
+            var anchor = filter.ValuePort.Anchor;
+            var bounds = frame.RenderSize;
+            editor.SelectedItem = filter;
+            window.UpdateLayout();
+            var selected = Assert.IsType<SolidColorBrush>(frame.BorderBrush).Color;
+            Assert.True(selected.R > idle.R);
+            Assert.Equal(idle, Assert.IsType<SolidColorBrush>(Frame(copy).BorderBrush).Color);
+            Assert.Equal(bounds, frame.RenderSize);
+            Assert.Equal(anchor, filter.ValuePort.Anchor);
+            Assert.Equal(3, graph.Links.Count);
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
     public Task SelectedNodeKeepsKeyboardFocusWithoutAnExtraFocusOutline() => RunOnSta(() =>
     {
         var window = new MainWindow();
@@ -6840,10 +6896,25 @@ public sealed class EditorTests(ITestOutputHelper output)
                     Assert.Equal(Colors.Transparent, Assert.IsType<SolidColorBrush>(dialog.Background).Color);
                     Assert.Equal(Color.FromRgb(28, 28, 28), Assert.IsType<SolidColorBrush>(surface.Background).Color);
                     var caption = Assert.IsType<DialogCaption>(dialog.FindName("Caption"));
-                    Assert.NotNull(Assert.IsType<Image>(caption.FindName("ApplicationIcon")).Source);
+                    var icon = Assert.IsAssignableFrom<BitmapFrame>(window.Icon);
+                    Assert.Contains(icon.Decoder.Frames, frame => frame.PixelWidth == 16 && frame.PixelHeight == 16);
+                    Assert.Contains(icon.Decoder.Frames, frame => frame.PixelWidth == 256 && frame.PixelHeight == 256);
+                    var vector = Assert.IsType<DrawingImage>(Assert.IsType<Image>(window.FindName("CaptionIcon")).Source);
+                    Assert.Same(vector, Assert.IsType<Image>(caption.FindName("ApplicationIcon")).Source);
+                    foreach (var pixels in new[] { 16, 20 })
+                    {
+                        var visual = new DrawingVisual();
+                        using (var context = visual.RenderOpen())
+                            context.DrawImage(vector, new Rect(0, 0, pixels, pixels));
+                        var bitmap = new RenderTargetBitmap(pixels, pixels, 96, 96, PixelFormats.Pbgra32);
+                        bitmap.Render(visual);
+                        var bytes = new byte[pixels * pixels * 4];
+                        bitmap.CopyPixels(bytes, pixels * 4, 0);
+                        Assert.Contains(Enumerable.Range(0, pixels * pixels), index => bytes[index * 4 + 3] is > 0 and < 255);
+                    }
                     Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(caption.FindName("TitleText")).FontWeight);
                     var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
-                    Assert.Equal("NodeDir version 0.0.046", message.Text);
+                    Assert.Equal("NodeDir version 0.0.047", message.Text);
                     Assert.Equal(FontWeights.Normal, message.FontWeight);
                     var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
                     Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);
@@ -6926,7 +6997,8 @@ public sealed class EditorTests(ITestOutputHelper output)
                     Assert.False(surface.UseLayoutRounding);
                     Assert.Equal(Color.FromRgb(85, 85, 85), Assert.IsType<SolidColorBrush>(surface.BorderBrush).Color);
                     Assert.Equal(Color.FromRgb(28, 28, 28), Assert.IsType<SolidColorBrush>(surface.Background).Color);
-                    Assert.Same(owner.Icon ?? WindowIcons.DefaultApplication, Assert.Single(VisualDescendants(surface).OfType<Image>()).Source);
+                    Assert.Same(owner.Icon ?? WindowIcons.DefaultApplication, dialog.Icon);
+                    Assert.Same(WindowIcons.Caption, Assert.Single(VisualDescendants(surface).OfType<Image>()).Source);
                     var close = Assert.Single(VisualDescendants(surface).OfType<Button>(), button => AutomationName(button) == "Close");
                     Assert.Same(close.FindResource("WindowCloseButton"), close.Style);
                     Assert.NotNull(close.InputHitTest(new Point(close.ActualWidth / 2, close.ActualHeight / 2)));

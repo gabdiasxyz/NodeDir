@@ -1,26 +1,44 @@
-using System.Runtime.InteropServices;
 using System.Windows;
-using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
 namespace NodeDir.Desktop;
 
 internal static class WindowIcons
 {
-    private static readonly Lazy<BitmapSource?> DefaultIcon = new(LoadDefaultIcon);
-    internal static BitmapSource? DefaultApplication => DefaultIcon.Value;
+    // WPF consults the frame's dispatcher-bound decoder to choose the native icon size.
+    [ThreadStatic]
+    private static BitmapFrame? _defaultIcon;
 
-    private static BitmapSource? LoadDefaultIcon()
+    internal static BitmapFrame DefaultApplication => _defaultIcon ??= LoadDefaultIcon();
+    internal static DrawingImage Caption { get; } = CreateCaptionIcon();
+
+    private static DrawingImage CreateCaptionIcon()
     {
-        // IDI_APPLICATION is shared by Windows; the returned handle is not owned by NodeDir.
-        var handle = LoadIcon(0, 32512);
-        if (handle == 0)
-            return null;
-        var image = Imaging.CreateBitmapSourceFromHIcon(handle, Int32Rect.Empty, BitmapSizeOptions.FromWidthAndHeight(16, 16));
+        // Match Assets/NodeDir.svg. Keep the original view box and render at the caption's DPI.
+        var drawing = new DrawingGroup();
+        using (var context = drawing.Open())
+        {
+            context.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, 256, 256));
+            var wire = new Pen(Brushes.White, 13) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+            context.DrawGeometry(null, wire,
+                Geometry.Parse("M58 87v83M86 59h57a56 56 0 0 1 56 56v55"));
+            var ring = new Pen(Brushes.White, 16);
+            context.DrawEllipse(null, ring, new Point(58, 59), 28, 28);
+            context.DrawEllipse(null, ring, new Point(58, 198), 28, 28);
+            context.DrawEllipse(null, ring, new Point(199, 198), 28, 28);
+        }
+        var image = new DrawingImage(drawing);
         image.Freeze();
         return image;
     }
 
-    [DllImport("user32.dll", EntryPoint = "LoadIconW", ExactSpelling = true)]
-    private static extern nint LoadIcon(nint instance, nint name);
+    private static BitmapFrame LoadDefaultIcon()
+    {
+        var uri = new Uri("pack://application:,,,/NodeDir.Desktop;component/Assets/NodeDir.ico");
+        using var stream = Application.GetResourceStream(uri).Stream;
+        var image = BitmapFrame.Create(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
+        image.Freeze();
+        return image;
+    }
 }
