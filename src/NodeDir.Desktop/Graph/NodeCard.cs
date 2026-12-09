@@ -14,6 +14,9 @@ public static class NodeKind
 
 public sealed class NodeCard : INotifyPropertyChanged
 {
+    private const double DefaultWidth = 192, MaxWidth = 768;
+    private double _committedWidth = DefaultWidth;
+    private double? _widthPreview;
     private PortType _variableType = PortType.String;
     private Dictionary<string, NodeField> _fields = new();
     private readonly bool _hasConfigurablePorts;
@@ -23,6 +26,8 @@ public sealed class NodeCard : INotifyPropertyChanged
     internal NodeCard(SavedNode node, WorkflowGraph? network)
     {
         Definition = GraphPorts.Describe(node);
+        if (node.Width is double width && double.IsFinite(width))
+            _committedWidth = Math.Clamp(width, DefaultWidth, MaxWidth);
         Network = network;
         TemplateId = network is null ? null : node.TemplateId;
         Boundary = node.Port;
@@ -42,6 +47,32 @@ public sealed class NodeCard : INotifyPropertyChanged
 
     internal Guid HistoryId { get; set; } = Guid.NewGuid();
     public NodeDefinition Definition { get; }
+    public double Width => _widthPreview ?? _committedWidth;
+
+    internal void PreviewWidth(double width)
+    {
+        if (double.IsFinite(width))
+            SetWidthPreview(Math.Clamp(width, DefaultWidth, MaxWidth));
+    }
+
+    internal void CancelWidthPreview() => SetWidthPreview(null);
+
+    internal bool CommitWidthPreview()
+    {
+        var changed = Width != _committedWidth;
+        _committedWidth = Width;
+        _widthPreview = null;
+        return changed;
+    }
+
+    private void SetWidthPreview(double? width)
+    {
+        var before = Width;
+        _widthPreview = width;
+        if (Width != before)
+            PropertyChanged?.Invoke(this, new(nameof(Width)));
+    }
+
     public WorkflowGraph? Network { get; }
     public string? TemplateId { get; }
     public string IconId => SubnetTemplate.PaletteIconId(TemplateId) ?? Definition.Id;
@@ -172,7 +203,7 @@ public sealed class NodeCard : INotifyPropertyChanged
 
     internal SavedNode CaptureNode() => new(Definition.Id, Location.X, Location.Y, CaptureParameters(), VariableType, EncodedFolderPath,
         Network is null ? null : Definition.Name, Network?.CaptureData(), Boundary, TemplateId, LoopId)
-        { LegacySplitExpressionInput = LegacySplitExpressionInput,
+        { LegacySplitExpressionInput = LegacySplitExpressionInput, Width = _committedWidth == DefaultWidth ? null : _committedWidth,
             BuildStringInputOrder = HasDynamicInputs ? BuildStringNode.ExplicitOrder(BuildStringInputIndices().ToArray()) : null };
     internal Dictionary<string, string> CaptureParameters() => Fields.ToDictionary(field => field.Definition.Id, field => field.Value);
     internal void SetParameters(IReadOnlyDictionary<string, string> values)
@@ -218,9 +249,13 @@ public sealed class NodeField(NodeCard node, NodeParameter definition, NodePort?
     private string _value = definition.DefaultValue;
     public NodeParameter Definition { get; private set; } = definition;
     public bool HasChoices => Definition.Choices is not null;
-    public IReadOnlyList<string>? DisplayChoices => node.Definition.Id == RunToolNode.Id && Definition.Id == RunToolNode.OutputKind
-        ? ["Original", "File", "Folder"]
-        : Definition.Choices;
+    public IReadOnlyList<string>? DisplayChoices => (node.Definition.Id, node.TemplateId, Definition.Id) switch
+    {
+        (RunToolNode.Id, _, RunToolNode.OutputKind) => ["Original", "File", "Folder"],
+        (_, "transcribe-audio", "format") when Definition.Choices is { } choices =>
+            choices.Select(choice => choice is "txt" or "srt" ? "." + choice : choice).ToArray(),
+        _ => Definition.Choices
+    };
     public string DisplayLabel => Definition.Label.ToUpperInvariant();
     public Func<string, Task<IReadOnlyList<string>>>? SuggestionSource { get; } = ParameterSuggestionSources.Resolve(definition.SuggestionSourceId);
     public bool ShowsConnector => Definition.Connectable || input is not null;

@@ -8,7 +8,7 @@
         "network": {
           "nodes": [
             {"kind": "input", "x": 0, "y": 0, "parameters": {}, "port": {"id": "files", "label": "Files in", "type": "Files"}},
-            {"kind": "input", "x": 0, "y": 120, "parameters": {}, "port": {"id": "output-folder", "label": "Output folder (separate from sources)", "type": "String", "parameter": {"id": "output-folder", "label": "Output folder (separate from sources)", "type": "String", "defaultValue": "", "isFolder": true}}},
+            {"kind": "input", "x": 0, "y": 120, "parameters": {}, "port": {"id": "output-folder", "label": "Output folder", "type": "String", "parameter": {"id": "output-folder", "label": "Output folder", "type": "String", "defaultValue": "", "isFolder": true}}},
             {"kind": "read-property", "x": 260, "y": 0, "parameters": {"value": "Stem", "attribute": "SourceName", "type": "String", "raw-path": "true"}},
             {"kind": "build-path", "x": 260, "y": 120, "parameters": {"base": "", "relative": ""}},
             {"kind": "build-string", "x": 530, "y": 120, "parameters": {"value": "{InputA}/{######}-change-colorspace-image-{InputB}.tiff", "input-a": "", "input-a-type": "String", "input-b": "", "input-b-type": "String"}},

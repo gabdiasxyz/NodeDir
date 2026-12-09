@@ -8,7 +8,7 @@
         "network": {
           "nodes": [
             {"kind": "input", "x": 0, "y": 0, "parameters": {}, "port": {"id": "source", "label": "PDF in", "type": "Files"}},
-            {"kind": "input", "x": 0, "y": 170, "parameters": {}, "port": {"id": "destination", "label": "Text file path (absolute)", "type": "String", "parameter": {"id": "destination", "label": "Text file path (absolute)", "type": "String", "defaultValue": ""}}},
+            {"kind": "input", "x": 0, "y": 170, "parameters": {}, "port": {"id": "destination", "label": "Absolute TXT path", "type": "String", "parameter": {"id": "destination", "label": "Absolute TXT path", "type": "String", "defaultValue": ""}}},
             {"kind": "filter-by-extension", "x": 240, "y": 0, "parameters": {"value": ".pdf"}},
             {"kind": "run-tool", "x": 520, "y": 0, "parameters": {"expression": "pdftotext.exe -enc UTF-8 {FilesIn} {InputA}", "use-shell": "false", "output-kind": "file", "output-path": "", "input-a": "", "input-a-type": "String"}},
             {"kind": "output", "x": 850, "y": 0, "parameters": {}, "port": {"id": "result", "label": "Text file", "type": "Files"}}

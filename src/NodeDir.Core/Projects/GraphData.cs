@@ -10,6 +10,9 @@ public sealed record SavedNode(string Kind, double X, double Y, Dictionary<strin
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public int[]? BuildStringInputOrder { get; init; }
 
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public double? Width { get; init; }
+
     // In-memory compatibility mode for a saved project that predates the Boolean input.
     [System.Text.Json.Serialization.JsonIgnore]
     internal bool LegacySplitExpressionInput { get; init; }

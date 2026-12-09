@@ -8,7 +8,7 @@
         "network": {
           "nodes": [
             {"kind": "input", "x": 0, "y": 0, "parameters": {}, "port": {"id": "files", "label": "Files in", "type": "Files"}},
-            {"kind": "input", "x": 0, "y": 120, "parameters": {}, "port": {"id": "output-folder", "label": "Output folder (separate from sources)", "type": "String", "parameter": {"id": "output-folder", "label": "Output folder (separate from sources)", "type": "String", "defaultValue": "", "isFolder": true}}},
+            {"kind": "input", "x": 0, "y": 120, "parameters": {}, "port": {"id": "output-folder", "label": "Output folder", "type": "String", "parameter": {"id": "output-folder", "label": "Output folder", "type": "String", "defaultValue": "", "isFolder": true}}},
             {"kind": "input", "x": 0, "y": 240, "parameters": {}, "port": {"id": "width", "label": "Width (px)", "type": "Number", "parameter": {"id": "width", "label": "Width (px)", "type": "Number", "defaultValue": "1024"}}},
             {"kind": "input", "x": 0, "y": 360, "parameters": {}, "port": {"id": "height", "label": "Height (px)", "type": "Number", "parameter": {"id": "height", "label": "Height (px)", "type": "Number", "defaultValue": "1024"}}},
             {"kind": "input", "x": 0, "y": 480, "parameters": {}, "port": {"id": "preserve-aspect", "label": "Preserve aspect ratio", "type": "Boolean", "parameter": {"id": "preserve-aspect", "label": "Preserve aspect ratio", "type": "Boolean", "defaultValue": "true"}}},

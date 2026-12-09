@@ -8,11 +8,11 @@
         "network": {
           "nodes": [
             {"kind": "input", "x": 0, "y": 0, "parameters": {}, "port": {"id": "files", "label": "Files in", "type": "Files"}},
-            {"kind": "input", "x": 0, "y": 120, "parameters": {}, "port": {"id": "output-folder", "label": "Output folder (separate from sources)", "type": "String", "parameter": {"id": "output-folder", "label": "Output folder (separate from sources)", "type": "String", "defaultValue": "", "isFolder": true}}},
-            {"kind": "input", "x": 0, "y": 240, "parameters": {}, "port": {"id": "left", "label": "Left margin (whole px)", "type": "Number", "parameter": {"id": "left", "label": "Left margin (whole px)", "type": "Number", "defaultValue": "0"}}},
-            {"kind": "input", "x": 0, "y": 360, "parameters": {}, "port": {"id": "top", "label": "Top margin (whole px)", "type": "Number", "parameter": {"id": "top", "label": "Top margin (whole px)", "type": "Number", "defaultValue": "0"}}},
-            {"kind": "input", "x": 0, "y": 480, "parameters": {}, "port": {"id": "right", "label": "Right margin (whole px)", "type": "Number", "parameter": {"id": "right", "label": "Right margin (whole px)", "type": "Number", "defaultValue": "0"}}},
-            {"kind": "input", "x": 0, "y": 600, "parameters": {}, "port": {"id": "bottom", "label": "Bottom margin (whole px)", "type": "Number", "parameter": {"id": "bottom", "label": "Bottom margin (whole px)", "type": "Number", "defaultValue": "0"}}},
+            {"kind": "input", "x": 0, "y": 120, "parameters": {}, "port": {"id": "output-folder", "label": "Output folder", "type": "String", "parameter": {"id": "output-folder", "label": "Output folder", "type": "String", "defaultValue": "", "isFolder": true}}},
+            {"kind": "input", "x": 0, "y": 240, "parameters": {}, "port": {"id": "left", "label": "Left (px)", "type": "Number", "parameter": {"id": "left", "label": "Left (px)", "type": "Number", "defaultValue": "0"}}},
+            {"kind": "input", "x": 0, "y": 360, "parameters": {}, "port": {"id": "top", "label": "Top (px)", "type": "Number", "parameter": {"id": "top", "label": "Top (px)", "type": "Number", "defaultValue": "0"}}},
+            {"kind": "input", "x": 0, "y": 480, "parameters": {}, "port": {"id": "right", "label": "Right (px)", "type": "Number", "parameter": {"id": "right", "label": "Right (px)", "type": "Number", "defaultValue": "0"}}},
+            {"kind": "input", "x": 0, "y": 600, "parameters": {}, "port": {"id": "bottom", "label": "Bottom (px)", "type": "Number", "parameter": {"id": "bottom", "label": "Bottom (px)", "type": "Number", "defaultValue": "0"}}},
             {"kind": "read-property", "x": 260, "y": 0, "parameters": {"value": "FileName", "attribute": "SourceName", "type": "String", "raw-path": "true"}},
             {"kind": "build-path", "x": 260, "y": 120, "parameters": {"base": "", "relative": ""}},
             {"kind": "build-string", "x": 530, "y": 120, "parameters": {"value": "{InputA}/{######}-crop-image-{InputB}", "input-a": "", "input-a-type": "String", "input-b": "", "input-b-type": "String"}},

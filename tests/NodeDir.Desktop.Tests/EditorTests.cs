@@ -4587,6 +4587,210 @@ public sealed class EditorTests(ITestOutputHelper output)
         Assert.Equal(new[] { GraphPorts.Input, GraphPorts.Output }, Assert.Single(folders, folder => folder.Name == "Subnet").Nodes.Select(node => node.Id));
     }
 
+    [Theory]
+    [InlineData(1.0)]
+    [InlineData(1.5)]
+    public Task NodeResizeTracksThePointerWithoutWaitingForLayout(double zoom) => RunOnSta(() =>
+    {
+        var drag = new NodeResizeFixture();
+        var window = drag.Window;
+        var folder = Directory.CreateTempSubdirectory("ndir-width-");
+        try
+        {
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var node = graph.Add("run-tool");
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            editor.ViewportZoom = zoom;
+            Assert.Equal(zoom, editor.ViewportZoom);
+            editor.ViewportLocation = new Point(81, -31);
+            var card = drag.Bind(node);
+            void Layout()
+            {
+                card.UpdateLayout();
+                Arrange(card);
+            }
+            var original = card.DesiredSize.Width;
+            drag.Start();
+            drag.Move(25 * zoom, thumbLocalChange: 25);
+            Assert.Equal(original + 25, node.Width, 1);
+            Assert.Equal(original, card.DesiredSize.Width, 1);
+            // WPF still sees the Thumb at its original location until the card is arranged.
+            drag.Move(60 * zoom, thumbLocalChange: 60);
+            Assert.Equal(original + 60, node.Width, 1);
+            Layout();
+            Assert.Equal(original + 60, card.DesiredSize.Width, 1);
+            drag.Move(78 * zoom, thumbLocalChange: 18);
+            Assert.Equal(original + 78, node.Width, 1);
+            drag.End(100 * zoom); // Release can bring the final movement without another delta.
+            Assert.Equal(original + 100, node.Width, 1);
+            Layout();
+            Assert.Equal(original + 100, card.DesiredSize.Width, 1);
+            drag.Start();
+            drag.Move(-40 * zoom, thumbLocalChange: -40);
+            Assert.Equal(original + 60, node.Width, 1);
+            drag.End(-80 * zoom, cancel: true);
+            Layout();
+            Assert.Equal(original + 100, card.DesiredSize.Width, 1);
+            var path = Path.Combine(folder.FullName, "resize.ndir");
+            Core.ProjectFile.Save(path, graph.CaptureData(), new(), folder.FullName);
+            var reopened = new WorkflowGraph();
+            Core.ProjectFile.Load(path).Graph.Insert(reopened, default);
+            Assert.Equal(original + 100, Assert.Single(reopened.Nodes).Width, 1);
+            ClickAction(window, "Undo");
+            var restored = Assert.Single(Assert.IsType<WorkflowGraph>(window.DataContext).Nodes);
+            var restoredCard = new ContentPresenter { Content = restored, ContentTemplate = card.ContentTemplate };
+            Arrange(restoredCard);
+            Assert.Equal(original, restoredCard.DesiredSize.Width, 1);
+            Assert.False(ActionItem(window, "Undo").IsEnabled);
+            ClickAction(window, "Redo");
+            Assert.Equal(original + 100, Assert.Single(Assert.IsType<WorkflowGraph>(window.DataContext).Nodes).Width, 1);
+        }
+        finally
+        {
+            drag.Cancel();
+            if (ActionItem(window, "Undo").IsEnabled)
+                ClickAction(window, "Undo");
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task NodeResizeAutosavesOnlyTheCommittedWidth(bool cancel) => RunOnSta(() =>
+    {
+        var drag = new NodeResizeFixture();
+        var window = drag.Window;
+        var folder = Directory.CreateTempSubdirectory("ndir-width-autosave-");
+        try
+        {
+            const double originalWidth = 230;
+            var path = Path.Combine(folder.FullName, "resize.ndir");
+            var graph = new WorkflowGraph();
+            var source = graph.Add(NodeKind.GoTo);
+            source.Value = folder.FullName;
+            var filter = graph.AddSaved(new SavedNode(NodeKind.FilterByExtension, 250, 0, new()) { Width = originalWidth }, default);
+            Assert.True(graph.Connect(source.Output, filter.Input));
+            ProjectFile.Save(path, graph, new(Autosave: true, AutomaticPreview: false));
+            window.OpenProject(path);
+            var current = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var node = current.Nodes[1];
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            drag.Bind(node);
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+            Assert.IsAssignableFrom<ICommand>(editor.DisconnectConnectorCommand).Execute(node.Input);
+            Assert.Empty(current.Links);
+            Assert.Single(ProjectFile.Load(path).Graph.Links);
+
+            drag.Start();
+            drag.Move(50, thumbLocalChange: 50);
+            Assert.Equal(originalWidth + 50, node.Width);
+            PumpUntil(window.Dispatcher, () => ProjectFile.Load(path).Graph.Links.Count == 0);
+            Assert.Equal(originalWidth, ProjectFile.Load(path).Graph.Nodes[1].Width);
+            Assert.Equal(originalWidth + 50, node.Width);
+
+            drag.End(70, cancel);
+            if (cancel)
+            {
+                Assert.Equal(originalWidth, node.Width);
+                Assert.Equal(originalWidth, ProjectFile.Load(path).Graph.Nodes[1].Width);
+                ClickAction(window, "Undo");
+                // Cancellation did not add an undo step ahead of the disconnect.
+                Assert.Single(Assert.IsType<WorkflowGraph>(window.DataContext).Links);
+            }
+            else
+            {
+                Assert.Equal(originalWidth + 70, node.Width);
+                PumpUntil(window.Dispatcher, () => ProjectFile.Load(path).Graph.Nodes[1].Width == originalWidth + 70);
+                Assert.Empty(ProjectFile.Load(path).Graph.Links);
+            }
+        }
+        finally
+        {
+            drag.Cancel();
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
+    private sealed class NodeResizeFixture
+    {
+        private Thumb? _handle;
+        private Point _pointer;
+        private bool _dragging;
+
+        public MainWindow Window { get; }
+
+        public NodeResizeFixture() => Window = new() { ResizePointerPosition = target =>
+        {
+            Assert.IsAssignableFrom<NodifyEditor>(target);
+            return _pointer;
+        } };
+
+        public ContentPresenter Bind(NodeCard node)
+        {
+            var card = new ContentPresenter { Content = node, ContentTemplate = Assert.IsType<DataTemplate>(Window.FindResource("GraphNode")) };
+            Arrange(card);
+            _handle = Assert.Single(VisualDescendants(card).OfType<Thumb>(), x => x.Name == "NodeResizeHandle");
+            Assert.Same(node, _handle.DataContext);
+            return card;
+        }
+
+        public void Start()
+        {
+            _pointer = new Point(230, 90);
+            _dragging = true;
+            _handle!.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
+        }
+
+        public void Move(double viewportOffset, double thumbLocalChange)
+        {
+            _pointer.X = 230 + viewportOffset;
+            _handle!.RaiseEvent(new DragDeltaEventArgs(thumbLocalChange, 0) { RoutedEvent = Thumb.DragDeltaEvent });
+        }
+
+        public void End(double viewportOffset, bool cancel = false)
+        {
+            _pointer.X = 230 + viewportOffset;
+            _dragging = false;
+            _handle!.RaiseEvent(new DragCompletedEventArgs(viewportOffset, 0, cancel) { RoutedEvent = Thumb.DragCompletedEvent });
+        }
+
+        public void Cancel()
+        {
+            if (_dragging)
+                End(0, cancel: true);
+        }
+    }
+
+    [Fact]
+    public Task LongCardLabelsWrapAtDefaultWidthInsteadOfShowingEllipses() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            const string name = "A deliberately long name for a custom processing subnet";
+            const string port = "A deliberately long label for the primary file input";
+            const string parameter = "A deliberately long label for this editable threshold parameter";
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var node = graph.AddSaved(new SavedNode("subnet", 0, 0, new(), Name: name, Network: new([
+                new("input", 0, 0, new(), Port: new("files", port, PortType.Files)),
+                new("input", 0, 0, new(), Port: new("value", parameter, PortType.String, new("value", parameter, PortType.String, ""))),
+                new("output", 0, 0, new(), Port: new("files", "Files", PortType.Files))], [])), default);
+            var card = new ContentPresenter { Content = node, ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
+            Arrange(card);
+            foreach (var text in new[] { name, port, parameter.ToUpperInvariant() })
+            {
+                var label = Assert.Single(VisualDescendants(card).OfType<TextBlock>(), label => label.Text == text);
+                Assert.Equal(TextTrimming.None, label.TextTrimming);
+                Assert.Equal(TextWrapping.Wrap, label.TextWrapping);
+                Assert.True(label.ActualHeight > label.FontSize * 2, text);
+            }
+        }
+        finally { window.Close(); }
+    });
+
     [Fact]
     public Task PaletteSearchIsGlobalFromAFolderAndMatchesOnlyNameOrDescription() => RunOnSta(() =>
     {
@@ -5318,6 +5522,16 @@ public sealed class EditorTests(ITestOutputHelper output)
                 var card = new ContentPresenter { Content = node, ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
                 Arrange(card);
                 Assert.Same(icon, Assert.Single(VisualDescendants(card).OfType<Image>()).Source);
+                if (id == "transcribe-audio")
+                {
+                    var format = Assert.Single(node.Fields, field => field.Definition.Id == "format");
+                    var picker = Assert.Single(VisualDescendants(card).OfType<ComboBox>(),
+                        box => box.Visibility == Visibility.Visible && box.DataContext == format);
+                    Assert.Equal(new[] { ".txt", ".srt" }, picker.Items.Cast<string>());
+                    Assert.Equal(".txt", picker.SelectedItem);
+                    picker.SelectedIndex = 1;
+                    Assert.Equal("srt", format.Value);
+                }
             }
         }
         finally { window.Close(); }
@@ -6608,7 +6822,7 @@ public sealed class EditorTests(ITestOutputHelper output)
                     Assert.NotNull(Assert.IsType<Image>(caption.FindName("ApplicationIcon")).Source);
                     Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(caption.FindName("TitleText")).FontWeight);
                     var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
-                    Assert.Equal("NodeDir version 0.0.044", message.Text);
+                    Assert.Equal("NodeDir version 0.0.045", message.Text);
                     Assert.Equal(FontWeights.Normal, message.FontWeight);
                     var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
                     Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);

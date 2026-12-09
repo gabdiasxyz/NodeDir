@@ -1,6 +1,7 @@
 using System.Collections.Specialized;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 
 namespace NodeDir.Desktop;
@@ -15,10 +16,12 @@ public partial class MainWindow
 
     public ICommand StartDragCommand { get; }
     public ICommand FinishDragCommand { get; }
+    internal Func<IInputElement, Point> ResizePointerPosition { get; init; } = Mouse.GetPosition;
 
     // Node IDs are only for matching the live view to reconstructed snapshots. They are not saved.
     private sealed record HistorySnapshot(GraphData Data, Guid[] NodeIds, Guid Revision, Guid ImportContext);
-    private sealed record DragEdit(HistorySnapshot? Before, (NodeCard Node, Point Location)[] Positions);
+    private sealed record DragEdit(HistorySnapshot? Before, (NodeCard Node, Point Location)[] Positions,
+        Thumb? ResizeHandle = null, NodeCard? ResizeNode = null, double WidthBefore = 0, double ResizeStartX = 0);
 
     private HistorySnapshot? CaptureEdit() => _undoDepth > 0 && _active is { } tab
         ? CaptureHistory(tab) : null;
@@ -186,12 +189,52 @@ public partial class MainWindow
     private void ResetEditGrouping()
     {
         _editingText = null;
+        _dragEdit?.ResizeNode?.CancelWidthPreview();
         _dragEdit = null;
+    }
+
+    private void NodeResizeStarted(object sender, DragStartedEventArgs e)
+    {
+        e.Handled = true;
+        if (_running || _switching || CloseEditsLocked || _active is null || _dragEdit is not null ||
+            sender is not Thumb { DataContext: NodeCard node } handle || !_graph.Nodes.Contains(node))
+            return;
+        _editingText = null;
+        _dragEdit = new(CaptureEdit(), [], handle, node, node.Width, ResizePointerGraphX());
+    }
+
+    // The Thumb moves as the card widens. Sample against the editor, not the Thumb's last layout.
+    private double ResizePointerGraphX() => Editor.ViewportLocation.X + ResizePointerPosition(Editor).X / Editor.ViewportZoom;
+
+    private void NodeResizeDelta(object sender, DragDeltaEventArgs e)
+    {
+        e.Handled = true;
+        if (_dragEdit is { ResizeNode: { } node } edit && ReferenceEquals(edit.ResizeHandle, sender) && _graph.Nodes.Contains(node))
+            node.PreviewWidth(edit.WidthBefore + (ResizePointerGraphX() - edit.ResizeStartX));
+    }
+
+    private void NodeResizeCompleted(object sender, DragCompletedEventArgs e)
+    {
+        e.Handled = true;
+        if (_dragEdit is not { ResizeNode: { } node } edit || !ReferenceEquals(edit.ResizeHandle, sender))
+            return;
+        _dragEdit = null;
+        if (e.Canceled || !_graph.Nodes.Contains(node))
+            node.CancelWidthPreview();
+        else
+        {
+            node.PreviewWidth(edit.WidthBefore + (ResizePointerGraphX() - edit.ResizeStartX));
+            if (node.CommitWidthPreview())
+            {
+                RecordEdit(edit.Before);
+                MarkDirty();
+            }
+        }
     }
 
     private void StartDrag()
     {
-        if (_running || _switching || _active is null)
+        if (_running || _switching || _active is null || _dragEdit is not null)
             return;
         _editingText = null;
         _dragEdit = new(CaptureEdit(), _graph.Nodes.Select(node => (node, node.Location)).ToArray());
@@ -199,6 +242,8 @@ public partial class MainWindow
 
     private void FinishDrag()
     {
+        if (_dragEdit?.ResizeHandle is not null)
+            return;
         var drag = _dragEdit;
         _dragEdit = null;
         if (drag is not null && drag.Positions.Any(position => position.Node.Location != position.Location))

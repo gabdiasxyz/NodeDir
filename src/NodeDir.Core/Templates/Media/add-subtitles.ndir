@@ -22,8 +22,8 @@
             {"kind": "run-tool", "x": 1920, "y": 0, "parameters": {"expression": "ffmpeg.exe -nostdin -n -i {FilesIn} -i {A} -map 0:v:0 -map 0:a? -map 1:s:0 -c:v copy -c:a copy -c:s srt -disposition:s:0 0 {StagedOutput}", "use-shell": "false", "output-kind": "file", "output-path": "", "input-a": "", "input-a-type": "String"}},
             {"kind": "file-set-operations", "x": 1630, "y": 360, "parameters": {"operation": "0"}},
             {"kind": "output", "x": 2210, "y": 0, "parameters": {}, "port": {"id": "files", "label": "Subtitled MKV files", "type": "Files"}},
-            {"kind": "output", "x": 2210, "y": 210, "parameters": {}, "port": {"id": "unmatched", "label": "Videos without matching SRT", "type": "Files"}},
-            {"kind": "output", "x": 2210, "y": 360, "parameters": {}, "port": {"id": "ambiguous", "label": "Videos with ambiguous matches", "type": "Files"}}
+            {"kind": "output", "x": 2210, "y": 210, "parameters": {}, "port": {"id": "unmatched", "label": "Unmatched videos", "type": "Files"}},
+            {"kind": "output", "x": 2210, "y": 360, "parameters": {}, "port": {"id": "ambiguous", "label": "Ambiguous videos", "type": "Files"}}
           ],
           "links": [
             {"from": 0, "to": 3, "source": "port", "target": "files"},

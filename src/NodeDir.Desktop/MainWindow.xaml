@@ -140,6 +140,8 @@
                 <Style.Resources>
                     <PopupAnimation x:Key="{x:Static SystemParameters.MenuPopupAnimationKey}">None</PopupAnimation>
                 </Style.Resources>
+                <Setter Property="TextWrapping" Value="Wrap" />
+                <Setter Property="ToolTip" Value="{Binding DisplayLabel}" />
                 <Setter Property="VerticalAlignment" Value="Center" />
                 <Setter Property="HorizontalAlignment" Value="Left" />
                 <Setter Property="Background" Value="Transparent" />
@@ -183,7 +185,7 @@
             </Style>
 
             <DataTemplate x:Key="GraphNode">
-                <Border Width="192" CornerRadius="6" Background="{StaticResource Surface}" BorderThickness="1.125"
+                <Border Width="{Binding Width, Mode=OneWay}" CornerRadius="6" Background="{StaticResource Surface}" BorderThickness="1.125"
                         UseLayoutRounding="False" SnapsToDevicePixels="False">
                     <Border.Style>
                         <Style TargetType="Border">
@@ -195,17 +197,22 @@
                             </Style.Triggers>
                         </Style>
                     </Border.Style>
+                    <Grid>
                     <StackPanel>
                         <Border Background="Transparent" Padding="10,7" ToolTip="{Binding Definition.Description}">
-                            <StackPanel Orientation="Horizontal">
-                                <Image Tag="{Binding IconId}" Style="{StaticResource CenteredNodeIcon}" Margin="0,0,7,0" />
-                                <TextBlock Text="{Binding Definition.Name}" MaxWidth="145" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" VerticalAlignment="Center" />
-                            </StackPanel>
+                            <DockPanel>
+                                <Image DockPanel.Dock="Left" Tag="{Binding IconId}" Style="{StaticResource CenteredNodeIcon}" Margin="0,0,7,0" />
+                                <TextBlock Text="{Binding Definition.Name}" ToolTip="{Binding Definition.Name}" TextWrapping="Wrap" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            </DockPanel>
                         </Border>
-                        <Grid x:Name="FilePorts" Height="25" Margin="0,3,0,0" Visibility="{Binding HasPortRow, Converter={StaticResource ShowWhenTrue}}">
-                            <TextBlock Text="{Binding Input.Label}" MaxWidth="82" TextTrimming="CharacterEllipsis" Style="{StaticResource MutedText}" VerticalAlignment="Center" HorizontalAlignment="Left"
-                                       Margin="10,0,0,0" Visibility="{Binding HasFileInput, Converter={StaticResource ShowWhenTrue}}" />
-                            <TextBlock MaxWidth="82" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,10,0"
+                        <Grid x:Name="FilePorts" MinHeight="25" Margin="0,3,0,0" Visibility="{Binding HasPortRow, Converter={StaticResource ShowWhenTrue}}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition />
+                                <ColumnDefinition />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="{Binding Input.Label}" ToolTip="{Binding Input.Label}" TextWrapping="Wrap" Style="{StaticResource MutedText}" VerticalAlignment="Center"
+                                       Margin="10,0,3,0" Visibility="{Binding HasFileInput, Converter={StaticResource ShowWhenTrue}}" />
+                            <TextBlock Grid.Column="1" ToolTip="{Binding Output.Label}" TextAlignment="Right" TextWrapping="Wrap" VerticalAlignment="Center" Margin="3,0,10,0"
                                        Visibility="{Binding HasOutput, Converter={StaticResource ShowWhenTrue}}">
                                 <TextBlock.Style>
                                     <Style TargetType="TextBlock" BasedOn="{StaticResource MutedText}">
@@ -218,15 +225,15 @@
                             <local:WireConnector DataContext="{Binding Input}" Anchor="{Binding Anchor, Mode=OneWayToSource}" Style="{StaticResource FileConnector}"
                                               HorizontalAlignment="Left" Margin="-9.5625,0,0,0" ToolTip="{Binding Label}"
                                               Visibility="{Binding DataContext.HasFileInput, ElementName=FilePorts, Converter={StaticResource ShowWhenTrue}}" />
-                            <local:WireConnector DataContext="{Binding Output}" Anchor="{Binding Anchor, Mode=OneWayToSource}" Style="{StaticResource FileConnector}"
+                            <local:WireConnector Grid.Column="1" DataContext="{Binding Output}" Anchor="{Binding Anchor, Mode=OneWayToSource}" Style="{StaticResource FileConnector}"
                                               HorizontalAlignment="Right" Margin="0,0,-9.5625,0" ToolTip="{Binding Label}"
                                               Visibility="{Binding DataContext.HasOutput, ElementName=FilePorts, Converter={StaticResource ShowWhenTrue}}" />
                         </Grid>
                         <ItemsControl ItemsSource="{Binding ExtraInputs}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <Grid Height="22">
-                                        <TextBlock Text="{Binding Label}" Margin="10,0" VerticalAlignment="Center" Style="{StaticResource MutedText}" TextTrimming="CharacterEllipsis" />
+                                    <Grid MinHeight="22">
+                                        <TextBlock Text="{Binding Label}" ToolTip="{Binding Label}" Margin="10,0" VerticalAlignment="Center" Style="{StaticResource MutedText}" TextWrapping="Wrap" />
                                         <local:WireConnector Anchor="{Binding Anchor, Mode=OneWayToSource}" Style="{StaticResource FileConnector}"
                                                           HorizontalAlignment="Left" Margin="-9.5625,0,0,0" ToolTip="{Binding Label}" />
                                     </Grid>
@@ -236,8 +243,8 @@
                         <ItemsControl ItemsSource="{Binding ExtraOutputs}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <Grid Height="22">
-                                        <TextBlock Text="{Binding Label}" Margin="10,0" HorizontalAlignment="Right" VerticalAlignment="Center" Style="{StaticResource MutedText}" TextTrimming="CharacterEllipsis" />
+                                    <Grid MinHeight="22">
+                                        <TextBlock Text="{Binding Label}" ToolTip="{Binding Label}" Margin="10,0" TextAlignment="Right" VerticalAlignment="Center" Style="{StaticResource MutedText}" TextWrapping="Wrap" />
                                         <local:WireConnector Anchor="{Binding Anchor, Mode=OneWayToSource}" Style="{StaticResource FileConnector}"
                                                           HorizontalAlignment="Right" Margin="0,0,-9.5625,0" ToolTip="{Binding Label}" />
                                     </Grid>
@@ -258,7 +265,11 @@
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
                                         <StackPanel>
-                                            <Grid x:Name="ParameterRow" Height="22">
+                                            <Grid x:Name="ParameterRow" MinHeight="22">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
                                                 <local:WireConnector x:Name="ParameterConnector" DataContext="{Binding Port}" Anchor="{Binding Anchor, Mode=OneWayToSource}"
                                                                   Style="{StaticResource FileConnector}" HorizontalAlignment="Left" Margin="-19.5625,0,0,0"
                                                                   ToolTip="Parameter input · Alt-click to disconnect" />
@@ -285,7 +296,7 @@
                                                     <TextBlock x:Name="ParameterLabel" Text="{Binding DisplayLabel}" Style="{StaticResource ParameterTitle}"
                                                                ContextMenu="{StaticResource ParameterTitleMenu}" />
                                                 </Grid>
-                                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center"
                                                             Visibility="{Binding IsBuildStringInput, Converter={StaticResource ShowWhenTrue}}">
                                                     <Button Style="{StaticResource BuildStringInputButton}" Click="AddBuildStringInput"
                                                             IsEnabled="{Binding Port.Node.CanAddInput}" ToolTip="{Binding AddInputName}"
@@ -408,6 +419,18 @@
 
                         </StackPanel>
                     </StackPanel>
+                    <Thumb x:Name="NodeResizeHandle" Width="14" Height="12" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                           Cursor="SizeWE" Focusable="False" ToolTip="Drag to resize node" AutomationProperties.Name="Resize node"
+                           DragStarted="NodeResizeStarted" DragDelta="NodeResizeDelta" DragCompleted="NodeResizeCompleted">
+                        <Thumb.Template>
+                            <ControlTemplate TargetType="Thumb">
+                                <Grid Background="Transparent">
+                                    <Path Data="M4,9 L10,3 M7,9 L10,6" Stroke="{StaticResource Frame}" StrokeThickness="1" />
+                                </Grid>
+                            </ControlTemplate>
+                        </Thumb.Template>
+                    </Thumb>
+                    </Grid>
                 </Border>
             </DataTemplate>
         </ResourceDictionary>

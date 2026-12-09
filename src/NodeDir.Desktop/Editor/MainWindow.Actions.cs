@@ -68,7 +68,7 @@ public partial class MainWindow
             case "Preferences": ShowPreferences(); break;
             case "Hotkeys": ShowHotkeys(); break;
             case "PropertyReference": new PropertyReferenceWindow(this).ShowDialog(); break;
-            case "About": MessageDialog.Inform(this, "About NodeDir", "NodeDir version 0.0.044"); break;
+            case "About": MessageDialog.Inform(this, "About NodeDir", "NodeDir version 0.0.045"); break;
         }
     }
 
