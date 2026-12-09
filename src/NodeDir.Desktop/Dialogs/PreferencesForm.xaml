@@ -39,7 +39,7 @@
                 <TextBlock Text="Watch Folder" Style="{StaticResource SectionTitle}" />
                 <Label x:Name="PlaceholderLabel" Content="Watch Folder Placeholder Files" Target="{Binding ElementName=PlaceholderFiles}" Padding="0,2,0,4" />
                 <TextBox x:Name="PlaceholderFiles" Style="{DynamicResource DialogInput}" AutomationProperties.LabeledBy="{Binding ElementName=PlaceholderLabel}"
-                         MaxHeight="84" Padding="3,3" TextWrapping="Wrap" VerticalContentAlignment="Stretch"
+                         MaxHeight="84" TextWrapping="Wrap" VerticalContentAlignment="Stretch"
                          HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" />
                 <TextBlock Text="Comma-separated file names for Preview only. Applies to all projects." Style="{StaticResource SectionHelp}" Margin="0,5,0,0" />
             </StackPanel>

@@ -26,6 +26,8 @@ public partial class MainWindow
         PreviewPaneRow.Height = preview ? (split ? _previewSplit : new(1, GridUnitType.Star)) : GridLength.Auto;
         TerminalPaneRow.Height = terminal ? (split ? _terminalSplit : new(1, GridUnitType.Star)) : GridLength.Auto;
         PreviewPaneBody.Visibility = preview ? Visibility.Visible : Visibility.Collapsed;
+        if (ReferenceEquals(sender, TerminalPaneToggle) && !TerminalOutput.Selection.IsEmpty)
+            TerminalOutput.Selection.Select(TerminalOutput.Selection.Start, TerminalOutput.Selection.Start);
         TerminalOutput.Visibility = terminal ? Visibility.Visible : Visibility.Collapsed;
         OutputDividerRow.Height = new(split ? 7 : 0);
         OutputDivider.Visibility = split ? Visibility.Visible : Visibility.Collapsed;

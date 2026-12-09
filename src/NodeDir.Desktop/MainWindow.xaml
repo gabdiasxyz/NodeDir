@@ -24,18 +24,32 @@
             <SolidColorBrush x:Key="DebugErrorText" Color="#F57878" />
 
             <SolidColorBrush x:Key="CompactMenuSurface" Color="#2B2B2B" />
+            <SolidColorBrush x:Key="CompactMenuHighlight" Color="#383838" />
+            <SolidColorBrush x:Key="CompactMenuText" Color="#F0F0F0" />
             <CornerRadius x:Key="CompactMenuCornerRadius">8</CornerRadius>
+            <CornerRadius x:Key="CompactMenuRowCornerRadius">3</CornerRadius>
+            <Thickness x:Key="CompactMenuInset">2</Thickness>
+            <Thickness x:Key="MainCaptionInset">10,0,8,5</Thickness>
+            <Thickness x:Key="MainMenuLabelInset">10,0,8,0</Thickness>
+            <Thickness x:Key="ProjectTabLabelInset">10,0,4,0</Thickness>
+            <Style x:Key="CompactMenuShortcut" TargetType="TextBlock" BasedOn="{StaticResource MutedText}">
+                <Setter Property="Margin" Value="18,0,0,0" />
+                <Setter Property="HorizontalAlignment" Value="Right" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+            </Style>
             <Style x:Key="CompactContextMenu" TargetType="ContextMenu">
                 <Setter Property="Background" Value="{StaticResource CompactMenuSurface}" />
                 <Setter Property="BorderThickness" Value="0" />
-                <Setter Property="Foreground" Value="#F0F0F0" />
+                <Setter Property="Foreground" Value="{StaticResource CompactMenuText}" />
                 <Setter Property="FontFamily" Value="Segoe UI" />
+                <Setter Property="Padding" Value="{StaticResource CompactMenuInset}" />
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="ContextMenu">
                             <Grid ClipToBounds="True">
                                 <Border x:Name="CompactMenuPlate" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                                        BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{DynamicResource CompactMenuCornerRadius}" Padding="2">
+                                        BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{DynamicResource CompactMenuCornerRadius}"
+                                        Padding="{TemplateBinding Padding}">
                                     <Border.RenderTransform><TranslateTransform /></Border.RenderTransform>
                                     <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle" />
                                 </Border>
@@ -47,20 +61,34 @@
             <Style x:Key="CompactMenuItem" TargetType="MenuItem">
                 <Setter Property="FontSize" Value="14" />
                 <Setter Property="FontWeight" Value="Normal" />
+                <Setter Property="Foreground" Value="{StaticResource CompactMenuText}" />
                 <Setter Property="Height" Value="30" />
                 <Setter Property="Padding" Value="8,0" />
                 <Setter Property="Background" Value="Transparent" />
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="MenuItem">
-                            <Border Background="{TemplateBinding Background}" CornerRadius="3" Padding="{TemplateBinding Padding}">
-                                <ContentPresenter ContentSource="Header" RecognizesAccessKey="True" VerticalAlignment="Center" />
+                            <Border Background="{TemplateBinding Background}" CornerRadius="{StaticResource CompactMenuRowCornerRadius}"
+                                    Padding="{TemplateBinding Padding}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" SharedSizeGroup="MenuShortcuts" />
+                                    </Grid.ColumnDefinitions>
+                                    <ContentPresenter ContentSource="Header" RecognizesAccessKey="True" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="ShortcutLabel" Grid.Column="1" Text="{TemplateBinding InputGestureText}"
+                                               Style="{StaticResource CompactMenuShortcut}" />
+                                </Grid>
                             </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="InputGestureText" Value=""><Setter TargetName="ShortcutLabel" Property="Visibility" Value="Collapsed" /></Trigger>
+                            </ControlTemplate.Triggers>
                         </ControlTemplate>
                     </Setter.Value>
                 </Setter>
                 <Style.Triggers>
-                    <Trigger Property="IsHighlighted" Value="True"><Setter Property="Background" Value="#383838" /></Trigger>
+                    <Trigger Property="IsHighlighted" Value="True"><Setter Property="Background" Value="{StaticResource CompactMenuHighlight}" /></Trigger>
+                    <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.55" /></Trigger>
                 </Style.Triggers>
             </Style>
             <Geometry x:Key="RunDebugBugGeometry">M5,4 L4,2 M9,4 L10,2 M4,5.5 L1.5,4 M4,8 H1 M4.3,10 L2,12 M10,5.5 L12.5,4 M10,8 H13 M9.7,10 L12,12 M7,3.5 C4.8,3.5 4,5.2 4,8 C4,10.2 5,12 7,12 C9,12 10,10.2 10,8 C10,5.2 9.2,3.5 7,3.5 Z</Geometry>
@@ -108,8 +136,8 @@
             </Style>
             <Style x:Key="CompactMenuHeader" TargetType="MenuItem">
                 <Setter Property="Height" Value="24" />
-                <Setter Property="Padding" Value="8,0" />
-                <Setter Property="Foreground" Value="#F0F0F0" />
+                <Setter Property="Padding" Value="{StaticResource MainMenuLabelInset}" />
+                <Setter Property="Foreground" Value="{StaticResource CompactMenuText}" />
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="MenuItem">
@@ -120,7 +148,8 @@
                                     <Popup x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True" Focusable="False"
                                            PlacementTarget="{Binding RelativeSource={RelativeSource TemplatedParent}}"
                                            IsOpen="{TemplateBinding IsSubmenuOpen}">
-                                        <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource Line}" BorderThickness="1" Padding="0,3">
+                                        <Border Background="{StaticResource CompactMenuSurface}" CornerRadius="{StaticResource CompactMenuCornerRadius}"
+                                                Padding="{StaticResource CompactMenuInset}" Grid.IsSharedSizeScope="True">
                                             <ScrollViewer CanContentScroll="True" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
                                                 <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle" />
                                             </ScrollViewer>
@@ -388,6 +417,7 @@
                                             <DataTrigger Binding="{Binding HasChoices}" Value="True">
                                                 <Setter TargetName="TextParameter" Property="Visibility" Value="Collapsed" />
                                                 <Setter TargetName="ChoiceParameter" Property="Visibility" Value="Visible" />
+                                                <Setter TargetName="ChoiceParameter" Property="Margin" Value="0,4,0,0" />
                                             </DataTrigger>
                                             <DataTrigger Binding="{Binding IsBuildStringInput}" Value="True">
                                                 <Setter TargetName="ParameterRow" Property="Margin" Value="0,4,0,0" />
@@ -468,13 +498,25 @@
                 <Button x:Name="CaptionClose" Style="{StaticResource WindowCloseButton}" Click="CloseFromCaption"
                         shell:WindowChrome.IsHitTestVisibleInChrome="True" />
             </StackPanel>
-            <DockPanel VerticalAlignment="Bottom" Margin="10,0,8,5" IsHitTestVisible="False">
-                <Image x:Name="CaptionIcon" DockPanel.Dock="Left" Width="16" Height="16" Margin="0,0,7,0" />
-                <TextBlock Text="{Binding Title, RelativeSource={RelativeSource AncestorType=Window}}" VerticalAlignment="Center"
-                           TextTrimming="CharacterEllipsis" />
+            <DockPanel x:Name="MainCaption" VerticalAlignment="Bottom" Margin="{StaticResource MainCaptionInset}" IsHitTestVisible="False">
+                <Image x:Name="CaptionIcon" DockPanel.Dock="Left" Style="{StaticResource WindowCaptionIcon}" />
+                <TextBlock x:Name="CaptionTitle" Text="{Binding Title, RelativeSource={RelativeSource AncestorType=Window}}"
+                           Style="{StaticResource WindowCaptionTitle}" />
             </DockPanel>
         </DockPanel>
         <Menu x:Name="MainMenu" Grid.Row="1" Background="{StaticResource Surface}" Padding="0">
+            <Menu.Resources>
+                <Style TargetType="MenuItem" BasedOn="{StaticResource CompactMenuItem}" />
+                <Style TargetType="Separator">
+                    <Setter Property="Template">
+                        <Setter.Value>
+                            <ControlTemplate TargetType="Separator">
+                                <Border Height="1" Margin="8,3" Background="{StaticResource Line}" />
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                </Style>
+            </Menu.Resources>
             <MenuItem Header="_File" Style="{StaticResource CompactMenuHeader}">
                 <MenuItem Header="_New Project" Tag="New" Click="MenuAction" />
                 <MenuItem Header="_Open Project…" Tag="Open" Click="MenuAction" />
@@ -509,17 +551,18 @@
             </MenuItem>
         </Menu>
         <ListBox x:Name="ProjectTabs" Grid.Row="2" Height="30" SelectionChanged="SwitchProject" DisplayMemberPath="Title"
-                 AutomationProperties.Name="Open projects" Background="{StaticResource SurfaceRecessed}" BorderThickness="0" Padding="0"
+                 AutomationProperties.Name="Open projects" Background="{StaticResource Surface}" BorderThickness="0" Padding="0"
                  ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Disabled">
             <ListBox.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal" /></ItemsPanelTemplate></ListBox.ItemsPanel>
             <ListBox.ItemContainerStyle>
                 <Style TargetType="ListBoxItem">
-                    <Setter Property="Padding" Value="10,0,4,0" />
+                    <Setter Property="Padding" Value="{StaticResource ProjectTabLabelInset}" />
                     <Setter Property="AutomationProperties.Name" Value="{Binding Title}" />
                     <Setter Property="Template">
                         <Setter.Value>
                             <ControlTemplate TargetType="ListBoxItem">
-                                <Border x:Name="Tab" Background="{StaticResource SurfacePanel}" BorderThickness="0" Padding="{TemplateBinding Padding}">
+                                <Border x:Name="Tab" Background="{Binding Background, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                        BorderThickness="0" Padding="{TemplateBinding Padding}">
                                     <DockPanel>
                                         <Button x:Name="CloseTabButton" DockPanel.Dock="Right" Click="CloseProjectTab"
                                                 Width="22" Height="22" MinWidth="0" MinHeight="0" Padding="0" Margin="8,0,0,0"
@@ -632,14 +675,15 @@
                                         <MenuItem Header="Debug Mode" Style="{StaticResource CompactMenuItem}" IsCheckable="True" Click="DebugMenuClicked">
                                             <MenuItem.Template>
                                                 <ControlTemplate TargetType="MenuItem">
-                                                    <Border x:Name="DebugMenuRow" Background="{TemplateBinding Background}" CornerRadius="3" Padding="{TemplateBinding Padding}">
+                                                    <Border x:Name="DebugMenuRow" Background="{TemplateBinding Background}"
+                                                            CornerRadius="{StaticResource CompactMenuRowCornerRadius}" Padding="{TemplateBinding Padding}">
                                                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                                             <Path x:Name="DebugBugGlyph" Width="14" Height="14" Margin="0,0,7,0" VerticalAlignment="Center"
                                                                   Data="{StaticResource RunDebugBugGeometry}"
                                                                   Stroke="{TemplateBinding Foreground}" StrokeThickness="1.25" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
                                                             <ContentPresenter ContentSource="Header" RecognizesAccessKey="True" VerticalAlignment="Center" />
                                                             <TextBlock x:Name="DebugShortcutLabel" Text="{TemplateBinding InputGestureText}"
-                                                                       Foreground="#A9A9A9" FontSize="12" Margin="18,0,0,0" VerticalAlignment="Center" />
+                                                                       Style="{StaticResource CompactMenuShortcut}" />
                                                         </StackPanel>
                                                     </Border>
                                                     <ControlTemplate.Triggers>
@@ -670,19 +714,12 @@
                                                 <ScrollViewer x:Name="PART_ContentHost" Focusable="False" VerticalAlignment="Center" Padding="0"
                                                               HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden" />
                                                 <TextBlock x:Name="SearchHint" Text="Search nodes…" Visibility="Collapsed" Foreground="{StaticResource Muted}"
-                                                           Margin="2,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" />
+                                                           VerticalAlignment="Center" IsHitTestVisible="False" />
                                             </Grid>
                                         </Border>
                                         <ControlTemplate.Triggers>
                                             <Trigger Property="Text" Value=""><Setter TargetName="SearchHint" Property="Visibility" Value="Visible" /></Trigger>
                                             <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="SearchFrame" Property="BorderBrush" Value="#BEBEBE" /></Trigger>
-                                            <MultiTrigger>
-                                                <MultiTrigger.Conditions>
-                                                    <Condition Property="Text" Value="" />
-                                                    <Condition Property="IsKeyboardFocused" Value="True" />
-                                                </MultiTrigger.Conditions>
-                                                <Setter TargetName="SearchHint" Property="Margin" Value="8,0,0,0" />
-                                            </MultiTrigger>
                                         </ControlTemplate.Triggers>
                                     </ControlTemplate>
                                 </TextBox.Template>
@@ -703,7 +740,7 @@
                                                     </Border>
                                                     <ControlTemplate.Triggers>
                                                         <Trigger Property="IsSelected" Value="True">
-                                                            <Setter TargetName="PaletteRowFrame" Property="BorderBrush" Value="#646464" />
+                                                            <Setter TargetName="PaletteRowFrame" Property="BorderBrush" Value="{StaticResource Frame}" />
                                                             <Setter TargetName="PaletteRowFrame" Property="Background" Value="{StaticResource SurfaceHover}" />
                                                         </Trigger>
                                                     </ControlTemplate.Triggers>
@@ -755,15 +792,26 @@
             <Border Grid.Column="2" Background="{StaticResource SurfaceRecessed}">
             <Grid>
                 <Grid.Resources>
+                    <SolidColorBrush x:Key="OutputText" Color="#F0F0F0" />
+                    <Thickness x:Key="OutputPaneHeaderRule">0,0,0,1</Thickness>
+                    <Thickness x:Key="OutputPaneHeaderInset">10,0</Thickness>
+                    <Thickness x:Key="OutputPaneBodyInset">10,8</Thickness>
+                    <!-- The RichTextBox document contributes the remaining horizontal inset. -->
+                    <Thickness x:Key="OutputTerminalControlInset">7,8</Thickness>
                     <Style x:Key="OutputPaneHeader" TargetType="ToggleButton">
+                        <Setter Property="Height" Value="26" />
                         <Setter Property="Background" Value="{StaticResource Surface}" />
+                        <Setter Property="BorderBrush" Value="{StaticResource Line}" />
+                        <Setter Property="BorderThickness" Value="{StaticResource OutputPaneHeaderRule}" />
+                        <Setter Property="Padding" Value="{StaticResource OutputPaneHeaderInset}" />
                         <Setter Property="Foreground" Value="#DADADA" />
                         <Setter Property="Cursor" Value="Hand" />
                         <Setter Property="FontWeight" Value="SemiBold" />
                         <Setter Property="Template">
                             <Setter.Value>
                                 <ControlTemplate TargetType="ToggleButton">
-                                    <Border x:Name="Plate" Background="{TemplateBinding Background}" Padding="10,0">
+                                    <Border x:Name="Plate" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}"
+                                            BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
                                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                             <Path x:Name="Chevron" Width="8" Margin="0,0,7,0" VerticalAlignment="Center"
                                                   Data="M2,0 L6,4 2,8" Stroke="{TemplateBinding Foreground}" />
@@ -789,9 +837,9 @@
                     <RowDefinition x:Name="TerminalPaneRow" Height="Auto" MinHeight="26" />
                 </Grid.RowDefinitions>
                 <DockPanel>
-                    <ToggleButton x:Name="PreviewPaneToggle" DockPanel.Dock="Top" Content="Preview" Height="26"
+                    <ToggleButton x:Name="PreviewPaneToggle" DockPanel.Dock="Top" Content="Preview"
                                   IsChecked="True" Style="{StaticResource OutputPaneHeader}" Click="ToggleOutputPane" />
-            <Border x:Name="PreviewPaneBody" Padding="10,8" TextElement.FontFamily="Consolas" TextElement.FontSize="12">
+            <Border x:Name="PreviewPaneBody" Padding="{StaticResource OutputPaneBodyInset}" TextElement.FontFamily="Consolas" TextElement.FontSize="12">
                 <Border.Resources>
                     <Style x:Key="PreviewAction" TargetType="Button">
                         <Setter Property="Cursor" Value="Hand" />
@@ -844,7 +892,7 @@
                         <TextBlock x:Name="PreviewStatus" Foreground="{StaticResource Muted}" TextWrapping="Wrap" />
                         <TextBlock x:Name="PreviewMessage" Foreground="#C8C8C8" TextWrapping="Wrap" />
                     </StackPanel>
-                    <ListBox x:Name="PreviewFiles" Foreground="#F0F0F0" Background="Transparent" BorderThickness="0" Padding="0" FocusVisualStyle="{x:Null}"
+                    <ListBox x:Name="PreviewFiles" Foreground="{StaticResource OutputText}" Background="Transparent" BorderThickness="0" Padding="0" FocusVisualStyle="{x:Null}"
                              KeyboardNavigation.TabNavigation="Continue"
                              ScrollViewer.HorizontalScrollBarVisibility="Auto" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
                         <ListBox.ItemContainerStyle>
@@ -870,9 +918,6 @@
                                         <TextBlock.Style>
                                             <Style TargetType="TextBlock">
                                                 <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding IsPlaceholder}" Value="True">
-                                                        <Setter Property="Foreground" Value="#A0A0A0" />
-                                                    </DataTrigger>
                                                     <DataTrigger Binding="{Binding IsChanged}" Value="True">
                                                         <Setter Property="Foreground" Value="#E6C870" />
                                                     </DataTrigger>
@@ -930,7 +975,7 @@
                             HorizontalAlignment="Left" Foreground="#DADADA" Style="{StaticResource PreviewAction}" Click="BackToPreviewList" />
                     <TextBlock x:Name="PreviewAttributeHeader" DockPanel.Dock="Top" Foreground="#DADADA" TextWrapping="Wrap" Margin="0,0,0,5" />
                     <TextBox x:Name="PreviewAttributeText" AutomationProperties.Name="Full attribute value" IsReadOnly="True"
-                             Background="Transparent" Foreground="#DADADA" BorderThickness="0" Padding="0"
+                             Background="Transparent" Foreground="{StaticResource OutputText}" BorderThickness="0" Padding="0"
                              FontFamily="Consolas" FontSize="12" AcceptsReturn="True" TextWrapping="NoWrap"
                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" />
                 </DockPanel>
@@ -944,7 +989,7 @@
                     <GridSplitter.Template>
                         <ControlTemplate TargetType="GridSplitter">
                             <Border Background="Transparent">
-                                <Border x:Name="Handle" Height="1.6" VerticalAlignment="Center" Background="{StaticResource Line}"
+                                <Border x:Name="Handle" Height="1" VerticalAlignment="Center" Background="{StaticResource Line}"
                                         UseLayoutRounding="False" SnapsToDevicePixels="False" />
                             </Border>
                             <ControlTemplate.Triggers>
@@ -955,12 +1000,22 @@
                     </GridSplitter.Template>
                 </GridSplitter>
                 <DockPanel Grid.Row="2">
-                    <ToggleButton x:Name="TerminalPaneToggle" DockPanel.Dock="Top" Content="Terminal" Height="26"
+                    <ToggleButton x:Name="TerminalPaneToggle" DockPanel.Dock="Top" Content="Terminal"
                                   IsChecked="False" Style="{StaticResource OutputPaneHeader}" Click="ToggleOutputPane" />
                     <RichTextBox x:Name="TerminalOutput" AutomationProperties.Name="Workflow run output"
                                  Visibility="Collapsed" IsReadOnly="True" IsUndoEnabled="False" BorderThickness="0" Background="Transparent"
-                                 Foreground="#DADADA" Padding="7,8" FontFamily="Consolas" FontSize="12"
+                                 Foreground="{StaticResource OutputText}" Padding="{StaticResource OutputTerminalControlInset}" FontFamily="Consolas" FontSize="12"
                                  VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto">
+                        <RichTextBox.Template>
+                            <ControlTemplate TargetType="RichTextBox">
+                                <!-- RichTextBox already applies its padding to the native render scope. -->
+                                <Border Background="{TemplateBinding Background}">
+                                    <ScrollViewer x:Name="PART_ContentHost" Focusable="False"
+                                                  HorizontalScrollBarVisibility="{TemplateBinding HorizontalScrollBarVisibility}"
+                                                  VerticalScrollBarVisibility="{TemplateBinding VerticalScrollBarVisibility}" />
+                                </Border>
+                            </ControlTemplate>
+                        </RichTextBox.Template>
                         <FlowDocument PagePadding="0" FontFamily="Consolas" FontSize="12" FontWeight="Normal"
                                       FontStyle="Normal" FontStretch="Normal" TextAlignment="Left" LineStackingStrategy="MaxHeight">
                             <Paragraph Margin="0" />

@@ -163,7 +163,7 @@ public sealed class LoopOutlineLayer : FrameworkElement
 
     private static Brush MakeBrush(byte alpha)
     {
-        var brush = new SolidColorBrush(Color.FromArgb(alpha, 201, 207, 221));
+        var brush = new SolidColorBrush(Color.FromArgb(alpha, 207, 207, 207));
         brush.Freeze();
         return brush;
     }

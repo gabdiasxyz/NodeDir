@@ -143,6 +143,7 @@ public partial class MainWindow
             var panel = new StackPanel();
             panel.Children.Add(new TextBlock { Text = "Parameter name" });
             var input = new TextBox { Text = field.Definition.Label, Margin = new Thickness(0, 4, 0, 8) };
+            input.SetResourceReference(StyleProperty, "DialogInput");
             panel.Children.Add(input);
             var dialog = new SettingsDialog(this, "Promote Parameter", new Border { Child = panel, Padding = new Thickness(16) }, 300);
             dialog.Loaded += (_, _) => { input.Focus(); input.SelectAll(); };
@@ -164,6 +165,8 @@ public partial class MainWindow
     {
         var label = new TextBox { Text = kind == GraphPorts.Input ? "Input" : "Output", Margin = new Thickness(0, 4, 0, 8) };
         var type = new ComboBox { ItemsSource = Enum.GetValues<PortType>(), SelectedItem = PortType.Files, Margin = new Thickness(0, 4, 0, 0) };
+        label.SetResourceReference(StyleProperty, "DialogInput");
+        type.SetResourceReference(StyleProperty, "DialogComboBox");
         var panel = new StackPanel();
         panel.Children.Add(new TextBlock { Text = "Port label" });
         panel.Children.Add(label);

@@ -18,6 +18,19 @@
     <BooleanToVisibilityConverter x:Key="ShowWhenTrue" />
     <local:PortBrushConverter x:Key="PortBrush" />
 
+    <Style x:Key="WindowCaptionIcon" TargetType="Image">
+        <Setter Property="Width" Value="16" />
+        <Setter Property="Height" Value="16" />
+        <Setter Property="Margin" Value="0,0,7,0" />
+    </Style>
+    <Style x:Key="WindowCaptionTitle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="Segoe UI" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="FontWeight" Value="Normal" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+    </Style>
+
     <DrawingBrush x:Key="CanvasDots" TileMode="Tile" Viewport="0,0,20,20" ViewportUnits="Absolute" Stretch="None">
         <DrawingBrush.Drawing>
             <DrawingGroup>

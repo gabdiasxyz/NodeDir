@@ -1836,7 +1836,10 @@ public sealed class EditorTests(ITestOutputHelper output)
                 var dialog = Assert.Single(window.OwnedWindows.OfType<SettingsDialog>());
                 try
                 {
-                    Assert.Equal("customPrefix", Assert.Single(VisualDescendants(dialog).OfType<TextBox>()).Text);
+                    var name = Assert.Single(VisualDescendants(dialog).OfType<TextBox>());
+                    Assert.Equal("customPrefix", name.Text);
+                    Assert.Same(dialog.FindResource("DialogInput"), name.Style);
+                    Assert.Equal(new Thickness(7, 3, 7, 3), name.Padding);
                     Assert.Single(VisualDescendants(dialog).OfType<Button>(), button => button.IsDefault)
                         .RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                 }
@@ -3643,6 +3646,58 @@ public sealed class EditorTests(ITestOutputHelper output)
                 Assert.True(region.Where((_, index) => index % 4 == 0).Count(value => value > 120) > 10,
                     $"No visible text for {header.Header}.");
             }
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public Task TopBandAlignsCaptionMenuAndTabsOnOneSurface() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            window.Show();
+            window.UpdateLayout();
+            var title = Assert.IsType<DockPanel>(window.FindName("TitleBar"));
+            var icon = Assert.IsType<Image>(window.FindName("CaptionIcon"));
+            var menu = Assert.IsType<Menu>(window.FindName("MainMenu"));
+            var file = Assert.IsType<MenuItem>(menu.Items[0]);
+            var tabs = Assert.IsType<ListBox>(window.FindName("ProjectTabs"));
+            var selected = Assert.IsType<ListBoxItem>(tabs.ItemContainerGenerator.ContainerFromIndex(0));
+            var tab = Assert.IsType<Border>(selected.Template.FindName("Tab", selected));
+            Assert.Same(title.Background, menu.Background);
+            Assert.Same(title.Background, tabs.Background);
+            var left = icon.TranslatePoint(new Point(), window).X;
+            Assert.InRange(Math.Abs(left - file.TranslatePoint(new Point(file.Padding.Left, 0), window).X), 0, 1);
+            Assert.InRange(Math.Abs(left - tab.TranslatePoint(new Point(tab.Padding.Left, 0), window).X), 0, 1);
+            Assert.Equal(new Thickness(0), tab.BorderThickness);
+            Assert.Same(window.FindResource("SurfaceHover"), tab.Background);
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public Task MainDropdownUsesCompactRowsAndKeepsShortcutText() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            window.Show();
+            var menu = Assert.IsType<Menu>(window.FindName("MainMenu"));
+            var file = Assert.IsType<MenuItem>(menu.Items[0]);
+            file.IsSubmenuOpen = true;
+            var save = ActionItem(window, "Save");
+            PumpUntil(window.Dispatcher, () => save.IsVisible && save.ActualHeight > 0);
+            var popup = Assert.IsType<Popup>(file.Template.FindName("PART_Popup", file));
+            var plate = Assert.IsType<Border>(popup.Child);
+            Assert.Same(window.FindResource("CompactMenuSurface"), plate.Background);
+            Assert.Equal(new CornerRadius(8), plate.CornerRadius);
+            Assert.Equal(30, save.ActualHeight);
+            Assert.Equal(new Thickness(8, 0, 8, 0), save.Padding);
+            var shortcut = Assert.IsType<TextBlock>(save.Template.FindName("ShortcutLabel", save));
+            Assert.False(string.IsNullOrEmpty(save.InputGestureText));
+            Assert.Equal(save.InputGestureText, shortcut.Text);
+            file.IsSubmenuOpen = false;
         }
         finally { window.Close(); }
     });
@@ -5761,7 +5816,7 @@ public sealed class EditorTests(ITestOutputHelper output)
             });
 
             Assert.Equal(3, matches.SelectedIndex);
-            var mutedOutline = Color.FromRgb(100, 100, 100);
+            var mutedOutline = Assert.IsType<SolidColorBrush>(window.FindResource("Frame")).Color;
             AssertOutline(first, Colors.Transparent);
             AssertOutline(hovered, mutedOutline);
             matches.SelectedIndex = 1;
@@ -5880,6 +5935,43 @@ public sealed class EditorTests(ITestOutputHelper output)
     });
 
     [Fact]
+    public Task OpeningTerminalLeavesItsSurfaceClearAndTextSelectable() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            window.Show();
+            var header = Assert.IsType<ToggleButton>(window.FindName("TerminalPaneToggle"));
+            var terminal = Assert.IsType<RichTextBox>(window.FindName("TerminalOutput"));
+            Toggle(true);
+            Assert.True(terminal.Selection.IsEmpty);
+            var host = Assert.IsType<ScrollViewer>(terminal.Template.FindName("PART_ContentHost", terminal));
+            var surface = Assert.IsType<Border>(VisualTreeHelper.GetParent(host));
+            Assert.Equal(Colors.Transparent, Assert.IsType<SolidColorBrush>(surface.Background).Color);
+
+            var text = new Run("first line");
+            Assert.IsType<Paragraph>(terminal.Document.Blocks.FirstBlock).Inlines.Add(text);
+            Assert.True(terminal.Focus());
+            terminal.Selection.Select(text.ContentStart, text.ContentStart.GetPositionAtOffset(5)!);
+            Assert.Equal("first", terminal.Selection.Text);
+            Assert.True(ApplicationCommands.Copy.CanExecute(null, terminal));
+
+            Toggle(false);
+            Toggle(true);
+            Assert.True(terminal.Selection.IsEmpty);
+            Assert.Equal("first line", text.Text);
+
+            void Toggle(bool visible)
+            {
+                header.IsChecked = visible;
+                header.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                window.UpdateLayout();
+            }
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
     public Task WorkflowTerminalSplitRestoresBothRowsAfterEitherHeaderIsToggled() => RunOnSta(() =>
     {
         var window = new MainWindow();
@@ -5889,7 +5981,7 @@ public sealed class EditorTests(ITestOutputHelper output)
             var grid = Assert.IsType<Grid>(splitter.Parent);
             var preview = Assert.IsType<ToggleButton>(window.FindName("PreviewPaneToggle"));
             var terminal = Assert.IsType<ToggleButton>(window.FindName("TerminalPaneToggle"));
-            var previewBody = Assert.IsAssignableFrom<FrameworkElement>(window.FindName("PreviewPaneBody"));
+            var previewBody = Assert.IsType<Border>(window.FindName("PreviewPaneBody"));
             var terminalBody = Assert.IsType<RichTextBox>(window.FindName("TerminalOutput"));
             var size = new Size(430, 460);
             Layout();
@@ -5898,15 +5990,23 @@ public sealed class EditorTests(ITestOutputHelper output)
             Assert.Equal(Visibility.Collapsed, terminalBody.Visibility);
             Assert.Equal(Visibility.Collapsed, splitter.Visibility);
             Assert.True(previewBody.ActualHeight > size.Height / 2);
+            Assert.Same(preview.Style, terminal.Style);
+            Assert.Equal(previewBody.Padding.Top, terminalBody.Padding.Top);
+            Assert.Equal(previewBody.Padding.Bottom, terminalBody.Padding.Bottom);
             foreach (var header in new[] { preview, terminal })
             {
                 header.ApplyTemplate();
                 var plate = Assert.IsType<Border>(header.Template.FindName("Plate", header));
-                Assert.Equal(new Thickness(0), plate.BorderThickness);
+                Assert.Equal(new Thickness(0, 0, 0, 1), plate.BorderThickness);
+                Assert.Equal(new Thickness(10, 0, 10, 0), plate.Padding);
             }
 
             Toggle(terminal, true);
             Assert.Equal(previewBody.ActualHeight, terminalBody.ActualHeight, 1);
+            splitter.ApplyTemplate();
+            var rule = Assert.IsType<Border>(splitter.Template.FindName("Handle", splitter));
+            Assert.Same(preview.BorderBrush, rule.Background);
+            Assert.Equal(preview.BorderThickness.Bottom, rule.Height);
             var before = previewBody.ActualHeight;
             splitter.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
             splitter.RaiseEvent(new DragDeltaEventArgs(0, 65) { RoutedEvent = Thumb.DragDeltaEvent });
@@ -6899,8 +6999,18 @@ public sealed class EditorTests(ITestOutputHelper output)
                     var icon = Assert.IsAssignableFrom<BitmapFrame>(window.Icon);
                     Assert.Contains(icon.Decoder.Frames, frame => frame.PixelWidth == 16 && frame.PixelHeight == 16);
                     Assert.Contains(icon.Decoder.Frames, frame => frame.PixelWidth == 256 && frame.PixelHeight == 256);
-                    var vector = Assert.IsType<DrawingImage>(Assert.IsType<Image>(window.FindName("CaptionIcon")).Source);
-                    Assert.Same(vector, Assert.IsType<Image>(caption.FindName("ApplicationIcon")).Source);
+                    var mainIcon = Assert.IsType<Image>(window.FindName("CaptionIcon"));
+                    var dialogIcon = Assert.IsType<Image>(caption.FindName("ApplicationIcon"));
+                    var vector = Assert.IsType<DrawingImage>(mainIcon.Source);
+                    Assert.Same(vector, dialogIcon.Source);
+                    Assert.Equal(new Size(16, 16), new Size(mainIcon.Width, mainIcon.Height));
+                    Assert.Equal(mainIcon.RenderSize, dialogIcon.RenderSize);
+                    var mainTitle = Assert.IsType<TextBlock>(window.FindName("CaptionTitle"));
+                    var dialogTitle = Assert.IsType<TextBlock>(caption.FindName("TitleText"));
+                    Assert.Equal(13, mainTitle.FontSize);
+                    Assert.Equal(mainTitle.FontSize, dialogTitle.FontSize);
+                    Assert.Equal(mainTitle.FontFamily.Source, dialogTitle.FontFamily.Source);
+                    Assert.Equal(mainTitle.FontWeight, dialogTitle.FontWeight);
                     foreach (var pixels in new[] { 16, 20 })
                     {
                         var visual = new DrawingVisual();
@@ -6914,7 +7024,7 @@ public sealed class EditorTests(ITestOutputHelper output)
                     }
                     Assert.Equal(FontWeights.Normal, Assert.IsType<TextBlock>(caption.FindName("TitleText")).FontWeight);
                     var message = Assert.IsType<TextBlock>(dialog.FindName("MessageText"));
-                    Assert.Equal("NodeDir version 0.0.047", message.Text);
+                    Assert.Equal("NodeDir version 0.0.048", message.Text);
                     Assert.Equal(FontWeights.Normal, message.FontWeight);
                     var body = Assert.IsType<Grid>(dialog.FindName("MessagePanel"));
                     Assert.Equal(Color.FromRgb(22, 22, 22), Assert.IsType<SolidColorBrush>(body.Background).Color);
@@ -7074,13 +7184,16 @@ public sealed class EditorTests(ITestOutputHelper output)
                             dialog.UpdateLayout();
                             var singleLineHeight = placeholderFiles.ActualHeight;
                             Assert.InRange(singleLineHeight, 26, 36);
-                            Assert.InRange(placeholderFiles.GetRectFromCharacterIndex(0).Left, 5, 11);
+                            Assert.Equal(new Thickness(7, 3, 7, 3), placeholderFiles.Padding);
+                            Assert.InRange(placeholderFiles.GetRectFromCharacterIndex(0).Left, placeholderFiles.Padding.Left, 20);
                             placeholderFiles.Text = string.Join(", ", Enumerable.Range(1, 80).Select(index => $"example-{index:00}.txt"));
                             dialog.UpdateLayout();
                             Assert.InRange(placeholderFiles.ActualHeight, singleLineHeight + 1, 84);
                             Assert.True(Assert.IsType<ScrollViewer>(placeholderFiles.Template.FindName("PART_ContentHost", placeholderFiles)).ScrollableHeight > 0);
                             var depthLabel = Assert.Single(VisualDescendants(surface).OfType<Label>(), control => Equals(control.Content, "_Undo Depth"));
-                            Assert.IsType<TextBox>(depthLabel.Target).Text = "0";
+                            var depth = Assert.IsType<TextBox>(depthLabel.Target);
+                            Assert.Equal(depth.Padding, placeholderFiles.Padding);
+                            depth.Text = "0";
                             Assert.Equal("Save", Assert.Single(VisualDescendants(surface).OfType<Button>(), button => button.IsDefault).Content);
                             break;
                     }
