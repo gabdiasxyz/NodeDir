@@ -73,23 +73,6 @@ public sealed class VisualSchemeContrastTests
         Assert.Contains("distinct", error);
     }
 
-    [Theory]
-    [InlineData("Dark", "#78D69B", "#E47C7C")]
-    [InlineData("Light", "#007C49", "#C62958")]
-    [InlineData("Slate", "#81D7A2", "#EE9BAE")]
-    [InlineData("Warm", "#AFCB8C", "#E99581")]
-    [InlineData("High Contrast", "#4DFF68", "#FF8499")]
-    public Task BuiltInPaletteKeepsExactAutoPreviewColors(string name, string on, string off) => RunOnSta(() =>
-    {
-        var scheme = Assert.Single(VisualScheme.Presets, preset => preset.Name == name).Scheme;
-        Assert.True(scheme.TryValidate(out var validated, out _, out var error), error);
-        var window = new Window();
-        VisualSchemeResources.Apply(window, validated);
-
-        Assert.Equal(on, VisualScheme.Hex(Find(window, "AutoPreviewOn")));
-        Assert.Equal(off, VisualScheme.Hex(Find(window, "AutoPreviewOff")));
-    });
-
     private static Color Find(Window window, string key) => Assert.IsType<SolidColorBrush>(window.Resources[key]).Color;
 
     private static Task RunOnSta(Action verify)

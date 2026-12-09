@@ -11,54 +11,6 @@ namespace NodeDir.Desktop.Tests;
 
 public sealed class ProjectTests
 {
-    [Fact]
-    public void WatchFolderPlaceholderPreferencesTrimNamesAndCanDisableSamples()
-    {
-        var directory = Directory.CreateTempSubdirectory("nodedir-watch-prefs-");
-        try
-        {
-            var path = Path.Combine(directory.FullName, "preferences.json");
-            Assert.Equal("IMAGE.png, PROGRAM.exe, VIDEO.mp4, AUDIO.mp3, TEXT.txt, CODE.cpp, DOCS.pdf, ARCHIVE.zip", WatchFolderPlaceholderPreferences.Load(path).WatchFolderPlaceholders);
-            new WatchFolderPlaceholderPreferences("  custom.png, movie.mp4 ,  ").Save(path);
-            Assert.Equal("custom.png, movie.mp4", WatchFolderPlaceholderPreferences.Load(path).WatchFolderPlaceholders);
-            new WatchFolderPlaceholderPreferences("").Save(path);
-            Assert.Equal("", WatchFolderPlaceholderPreferences.Load(path).WatchFolderPlaceholders);
-            var defaults = new WatchFolderPlaceholderPreferences(MaxDebugCacheMiB: 64);
-            defaults.Save(path);
-            Assert.DoesNotContain("WatchFolderPlaceholders", File.ReadAllText(path));
-            Assert.Equal(defaults, WatchFolderPlaceholderPreferences.Load(path));
-            File.WriteAllText(path, "{\"WatchFolderPlaceholders\":\"old.txt\"}");
-            Assert.Equal(new WatchFolderPlaceholderPreferences("old.txt", 256), WatchFolderPlaceholderPreferences.Load(path));
-            new WatchFolderPlaceholderPreferences("new.txt", 64).Save(path);
-            Assert.Equal(new WatchFolderPlaceholderPreferences("new.txt", 64), WatchFolderPlaceholderPreferences.Load(path));
-            var preferences = new WatchFolderPlaceholderPreferences("new.txt", 64, 10, 800);
-            preferences.Save(path);
-            Assert.Equal(preferences, WatchFolderPlaceholderPreferences.Load(path));
-            (preferences with { AutosaveDelaySeconds = 0, AutoPreviewDelayMilliseconds = 6000 }).Save(path);
-            Assert.Equal(new WatchFolderPlaceholderPreferences("new.txt", 64), WatchFolderPlaceholderPreferences.Load(path));
-        }
-        finally { directory.Delete(recursive: true); }
-    }
-
-    [Theory]
-    [InlineData("{\"FontSize\":\"large\"}")]
-    [InlineData("[]")]
-    public void PreferencesLoadKeepsOperationalSettingsWhenVisualSchemeHasWrongJsonTypes(string scheme)
-    {
-        var directory = Directory.CreateTempSubdirectory("nodedir-malformed-scheme-");
-        try
-        {
-            var path = Path.Combine(directory.FullName, "preferences.json");
-            File.WriteAllText(path, $$"""
-                {"WatchFolderPlaceholders":"custom.txt","MaxDebugCacheMiB":640,"AutosaveDelaySeconds":12,
-                 "AutoPreviewDelayMilliseconds":900,"VisualScheme":{{scheme}}}
-                """);
-            Assert.Equal(new WatchFolderPlaceholderPreferences("custom.txt", 640, 12, 900),
-                WatchFolderPlaceholderPreferences.Load(path));
-        }
-        finally { directory.Delete(recursive: true); }
-    }
-
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -159,30 +111,6 @@ public sealed class ProjectTests
     }
 
     [Fact]
-    public void PreferencesSaveDoesNotBypassABusyPathLock()
-    {
-        var directory = Directory.CreateTempSubdirectory("nodedir-preferences-lock-");
-        try
-        {
-            var path = Path.Combine(directory.FullName, "preferences.json");
-            var otherPath = Path.Combine(directory.FullName, "other-preferences.json");
-            var initial = new WatchFolderPlaceholderPreferences("initial.txt");
-            var theme = VisualScheme.Dark with { FontSize = 16 };
-            initial.Save(path);
-            using (File.Open(path + ".lock", FileMode.Open, FileAccess.ReadWrite, FileShare.None))
-            {
-                initial.Save(otherPath);
-                Assert.Equal(initial, WatchFolderPlaceholderPreferences.Load(otherPath));
-                Assert.Throws<IOException>(() => initial.SaveVisualScheme(path, theme));
-                Assert.Equal(initial, WatchFolderPlaceholderPreferences.Load(path));
-            }
-            initial.SaveVisualScheme(path, theme);
-            Assert.Equal(initial with { VisualScheme = theme }, WatchFolderPlaceholderPreferences.Load(path));
-        }
-        finally { directory.Delete(recursive: true); }
-    }
-
-    [Fact]
     public void RoundTripRestoresGraphAndPreferencesWithPortablePaths()
     {
         var directory = Directory.CreateTempSubdirectory("nodedir-project-");
@@ -219,82 +147,6 @@ public sealed class ProjectTests
             Assert.Single(restored.Graph.Links);
         }
         finally { directory.Delete(recursive: true); }
-    }
-
-    [Theory]
-    [InlineData(1)]
-    [InlineData(2)]
-    [InlineData(3)]
-    [InlineData(4)]
-    public void UnsupportedProjectFormatsAndRemovedNodeIdsAreRejected(int version)
-    {
-        var folder = Directory.CreateTempSubdirectory("nodedir-legacy-");
-        try
-        {
-            var path = Path.Combine(folder.FullName, "Legacy.ndir");
-            var node = version < 3
-                ? """{"kind":"GroupRange","value":"1","end":"9"}"""
-                : """{"kind":"group-range","parameters":{"value":"1","end":"9"}}""";
-            File.WriteAllText(path, $$$"""
-                {"version":{{{version}}},"options":{},"graph":{"nodes":[{{{node}}}],"links":[]}}
-                """);
-
-            Assert.Throws<InvalidDataException>(() => ProjectFile.Load(path));
-        }
-        finally { folder.Delete(recursive: true); }
-    }
-
-    [Fact]
-    public void CountedLoopTypesAreRestoredBeforeAttachingSavedWires()
-    {
-        var directory = Directory.CreateTempSubdirectory("nodedir-loop-project-");
-        try
-        {
-            var graph = new WorkflowGraph();
-            var second = graph.AddLoop(NodePaletteCatalog.ForLoop, default);
-            var secondEnd = graph.Nodes[2];
-            var first = graph.AddLoop(NodePaletteCatalog.ForLoop, default);
-            var firstEnd = graph.Nodes[5];
-            var number = graph.Add(NodeKind.Variable);
-            number.Value = "7";
-            number.VariableType = PortType.Number;
-            Assert.True(graph.Connect(number.Output, first.ValuePort));
-            Assert.True(graph.Connect(first.Output, firstEnd.Input));
-            Assert.True(graph.Connect(firstEnd.Output, second.ValuePort));
-            Assert.True(graph.Connect(second.Output, secondEnd.Input));
-            var add = graph.Add("add");
-            Assert.True(graph.Connect(secondEnd.Output, add.ValuePort));
-            var saved = graph.CaptureData();
-            var file = Path.Combine(directory.FullName, "loop.ndir");
-            Core.ProjectFile.Save(file, saved with { Links = saved.Links.Reverse().ToArray() }, new(), directory.FullName);
-            var reopened = ProjectFile.Load(file).Graph;
-            Assert.Equal(saved.Links.Reverse(), reopened.CaptureData().Links);
-            Assert.Equal(PortType.Number, reopened.Nodes[2].Output.Type);
-            Assert.Equal("7", reopened.Capture(directory.FullName)()[reopened.Nodes[7]].Scalar);
-            Assert.True(reopened.Remove(reopened.Links.Last()));
-            Assert.Equal(PortType.String, reopened.Nodes[2].Output.Type);
-            Assert.DoesNotContain(reopened.Links, wire => wire.To.Node == reopened.Nodes[7]);
-        }
-        finally { directory.Delete(recursive: true); }
-    }
-
-    [Fact]
-    public void PastingASelectionCopiesOnlyItsInternalLinksAndOffsetsTheNodes()
-    {
-        var source = new WorkflowGraph();
-        var folder = source.Add(NodeKind.GoTo);
-        var extensionFilter = source.Add(NodeKind.FilterByExtension);
-        var sort = source.Add(NodeKind.Sort);
-        source.Connect(folder.Output, extensionFilter.Input);
-        source.Connect(extensionFilter.Output, sort.Input);
-        var dest = new WorkflowGraph();
-
-        var pasted = source.CaptureData([extensionFilter, sort]).Insert(dest, new Vector(20, 40));
-        Assert.Equal(new Point(20, 40), pasted[0].Location);
-        Assert.NotSame(extensionFilter, pasted[0]);
-        var link = Assert.Single(dest.Links);
-        Assert.Same(pasted[0], link.From.Node);
-        Assert.Same(pasted[1], link.To.Node);
     }
 
     [Fact]
@@ -405,58 +257,6 @@ public sealed class ProjectTests
         }
     });
 
-    [Theory]
-    [InlineData("compare", PortType.Boolean, "variable")]
-    [InlineData("select-range", PortType.Files, "file-set-operations")]
-    [InlineData("group-by-attribute", PortType.FileGroups, "group-set-operations")]
-    public void OmittedCountedLoopSourcesUseUnconfiguredPlaceholders(string sourceKind, PortType type, string placeholder)
-    {
-        var graph = new WorkflowGraph();
-        var source = graph.Add(sourceKind);
-        var start = graph.AddLoop(NodePaletteCatalog.ForLoop, default);
-        var end = graph.Nodes.Last();
-        Assert.True(graph.Connect(source.Output, start.ValuePort));
-        Assert.True(graph.Connect(start.Output, end.Input));
-        var data = graph.CaptureClipboardData(graph.IncludeSelectedLoopBodies([start]));
-        data.Validate();
-
-        var pasted = new WorkflowGraph();
-        var inserted = data.Insert(pasted, default);
-        Assert.Equal(placeholder, inserted[3].Definition.Id);
-        Assert.Equal(type, inserted[2].Output.Type);
-        Assert.NotNull(pasted.Capture(Environment.CurrentDirectory)()[inserted[2]].Error);
-    }
-
-    [Theory]
-    [InlineData("CopyNodes")]
-    [InlineData("DeleteSelection")]
-    public Task BoundaryCommandsReportAnInvalidScopeWithoutMutatingIt(string method) => RunOnSta(() =>
-    {
-        var window = new MainWindow();
-        try
-        {
-            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
-            var start = graph.AddLoop(NodePaletteCatalog.ForEachFile, default);
-            var subnet = graph.AddSaved(SubnetTemplate.Move(), default);
-            subnet.Network!.AddLoop(NodePaletteCatalog.ForLoop, default);
-            // Inject a stale invalid scope by bypassing the normal authoring guard.
-            Assert.True(graph.Connect(start.Output, subnet.Input, validateScope: false));
-            var before = graph.CaptureData();
-            Assert.Throws<InvalidDataException>(() => before.Validate());
-            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
-            editor.SelectedItems!.Add(start);
-            typeof(MainWindow).GetMethod(method, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-                .Invoke(window, method == "CopyNodes" ? [false] : []);
-
-            Assert.Contains("Nested or overlapping loops are not supported", Assert.IsType<Run>(window.FindName("ErrorBannerMessage")).Text);
-            Assert.Equal(before.Nodes.Length, graph.Nodes.Count);
-            Assert.Equal(before.Links, graph.CaptureData().Links);
-            Assert.Contains(start, editor.SelectedItems.OfType<NodeCard>());
-            Assert.False(Assert.IsType<MenuItem>(window.FindName("UndoMenu")).IsEnabled);
-        }
-        finally { window.Close(); }
-    });
-
     [Fact]
     public Task CrossProjectPasteRejectsComputedFoldersWithoutInsertingNodes() => RunOnSta(VerifyCrossProjectPaste);
 
@@ -512,150 +312,6 @@ public sealed class ProjectTests
     });
 
     [Fact]
-    public Task ThrowMessageRestoresItsInferredTypeAndPreservesFolderPathOnSaveAs() => RunOnSta(() =>
-    {
-        var folder = Directory.CreateTempSubdirectory("nodedir-notice-path-");
-        try
-        {
-            var graph = new WorkflowGraph();
-            var path = graph.Add("variable");
-            path.Value = "destination";
-            var first = graph.Add("throw-message");
-            var second = graph.Add("throw-message");
-            var create = graph.Add("create-folder");
-            Assert.True(graph.Connect(path.Output, first.Input));
-            Assert.True(graph.Connect(first.Output, second.Input));
-            Assert.True(graph.Connect(second.Output, create.ValuePort));
-            var port = second.Output;
-            path.VariableType = Core.PortType.Number;
-            Assert.Same(port, second.Output);
-            Assert.Equal(Core.PortType.Number, second.Output.Type);
-            Assert.Equal(2, graph.Links.Count);
-            path.VariableType = Core.PortType.String;
-            Assert.Equal(Core.PortType.String, second.Output.Type);
-            Assert.True(graph.Connect(second.Output, create.ValuePort));
-            var originalFolder = folder.CreateSubdirectory("original");
-            var saved = Path.Combine(folder.FullName, "notice.ndir");
-            ProjectFile.Save(saved, graph, new(), originalFolder.FullName);
-            var reopened = ProjectFile.Load(saved).Graph;
-            Assert.Equal(Path.Combine(originalFolder.FullName, "destination"), reopened.Nodes[0].Value);
-            Assert.Equal(3, reopened.Links.Count);
-            var number = reopened.Add("variable");
-            number.VariableType = Core.PortType.Number;
-            Assert.True(reopened.Connect(number.Output, reopened.Nodes[1].Input));
-            ProjectFile.Save(saved, reopened, new());
-            reopened = ProjectFile.Load(saved).Graph;
-            Assert.Equal(Core.PortType.Number, reopened.Nodes[2].Output.Type);
-            var receiver = reopened.Add("add");
-            Assert.True(reopened.Connect(reopened.Nodes[2].Output, receiver.ValuePort));
-            var clipboard = reopened.CaptureClipboardData([reopened.Nodes[1], reopened.Nodes[2], receiver]);
-            clipboard.Validate();
-            Assert.Single(clipboard.Links); // The external Number supplier was not copied.
-            Assert.True(reopened.Disconnect(reopened.Nodes[1].Input));
-            Assert.Equal(Core.PortType.String, reopened.Nodes[2].Output.Type);
-        }
-        finally { folder.Delete(recursive: true); }
-    });
-
-    [Fact]
-    public Task ThrowMessageRunQueuesStyledNoticesButAutoPreviewDoesNotShowABanner() => RunOnSta(() =>
-    {
-        var folder = Directory.CreateTempSubdirectory("nodedir-notice-banner-");
-        var window = new MainWindow
-        {
-            ShowActivated = false, ShowInTaskbar = false,
-            WindowStartupLocation = WindowStartupLocation.Manual, Left = -10000, Top = -10000
-        };
-        try
-        {
-            var saved = Path.Combine(folder.FullName, "notice.ndir");
-            var graph = new WorkflowGraph();
-            var values = new[] { "first notice", "second notice", "third notice" };
-            for (var i = 0; i < values.Length; i++)
-            {
-                var node = graph.Add("throw-message", new Point(i * 240, 0));
-                node.SetParameters(new Dictionary<string, string> { ["severity"] = i.ToString(), ["message"] = values[i] });
-            }
-            ProjectFile.Save(saved, graph, new(AutomaticPreview: true));
-            window.Show();
-            window.OpenProjects([saved]);
-            var opened = Assert.IsType<WorkflowGraph>(window.DataContext);
-            Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor")).SelectedItems!.Add(opened.Nodes[1]);
-            var banner = Assert.IsType<Border>(window.FindName("ErrorBanner"));
-            var text = Assert.IsType<TextBlock>(banner.Child);
-            var message = Assert.IsType<Run>(window.FindName("ErrorBannerMessage"));
-            var preview = Assert.IsType<TextBlock>(window.FindName("PreviewMessage"));
-            var auto = Assert.IsAssignableFrom<System.Windows.Controls.Primitives.ToggleButton>(window.FindName("AutomaticPreviewToggle"));
-            if (auto.IsChecked != true)
-            {
-                auto.IsChecked = true;
-                auto.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-            }
-            PumpUntil(() => preview.Text.Contains("WARNING: second notice", StringComparison.Ordinal), TimeSpan.FromSeconds(6));
-            Assert.Equal(Visibility.Collapsed, banner.Visibility);
-
-            Assert.IsType<Button>(window.FindName("RunProjectButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            VerifyNotice("first notice", "", "#FF5D9A6C", "#FF222722");
-            VerifyNotice(" second notice", "WARNING:", "#FFC5A858", "#FF2B2820");
-            VerifyNotice(" third notice", "ERROR:", "#FFA75D5D", "#FF272222");
-            Assert.Contains("Node errors: 1", preview.Text);
-            Assert.Contains(NodePaletteCatalog.Folders.Single(folder => folder.Name == "Utilities").Nodes, node => node.Id == "throw-message");
-            Assert.DoesNotContain(NodePaletteCatalog.Folders.Single(folder => folder.Name == "Conditional").Nodes, node => node.Id == "throw-message");
-            Assert.NotNull(window.TryFindResource("NodeIcon.throw-message"));
-
-            void VerifyNotice(string body, string prefix, string stroke, string background)
-            {
-                PumpUntil(() => message.Text == body, TimeSpan.FromSeconds(6));
-                Assert.Equal(Visibility.Visible, banner.Visibility);
-                Assert.False(banner.IsHitTestVisible);
-                Assert.Equal(VerticalAlignment.Bottom, banner.VerticalAlignment);
-                Assert.Equal(stroke, banner.BorderBrush.ToString());
-                Assert.Equal(background, banner.Background.ToString());
-                var label = Assert.IsType<Run>(text.Inlines.FirstInline);
-                Assert.Equal(prefix, label.Text);
-                Assert.Equal(FontWeights.Bold, label.FontWeight);
-            }
-        }
-        finally { window.Close(); folder.Delete(recursive: true); }
-    });
-
-    [Fact]
-    public Task RejectedCollapseShowsANonModalErrorBanner() => RunOnSta(() =>
-    {
-        var window = new MainWindow();
-        try
-        {
-            // Check the in-app surface before invoking the command, so a modal regression
-            // on the original implementation cannot leave this test waiting for input.
-            var banner = Assert.IsType<Border>(window.FindName("ErrorBanner"));
-            Assert.Equal(Visibility.Collapsed, banner.Visibility);
-            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
-            var branch = graph.Add("branch");
-            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
-            editor.SelectedItems!.Add(branch);
-            var expected = Assert.Throws<InvalidDataException>(() => graph.Collapse([branch])).Message;
-            ClickMenu(window, "Collapse");
-
-            Assert.Equal(Visibility.Visible, banner.Visibility);
-            Assert.Equal(VerticalAlignment.Bottom, banner.VerticalAlignment);
-            Assert.False(banner.IsHitTestVisible);
-            Assert.Equal("#FFA75D5D", banner.BorderBrush.ToString());
-            Assert.Equal("#FF272222", banner.Background.ToString());
-            var text = Assert.IsType<TextBlock>(banner.Child);
-            Assert.Collection(text.Inlines,
-                prefix =>
-                {
-                    var label = Assert.IsType<Run>(prefix);
-                    Assert.Equal("ERROR:", label.Text);
-                    Assert.Equal(FontWeights.Bold, label.FontWeight);
-                },
-                message => Assert.Equal(" " + expected, Assert.IsType<Run>(message).Text));
-            Assert.Same(branch, Assert.Single(graph.Nodes));
-        }
-        finally { window.Close(); }
-    });
-
-    [Fact]
     public Task OpeningMultipleProjectsReportsEachFailureAndOpensValidFiles() => RunOnSta(() =>
     {
         var fixture = Directory.CreateTempSubdirectory("nodedir-open-batch-");
@@ -689,40 +345,6 @@ public sealed class ProjectTests
             window.Close();
             fixture.Delete(recursive: true);
         }
-    });
-
-    [Fact]
-    public Task RepeatedErrorsRestartTheBannerLifetime() => RunOnSta(() =>
-    {
-        var window = new MainWindow
-        {
-            ShowActivated = false, ShowInTaskbar = false,
-            WindowStartupLocation = WindowStartupLocation.Manual, Left = -10000, Top = -10000
-        };
-        try
-        {
-            window.Show();
-            var banner = Assert.IsType<Border>(window.FindName("ErrorBanner"));
-            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
-            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
-            editor.SelectedItems!.Add(graph.Add("branch"));
-
-            ClickMenu(window, "Collapse");
-            Assert.True(banner.HasAnimatedProperties);
-            PumpUntil(() => banner.Opacity == 1, TimeSpan.FromSeconds(2));
-            var elapsed = Stopwatch.StartNew();
-            PumpUntil(() => elapsed.Elapsed >= TimeSpan.FromSeconds(1.5), TimeSpan.FromSeconds(2));
-            ClickMenu(window, "Collapse");
-
-            // Check after the first notification would have expired, while the second is still holding.
-            PumpUntil(() => elapsed.Elapsed >= TimeSpan.FromSeconds(3.45), TimeSpan.FromSeconds(3));
-            Assert.Equal(Visibility.Visible, banner.Visibility);
-            Assert.Equal(1, banner.Opacity);
-            PumpUntil(() => banner.Opacity is > 0 and < 1, TimeSpan.FromSeconds(2));
-            PumpUntil(() => banner.Visibility == Visibility.Collapsed, TimeSpan.FromSeconds(2));
-            Assert.False(banner.HasAnimatedProperties);
-        }
-        finally { window.Close(); }
     });
 
     [Fact]

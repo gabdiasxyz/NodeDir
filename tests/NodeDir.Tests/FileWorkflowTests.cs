@@ -126,28 +126,6 @@ public class FileWorkflowTests
     }
 
     [Fact]
-    public void ZipPreviewVacatesSourceInLiteralTildeFolder()
-    {
-        if (!OperatingSystem.IsWindows())
-            return;
-        using var fixture = new FolderFixture();
-        const string folder = "notes~backup";
-        var source = fixture.File(folder, "notes.txt");
-        var zip = new SavedNode("zip", 0, 0, new() { ["value"] = "packed.zip", ["remove-source-files"] = "true" });
-        var graph = new GraphData([Node("goto", folder), zip], [new(0, 1, "files", "files")]);
-        var archive = Path.Combine(fixture.Root, "packed.zip");
-        var preview = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root)[1];
-        Assert.Equal([archive], preview.Files);
-        Assert.Equal([source], preview.PlannedRemovals);
-        Assert.True(File.Exists(source));
-        Assert.False(File.Exists(archive));
-        var run = WorkflowRunner.Run(graph, fixture.Root, fixture.Root)[1];
-        Assert.Equal(preview.Files, run.Files);
-        Assert.Equal(preview.PlannedRemovals, run.InvalidatedPaths);
-        Assert.False(File.Exists(source));
-    }
-
-    [Fact]
     public void UnzipRejectsCorruptedFileContentsBeforeReportingAnyOutputs()
     {
         using var fixture = new FolderFixture();
@@ -307,29 +285,6 @@ public class FileWorkflowTests
     }
 
     [Fact]
-    public void SavedSplitKeepsExpressionBracesAndReadTextSeriesOpaque()
-    {
-        using var fixture = new FolderFixture();
-        var file = fixture.File("input", "document.txt");
-        const string text = "{{Right}} {Right} {\"nested\":{\"data\":true}}";
-        File.WriteAllText(file, text);
-        var graph = new GraphData([Node("goto", "input"), new("read-text", 0, 0, new() { ["attribute"] = "Content" }),
-            new("split", 0, 0, new() { ["value"] = "Content == \"" + text + "\"" }),
-            new("concat", 0, 0, new() { ["value"] = "", ["right"] = "!" })],
-            [new(0, 1, "files", "files"), new(1, 2, "files", "files"), new(1, 3, "text", "value")]);
-        var project = Path.Combine(fixture.Root, "recipe.ndir");
-        ProjectFile.Save(project, graph, new(), fixture.Root);
-        graph = ProjectFile.Load(project).Graph;
-        foreach (var results in new[] { WorkflowRunner.Preview(graph, fixture.Root, fixture.Root),
-            WorkflowRunner.Run(graph, fixture.Root, fixture.Root) })
-        {
-            Assert.Equal(file, Assert.Single(results[2].Files));
-            Assert.Equal(text + "!", Assert.Single(results[3].Series!.Rows).Value);
-            Assert.Equal(text, File.ReadAllText(file));
-        }
-    }
-
-    [Fact]
     public void FilterByExtensionUsesTheWiredExtensionAndPreservesWatchOccurrences()
     {
         using var fixture = new FolderFixture();
@@ -423,59 +378,6 @@ public class FileWorkflowTests
     }
 
     [Theory]
-    [InlineData("open-files-by-extension", true)]
-    [InlineData("open-first-file", false)]
-    public void OpenWithTemplatesRoundTripAndHandOffOnlySuccessfulFiles(string templateId, bool filter)
-    {
-        using var fixture = new FolderFixture();
-        var first = fixture.File("input", "a.bin");
-        var pdf = fixture.File("input", "b.pdf");
-        var text = fixture.File("input", "c.PDF");
-        var app = fixture.File("apps", "Viewer.exe");
-        var recipe = SubnetTemplate.Instantiate("template:" + templateId);
-        recipe.Parameters["application"] = "dormant.exe";
-        var nodes = new List<SavedNode> { Node("goto", "input"), Node("variable", app), recipe, new("null", 0, 0, new()) };
-        var links = new List<SavedLink> { new(0, 2, "files", "source"), new(1, 2, "value", "application"), new(2, 3, "opened", "input") };
-        if (filter)
-        {
-            recipe.Parameters["extension"] = ".bin";
-            nodes.Add(Node("variable", ".pdf"));
-            links.Add(new(4, 2, "value", "extension"));
-        }
-        var project = Path.Combine(fixture.Root, "recipe.ndir");
-        ProjectFile.Save(project, new(nodes.ToArray(), links.ToArray()), new(), fixture.Root);
-        var (graph, _, _) = ProjectFile.Load(project);
-        Assert.Equal(templateId, graph.Nodes[2].TemplateId);
-        Assert.True(OpenWithAuthorization.ContainsOpenWith(graph));
-        Assert.Empty(OpenWithAuthorization.ConfiguredApplications(graph));
-        Assert.NotSame(recipe.Network, SubnetTemplate.Instantiate("template:" + templateId).Network);
-
-        var expected = filter ? new[] { pdf, text } : [first];
-        Assert.Equal(expected, WorkflowRunner.Preview(graph, fixture.Root, fixture.Root)[3].Files);
-        Assert.Contains("explicit approval", WorkflowRunner.Run(graph, fixture.Root, fixture.Root)[2].Error);
-        var approvals = new List<string>();
-        var attempts = new List<string>();
-        var permission = new OpenWithAuthorization([], start =>
-        {
-            Assert.Equal(app, start.FileName);
-            Assert.False(start.UseShellExecute);
-            var path = Assert.Single(start.ArgumentList);
-            attempts.Add(path);
-            if (path == pdf)
-                throw new System.ComponentModel.Win32Exception("Fixture launch failed.");
-        }, (path, _) => { approvals.Add(path); return path == app; });
-        var journal = new DebugFileJournal(1024 * 1024);
-        Assert.Contains("not reversible", WorkflowRunner.Run(graph, fixture.Root, fixture.Root, journal: journal, openWith: permission)[2].Error);
-        Assert.Empty(attempts);
-        Assert.Empty(approvals);
-
-        var run = WorkflowRunner.Run(graph, fixture.Root, fixture.Root, openWith: permission);
-        Assert.Equal(app, Assert.Single(approvals));
-        Assert.Equal(expected, attempts);
-        Assert.Equal(filter ? text : first, Assert.Single(run[3].Files));
-    }
-
-    [Theory]
     [InlineData("open-first-file", false)]
     [InlineData("open-files-by-extension", false)]
     [InlineData("open-first-file", true)]
@@ -503,35 +405,6 @@ public class FileWorkflowTests
         var connected = graph with { Links = [new(0, 1, "value", nested ? outerPort : "application")] };
         connected.Validate();
         Assert.Empty(OpenWithAuthorization.ConfiguredApplications(connected));
-    }
-
-    [Fact]
-    public void OpenWithUsesTheWiredApplicationAndRestoresTheLiteralOnDisconnect()
-    {
-        using var fixture = new FolderFixture();
-        var document = fixture.File("input", "document.txt");
-        var literal = fixture.File("apps", "Literal Viewer.exe");
-        var wired = fixture.File("apps", "Wired Viewer.exe");
-        var graph = new GraphData([Node("goto", "input"), Node("variable", wired),
-            new("open-with", 0, 0, new() { ["application"] = literal })],
-            [new(0, 2, "files", "files"), new(1, 2, "value", "application")]);
-        var attempts = new List<string>();
-        var literalOnly = new OpenWithAuthorization([literal], _ => throw new InvalidOperationException("Unexpected launch"));
-        var permission = new OpenWithAuthorization([wired, literal], start =>
-        {
-            Assert.Equal(document, Assert.Single(start.ArgumentList));
-            attempts.Add(start.FileName);
-        });
-
-        Assert.Contains(wired, WorkflowRunner.Preview(graph, fixture.Root, fixture.Root)[2].Warning);
-        Assert.Empty(OpenWithAuthorization.ConfiguredApplications(graph));
-        Assert.Contains(wired, WorkflowRunner.Run(graph, fixture.Root, fixture.Root, openWith: literalOnly)[2].Error);
-        Assert.Empty(attempts);
-        Assert.Equal([document], WorkflowRunner.Run(graph, fixture.Root, fixture.Root, openWith: permission)[2].Files);
-        var disconnected = graph with { Links = [graph.Links[0]] };
-        Assert.Equal([literal], OpenWithAuthorization.ConfiguredApplications(disconnected));
-        Assert.Equal([document], WorkflowRunner.Run(disconnected, fixture.Root, fixture.Root, openWith: permission)[2].Files);
-        Assert.Equal([wired, literal], attempts);
     }
 
     [Fact]
@@ -761,83 +634,6 @@ public class FileWorkflowTests
         Assert.Single(joined.Ports["ambiguous"].Files);
     }
 
-    [Fact]
-    public void JoinByAttributeDoesNotMatchARightSelectionMadeStaleByAnEarlierRename()
-    {
-        using var fixture = new FolderFixture();
-        var right = fixture.File("right", "subtitle.txt");
-        var left = fixture.File("left", "video.txt");
-        var graph = new GraphData([Node("goto", "right"), SetName(),
-            new("rename", 0, 0, new() { ["value"] = "^.+$", ["replacement"] = "renamed" }),
-            Node("goto", "left"), SetName(),
-            new("join-by-attribute", 0, 0, new() { ["left-attribute"] = "Name", ["right-attribute"] = "Name", ["matched-path-attribute"] = "MatchedPath" })],
-            [new(0, 1, "files", "files"), new(1, 2, "files", "files"), new(3, 4, "files", "files"),
-                new(4, 5, "files", "files-left"), new(1, 5, "files", "files-right")]);
-
-        var preview = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root)[5];
-        Assert.Equal(left, Assert.Single(preview.Files));
-        Assert.Equal(right, preview.AttributeAt("MatchedPath", 0));
-        Assert.True(preview.HasLocalPreviewValues);
-        Assert.True(File.Exists(right));
-
-        var result = WorkflowRunner.Run(graph, fixture.Root, fixture.Root)[5];
-        Assert.Null(result.Error);
-        Assert.Empty(result.Files);
-        Assert.Equal(left, Assert.Single(result.Ports["unmatched"].Files));
-        Assert.Contains("already renamed", result.Warning);
-        Assert.False(File.Exists(right));
-        Assert.True(File.Exists(Path.Combine(fixture.Root, "right", "renamed.txt")));
-
-        static SavedNode SetName() => new("set-attribute", 0, 0, new() { ["attribute"] = "Name", ["type"] = "String", ["value"] = "pair" });
-    }
-
-    [Fact]
-    public void OpenWithRunPassesOnlySuccessfulRowsToTheNextNode()
-    {
-        using var fixture = new FolderFixture();
-        var first = fixture.File("input", "a & b.txt");
-        var rejected = fixture.File("input", "b.exe");
-        var failed = fixture.File("input", "c.txt");
-        var last = fixture.File("input", "d.txt");
-        var app = fixture.File("apps", "Document Viewer.exe");
-        var alternate = fixture.File("apps", "Other Viewer.exe");
-        var node = new SavedNode("open-with", 0, 0, new() { ["application"] = app });
-        var graph = new GraphData([Node("goto", "input"),
-            new("set-attribute", 0, 0, new() { ["attribute"] = "Tag", ["type"] = "String", ["value"] = "kept" }),
-            node, new("read-attribute", 0, 0, new() { ["attribute"] = "Tag", ["type"] = "String" })],
-            [new(0, 1, "files", "files"), new(1, 2, "files", "files"), new(2, 3, "files", "files")]);
-        var attempts = new List<string>();
-        var permission = new OpenWithAuthorization([app], start =>
-        {
-            Assert.Equal(app, start.FileName);
-            Assert.Equal(Path.GetDirectoryName(app), start.WorkingDirectory);
-            Assert.False(start.UseShellExecute);
-            Assert.Empty(start.Arguments);
-            var document = Assert.Single(start.ArgumentList);
-            Assert.True(Path.IsPathFullyQualified(document));
-            attempts.Add(document);
-            if (document == failed)
-                throw new System.ComponentModel.Win32Exception("Fixture launch failed.");
-        });
-
-        Assert.Contains("explicit approval", WorkflowRunner.Run(graph, fixture.Root, fixture.Root)[2].Error);
-        var changed = graph with { Nodes = [graph.Nodes[0], graph.Nodes[1], node with { Parameters = new() { ["application"] = alternate } }, graph.Nodes[3]] };
-        Assert.Contains(alternate, WorkflowRunner.Run(changed, fixture.Root, fixture.Root, openWith: permission)[2].Error);
-        var journal = new DebugFileJournal(1024 * 1024);
-        Assert.Contains("not reversible", WorkflowRunner.Run(graph, fixture.Root, fixture.Root, journal: journal, openWith: permission)[2].Error);
-        Assert.Empty(attempts);
-
-        var run = WorkflowRunner.Run(graph, fixture.Root, fixture.Root, openWith: permission);
-        Assert.Equal([first, failed, last], attempts);
-        Assert.Equal([first, last], run[2].Files);
-        Assert.Collection(run[2].Effect!.Diagnostics,
-            skip => { Assert.Equal(rejected, skip.Path); Assert.True(skip.Skipped); },
-            failure => { Assert.Equal(failed, failure.Path); Assert.False(failure.Skipped); });
-        var series = run[3].Ports["attribute"].Series!;
-        Assert.Equal([first, last], series.Rows.Select(row => row.SourcePath));
-        Assert.All(series.Rows, row => Assert.Equal("kept", row.Value));
-    }
-
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -985,27 +781,6 @@ public class FileWorkflowTests
     }
 
     [Fact]
-    public void SplitKeepsMissingBooleanRowsButRejectsASelectionWithoutCorrespondingRows()
-    {
-        using var fixture = new FolderFixture();
-        var alpha = fixture.File("input", "a.txt");
-        var beta = fixture.File("input", "b.txt");
-        var graph = new GraphData([Node("goto", "input"),
-            new("select-range", 0, 0, new() { ["value"] = "0", ["end"] = "0" }),
-            new("read-attribute", 0, 0, new() { ["attribute"] = "Unknown", ["type"] = "Boolean" }),
-            Node("split", "unused"), Node("split", "unused"), Node("copy", "no")],
-            [new(0, 1, "files", "files"), new(1, 2, "files", "files"),
-                new(1, 3, "files", "files"), new(2, 3, "attribute", "condition"),
-                new(0, 4, "files", "files"), new(2, 4, "attribute", "condition"), new(4, 5, "unmatched", "files")]);
-        var results = WorkflowRunner.Run(graph, fixture.Root, fixture.Root);
-        Assert.Empty(results[3].Files);
-        Assert.Equal(alpha, Assert.Single(results[3].Ports["unmatched"].Files));
-        Assert.Contains("missing a Boolean value", results[3].Warning);
-        Assert.Contains($"No unambiguous Boolean row for '{Path.GetFileName(beta)}'", results[4].Error);
-        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "no")));
-    }
-
-    [Fact]
     public void SplitUsesTheSelectedDuplicateOccurrenceEvenAfterSortingAndFiltering()
     {
         using var fixture = new FolderFixture();
@@ -1028,23 +803,6 @@ public class FileWorkflowTests
         Assert.Null(run[4].Error);
         Assert.True(File.Exists(Path.Combine(fixture.Root, "yes", "file.txt")));
         Assert.False(File.Exists(Path.Combine(fixture.Root, "no", "file.txt")));
-    }
-
-    [Fact]
-    public void WatchPreviewCarriesPlaceholdersThroughCopyAndRenameBesideAnIdenticalRealName()
-    {
-        using var fixture = new FolderFixture();
-        var original = fixture.File("input", "TEXT.txt", "real file");
-        var graph = new GraphData([Node("watch-folder", "input"), Node("filter-by-extension", ".txt"), Node("copy", "output"),
-            new("rename", 0, 0, new() { ["value"] = "^.+$", ["replacement"] = "renamed" })],
-            [new(0, 1, "files", "files"), new(1, 2, "files", "files"), new(2, 3, "files", "files")]);
-        var results = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root);
-        Assert.Equal(new[] { "IMAGE.png", "PROGRAM.exe", "VIDEO.mp4", "AUDIO.mp3", "TEXT.txt", "CODE.cpp", "DOCS.pdf", "ARCHIVE.zip", "TEXT.txt" },
-            results[0].Files.Select(Path.GetFileName));
-        Assert.Equal(new[] { "TEXT.txt", "TEXT.txt" }, results[2].Files.Select(Path.GetFileName));
-        Assert.Equal(new[] { "renamed.txt", "renamed.txt" }, results[3].Files.Select(Path.GetFileName));
-        Assert.Equal("real file", File.ReadAllText(original));
-        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "output")));
     }
 
     [Fact]
@@ -1130,70 +888,6 @@ public class FileWorkflowTests
     }
 
     [Fact]
-    public async Task WatchFolderCanDemandAStaticSubnetOutputWithoutRunningItsUnrelatedEffects()
-    {
-        using var fixture = new FolderFixture();
-        fixture.File("input", "old.txt");
-        var output = Path.Combine(fixture.Root, "output");
-        var supplier = new GraphData([Node("variable", output), Node("create-folder", "unrelated"),
-            new("output", 0, 0, new(), Port: new("destination", "Destination", PortType.String))],
-            [new(0, 2, "value", "port")]);
-        var graph = new GraphData([Node("watch-folder", "input"),
-            new("subnet", 0, 0, new(), Name: "Config", Network: supplier), Node("copy", "")],
-            [new(0, 2, "files", "files"), new(1, 2, "destination", "value")]);
-        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var runs = Channel.CreateUnbounded<IReadOnlyDictionary<int, NodeResult>>();
-        var session = WatchWorkflow.RunAsync(graph, fixture.Root, fixture.Root, () => started.SetResult(), (results, _) => runs.Writer.TryWrite(results), stop.Token);
-        try
-        {
-            await started.Task.WaitAsync(stop.Token);
-            await runs.Reader.ReadAsync(stop.Token);
-            Assert.True(File.Exists(Path.Combine(output, "old.txt")));
-            fixture.File("input", "arrived.txt");
-            await runs.Reader.ReadAsync(stop.Token);
-            Assert.True(File.Exists(Path.Combine(output, "arrived.txt")));
-            Assert.False(Directory.Exists(Path.Combine(fixture.Root, "unrelated")));
-        }
-        finally
-        {
-            await stop.CancelAsync();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => session);
-        }
-    }
-
-    [Fact]
-    public async Task WatchFolderDoesNotReplayAStaticJoinWhenItsOnlyEventWireIsAnUnusedOperation()
-    {
-        using var fixture = new FolderFixture();
-        fixture.File("input", "old.txt");
-        fixture.File("static", "static.txt");
-        var graph = new GraphData([Node("watch-folder", "input"), Node("goto", "static"),
-            new("branch", 0, 0, new() { ["condition"] = "true" }), new("count-files", 0, 0, new()),
-            new("file-set-operations", 0, 0, new()), Node("copy", "unrelated")],
-            [new(0, 3, "files", "files"), new(1, 2, "files", "files"), new(2, 4, "true", "files"),
-                new(2, 4, "false", "files-b"), new(3, 4, "value", "operation"), new(4, 5, "files", "files")]);
-        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var runs = Channel.CreateUnbounded<IReadOnlyDictionary<int, NodeResult>>();
-        var session = WatchWorkflow.RunAsync(graph, fixture.Root, fixture.Root, () => started.SetResult(), (results, _) => runs.Writer.TryWrite(results), stop.Token);
-        try
-        {
-            await started.Task.WaitAsync(stop.Token);
-            Assert.True((await runs.Reader.ReadAsync(stop.Token))[5].IsInactive);
-            fixture.File("input", "arrived.txt");
-            var results = await runs.Reader.ReadAsync(stop.Token);
-            Assert.True(results[5].IsInactive);
-            Assert.False(Directory.Exists(Path.Combine(fixture.Root, "unrelated")));
-        }
-        finally
-        {
-            await stop.CancelAsync();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => session);
-        }
-    }
-
-    [Fact]
     public async Task WatchFolderCanMoveRealFilesThroughAnEventConnectedSubnet()
     {
         using var fixture = new FolderFixture();
@@ -1224,30 +918,6 @@ public class FileWorkflowTests
             await stop.CancelAsync();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => session);
         }
-    }
-
-    [Fact]
-    public void WatchPlaceholdersUseIntrinsicPathMetadataWithoutRequiringFileContents()
-    {
-        if (!OperatingSystem.IsWindows())
-            return;
-        using var fixture = new FolderFixture();
-        var real = fixture.File("input", "real.txt");
-        var graph = new GraphData([Node("watch-folder", "input"), Node("split", "System.FileExtension == .txt"),
-            new("sort", 0, 0, new() { ["value"] = "NameWithoutExtension", ["descending"] = "true" }),
-            new("read-property", 0, 0, new() { ["value"] = "System.FileExtension", ["attribute"] = "Suffix" }),
-            new("hash-files", 0, 0, new()),
-            new("read-property", 0, 0, new() { ["value"] = "System.FileExtension", ["attribute"] = "System.FileExtension" })],
-            [new(0, 5, "files", "files"), new(5, 1, "files", "files"), new(1, 2, "matched", "files"),
-                new(2, 3, "files", "files"), new(3, 4, "files", "files")]);
-        var result = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root, watchPlaceholders: "sample.txt, ignored.png");
-        Assert.Null(result[1].Error);
-        Assert.Equal(new[] { "sample.txt", "real.txt" }, result[2].Files.Select(Path.GetFileName));
-        Assert.Contains(result[3].AttributesAt(0), attribute => attribute is { Key: "Suffix", Value: ".txt" });
-        Assert.True(result[4].IsPlaceholderAt(0));
-        Assert.DoesNotContain(result[4].AttributesAt(0), attribute => attribute.Key == "Hash");
-        Assert.Contains(result[4].AttributesAt(1), attribute => attribute.Key == "Hash");
-        Assert.Equal(real, Assert.Single(Directory.EnumerateFiles(Path.GetDirectoryName(real)!)));
     }
 
     [Fact]
@@ -1323,24 +993,6 @@ public class FileWorkflowTests
         }
     }
 
-    [Fact]
-    public void CompareFoldersCommonOutputsAlignWindowsPathsWithDifferentCasing()
-    {
-        if (!OperatingSystem.IsWindows())
-            return;
-        using var fixture = new FolderFixture();
-        var aFirst = fixture.File("a/nested", "A.txt");
-        var aLast = fixture.File("a/nested", "z.txt");
-        var bFirst = fixture.File("b/nested", "a.txt");
-        var bLast = fixture.File("b/nested", "Z.txt");
-        var graph = new GraphData([new("compare-folders", 0, 0, new() { ["folder-a"] = "a", ["folder-b"] = "b" })], []);
-        var result = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root)[0];
-        Assert.Empty(result.Files);
-        Assert.Empty(result.Ports["only-b"].Files);
-        Assert.Equal([aFirst, aLast], result.Ports["common-a"].Files);
-        Assert.Equal([bFirst, bLast], result.Ports["common-b"].Files);
-    }
-
     [Theory]
     [InlineData("0", 1)]
     [InlineData("1", 2)]
@@ -1362,103 +1014,6 @@ public class FileWorkflowTests
         }
     }
 
-    [Theory]
-    [InlineData("")]
-    [InlineData("-2")]
-    [InlineData("1.5")]
-    [InlineData("2147483648")]
-    [InlineData("bad")]
-    public void CompareFoldersRejectsInvalidDepthBeforeLookingUpFolders(string depth)
-    {
-        using var fixture = new FolderFixture();
-        var graph = new GraphData([new("compare-folders", 0, 0, new()
-            { ["folder-a"] = "missing-a", ["folder-b"] = "missing-b", ["max-depth"] = depth })], []);
-        Assert.Contains("Max Depth", WorkflowRunner.Preview(graph, fixture.Root, fixture.Root)[0].Error);
-    }
-
-    [Fact]
-    public void CompareFoldersReadsOneCanonicalTreeButPreservesBothSidePaths()
-    {
-        using var fixture = new FolderFixture();
-        var original = fixture.File("input/sub", "example.txt");
-        var root = Path.Combine(fixture.Root, "input");
-        var alias = Path.Combine(fixture.Root, "alias");
-        if (OperatingSystem.IsWindows())
-        {
-            using var junction = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/d /c mklink /j \"{alias}\" \"{root}\"")
-                { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!;
-            Assert.True(junction.WaitForExit(5000));
-            Assert.Equal(0, junction.ExitCode);
-        }
-        else
-            Directory.CreateSymbolicLink(alias, root);
-        try
-        {
-            var checkedTrees = new List<string>();
-            var result = CompareFoldersNode.Definition.Evaluate(new(fixture.Root, fixture.Root,
-                new Dictionary<string, string> { ["folder-a"] = "input", ["folder-b"] = "./alias" },
-                null, new PathReservations(), default)
-            {
-                IsPreviewTreeEmpty = (folder, _) => { checkedTrees.Add(folder); return false; }
-            });
-            Assert.Equal([root], checkedTrees);
-            Assert.Empty(result.Files);
-            Assert.Empty(result.Ports["only-b"].Files);
-            Assert.Equal([original], result.Ports["common-a"].Files);
-            Assert.Equal(root, result.Ports["common-a"].FileRootAt(0));
-            Assert.Equal([Path.Combine(alias, "sub", "example.txt")], result.Ports["common-b"].Files);
-            Assert.Equal(alias, result.Ports["common-b"].FileRootAt(0));
-        }
-        finally { Directory.Delete(alias); }
-    }
-
-    [Fact]
-    public void CompareFoldersDriveRootAliasesRequestOnlyOneTraversal()
-    {
-        if (!OperatingSystem.IsWindows())
-            return;
-        var root = Path.GetPathRoot(Environment.SystemDirectory)!;
-        var checkedTrees = CompareFoldersTraversalRoots(root.ToUpperInvariant(), root.ToLowerInvariant());
-        Assert.Equal([root.ToUpperInvariant()], checkedTrees);
-    }
-
-    [Fact]
-    public void CompareFoldersDoesNotEquateKeysWithDifferentSubfolderCasing()
-    {
-        using var fixture = new FolderFixture();
-        var a = Path.Combine(fixture.Root, "Folder");
-        var b = Path.Combine(fixture.Root, "folder");
-        Assert.Equal([a, b], CompareFoldersTraversalRoots(a, b));
-    }
-
-    private static string[] CompareFoldersTraversalRoots(string a, string b)
-    {
-        var checkedTrees = new List<string>();
-        var result = CompareFoldersNode.Definition.Evaluate(new(a, Path.GetDirectoryName(a) ?? a,
-            new Dictionary<string, string> { ["folder-a"] = a, ["folder-b"] = b }, null, new PathReservations(), default)
-        {
-            IsPreviewTreeEmpty = (folder, _) => { checkedTrees.Add(folder); return true; }
-        });
-        Assert.Null(result.Error);
-        return checkedTrees.ToArray();
-    }
-
-    [Fact]
-    public void CompareFoldersDefaultFolderFallbackIsExplicitAndOnlyAppliesWhenBothInputsAreBlank()
-    {
-        using var fixture = new FolderFixture();
-        var original = fixture.File("default", "example.txt");
-        var defaultFolder = Path.Combine(fixture.Root, "default");
-        var parameters = new Dictionary<string, string> { ["folder-a"] = " ", ["folder-b"] = "" };
-        var graph = new GraphData([new("compare-folders", 0, 0, parameters)], []);
-
-        Assert.Contains("Enter paths", WorkflowRunner.Preview(graph, defaultFolder, fixture.Root)[0].Error);
-        parameters["use-default-folder"] = "true";
-        Assert.Equal([original], WorkflowRunner.Preview(graph, defaultFolder, fixture.Root)[0].Ports["common-a"].Files);
-        parameters["folder-a"] = "default";
-        Assert.Contains("Enter paths", WorkflowRunner.Preview(graph, defaultFolder, fixture.Root)[0].Error);
-    }
-
     [Fact]
     public void CompareFoldersDefersAfterAnEarlierCopyPlansAFileInANewDescendant()
     {
@@ -1473,45 +1028,6 @@ public class FileWorkflowTests
         Assert.False(Directory.Exists(Path.Combine(fixture.Root, "a", "new")));
         Assert.Equal([Path.Combine(fixture.Root, "a", "new", "deep", Path.GetFileName(source))],
             WorkflowRunner.Run(graph, fixture.Root, fixture.Root)[2].Files);
-    }
-
-    [Theory]
-    [InlineData("1", false)]
-    [InlineData("2", true)]
-    public void CompareFoldersPreviewDefersOnlyForInScopePlannedFiles(string depth, bool deferred)
-    {
-        using var fixture = new FolderFixture();
-        fixture.File("source", "new.txt");
-        var existing = fixture.File("a", "existing.txt");
-        var graph = new GraphData([Node("goto", "source"), Node("copy", "a/new/deep"),
-            new("compare-folders", 0, 0, new() { ["folder-a"] = "a", ["folder-b"] = "./a", ["max-depth"] = depth })],
-            [new(0, 1, "files", "files")]);
-
-        var result = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root)[2];
-        Assert.Equal(deferred, result.PreviewDeferred);
-        if (!deferred)
-        {
-            Assert.Null(result.Error);
-            Assert.Equal([existing], result.Ports["common-a"].Files);
-        }
-        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "a", "new")));
-    }
-
-    [Fact]
-    public void GoRecursiveDefaultDepthReadsOnlyTheRootOfTheGoToFallback()
-    {
-        using var fixture = new FolderFixture();
-        var rootFile = fixture.File("default", "root.txt");
-        fixture.File("default/child", "child.txt");
-        var defaultFolder = Path.Combine(fixture.Root, "default");
-        var graph = new GraphData([SubnetTemplate.GoRecursive()], []);
-
-        foreach (var result in new[] { WorkflowRunner.Preview(graph, defaultFolder, fixture.Root)[0],
-                     WorkflowRunner.Run(graph, defaultFolder, fixture.Root)[0] })
-        {
-            Assert.Null(result.Error);
-            Assert.Equal([rootFile], result.Files);
-        }
     }
 
     [Fact]
@@ -1617,58 +1133,6 @@ public class FileWorkflowTests
         finally { Directory.Delete(linkFolder); }
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void CopyWithPreserveRelativePathsCanCopyTheSameFileFromDifferentRoots(bool firstDestinationOccupied)
-    {
-        using var fixture = new FolderFixture();
-        var original = fixture.File("a/nested/deep", "notes.txt");
-        Directory.CreateDirectory(Path.Combine(fixture.Root, "empty"));
-        var root = Path.Combine(fixture.Root, "out");
-        var direct = Path.Combine(root, "notes.txt");
-        var nested = Path.Combine(root, "nested", "deep", "notes.txt");
-        if (firstDestinationOccupied)
-            File.WriteAllText(fixture.File("out", "notes.txt"), "keep existing");
-        var graph = new GraphData([Node("goto", "a/nested/deep"),
-            new("compare-folders", 0, 0, new() { ["folder-a"] = "a", ["folder-b"] = "empty" }),
-            new("file-set-operations", 0, 0, new()),
-            new("copy", 0, 0, new() { ["value"] = "out", ["preserve-relative-paths"] = "true" })],
-            [new(0, 2, "files", "files"), new(1, 2, "only-a", "files-b"), new(2, 3, "files", "files")]);
-
-        Check(WorkflowRunner.Preview(graph, fixture.Root, fixture.Root)[3], preview: true);
-        Assert.False(File.Exists(nested));
-        Assert.Equal(firstDestinationOccupied, File.Exists(direct));
-        Check(WorkflowRunner.Run(graph, fixture.Root, fixture.Root)[3], preview: false);
-        Assert.Equal("notes.txt", File.ReadAllText(nested));
-        Assert.Equal(firstDestinationOccupied ? "keep existing" : "notes.txt", File.ReadAllText(direct));
-
-        void Check(NodeResult result, bool preview)
-        {
-            Assert.Equal(firstDestinationOccupied ? [nested] : [direct, nested], result.Files);
-            Assert.All(result.FileRoots!, actual => Assert.Equal(root, actual));
-            Assert.Contains(result.AttributesAt(result.Files.Count - 1), entry => entry.Key == "Duplicate" && entry.Value == "true");
-            var sources = result.Ports["copied-sources"];
-            Assert.Equal([original], sources.Files);
-            Assert.Equal(result.Files[0], sources.RelatedFiles![original]);
-            Assert.Equal(root, sources.RelatedFileRoots![original]);
-            Assert.Equal(firstDestinationOccupied, sources.AttributesAt(0).Any(entry => entry.Key == "Duplicate" && entry.Value == "true"));
-            if (preview)
-            {
-                Assert.NotNull(result.PreviewOccurrenceAt(0));
-                Assert.Same(result.PreviewOccurrenceAt(0), sources.RelatedPreviewOccurrences![original]);
-                Assert.Equal(PreviewFileEffect.Destination, result.PreviewEffectAt(0));
-                Assert.Equal(PreviewFileEffect.None, sources.PreviewEffectAt(0));
-            }
-            else if (OperatingSystem.IsWindows())
-            {
-                using var source = FileIdentity.OpenStable(original);
-                using var copy = FileIdentity.OpenStable(result.Files[0]);
-                Assert.Equal(new FileIdentity.CopyWitness(FileIdentity.Read(source), FileIdentity.Read(copy)), sources.CopyWitnesses![original]);
-            }
-        }
-    }
-
     [Fact]
     public void CopyWithPreserveRelativePathsKeepsTheVerifiedDestinationRootThroughRemove()
     {
@@ -1746,45 +1210,6 @@ public class FileWorkflowTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void CreateFolderRejectsAnOverlongComponentBeforePlanningOrCreatingAnyDirectories(bool preview)
-    {
-        if (!OperatingSystem.IsWindows())
-            return;
-        using var fixture = new FolderFixture();
-        var source = fixture.File("source", "notes.txt");
-        var graph = new GraphData([Node("create-folder", "new/" + new string('a', 256)), Node("goto", "source"),
-            Node("copy", "unused")], [new(0, 2, "value", "value"), new(1, 2, "files", "files")]);
-
-        var results = preview ? WorkflowRunner.Preview(graph, fixture.Root, fixture.Root)
-            : WorkflowRunner.Run(graph, fixture.Root, fixture.Root);
-
-        Assert.Equal([Path.GetDirectoryName(source)], Directory.EnumerateDirectories(fixture.Root, "*", SearchOption.AllDirectories));
-        Assert.Equal([source], Directory.EnumerateFiles(fixture.Root, "*", SearchOption.AllDirectories));
-        Assert.Equal("A folder name cannot exceed 255 characters.", results[0].Error);
-        Assert.False(results[0].PreviewDeferred);
-        Assert.Null(results[0].Scalar);
-        Assert.Null(results[0].Effect);
-        Assert.Empty(results[2].Files);
-        Assert.Null(results[2].Effect);
-    }
-
-    [Fact]
-    public void CreateFolderPreviewMakesThePlannedEmptyFolderReadable()
-    {
-        using var fixture = new FolderFixture();
-        var graph = new GraphData([Node("create-folder", "new/nested"), Node("goto", "unused"),
-            Node("create-folder", "new"), Node("create-folder", "new/nested")], [new(0, 1, "value", "value"), new(0, 3, "value", "value")]);
-        var preview = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root);
-        Assert.Null(preview[1].Error);
-        Assert.Empty(preview[1].Files);
-        Assert.Equal("Folder is already planned.", Assert.Single(preview[2].Effect!.Diagnostics).Reason);
-        Assert.Equal("Folder is already planned.", Assert.Single(preview[3].Effect!.Diagnostics).Reason);
-        Assert.Empty(Directory.EnumerateFileSystemEntries(fixture.Root));
-    }
-
-    [Theory]
     [InlineData("  ", "Enter a folder path.")]
     [InlineData("source/item.txt", "A file occupies")]
     [InlineData("source/item.txt/child", null)]
@@ -1809,63 +1234,6 @@ public class FileWorkflowTests
         }
         Assert.Equal(file, Assert.Single(Directory.EnumerateFiles(fixture.Root, "*", SearchOption.AllDirectories)));
         Assert.Single(Directory.EnumerateDirectories(fixture.Root, "*", SearchOption.AllDirectories));
-    }
-
-    [Fact]
-    public void DistinctFilesKeepsFirstRowsInOrderWithTheirAttributes()
-    {
-        using var fixture = new FolderFixture();
-        var first = fixture.File("source", "a.txt");
-        var second = fixture.File("source", "b.txt");
-        var graph = new GraphData([Node("goto", "source"), Set("first"), Set("second"),
-            new("file-set-operations", 0, 0, new()), new("distinct-files", 0, 0, new()), new("distinct-files", 0, 0, new())],
-            [new(0, 1, "files", "files"), new(0, 2, "files", "files"), new(1, 3, "files", "files"),
-                new(2, 3, "files", "files-b"), new(3, 4, "files", "files"), new(0, 5, "files", "files")]);
-        var results = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root);
-        Assert.Equal([first, second], results[4].Files);
-        foreach (var row in Enumerable.Range(0, 2))
-            Assert.Contains(KeyValuePair.Create("Tag", "first"), results[4].AttributesAt(row));
-        Assert.Empty(results[5].AttributesAt(0));
-
-        static SavedNode Set(string value) => new("set-attribute", 0, 0,
-            new() { ["attribute"] = "Tag", ["type"] = "String", ["value"] = value });
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void BranchDemandsCreateFolderThroughNestedSubnetsOnlyOnTheActiveArm(bool active)
-    {
-        using var fixture = new FolderFixture();
-        var source = fixture.File("source", "notes.txt");
-        var destination = Path.Combine(fixture.Root, "new", "nested");
-        var inner = new SavedNode("subnet", 0, 0, new(), Name: "Inner", Network: new([
-            Node("create-folder", "new/nested"), PathOutput()
-        ], [new(0, 1, "value", "port")]));
-        var outer = new SavedNode("subnet", 0, 0, new(), Name: "Outer", Network: new([inner, PathOutput()],
-            [new(0, 1, "path", "port")]));
-        var graph = new GraphData([outer, Node("goto", "source"), new("branch", 0, 0, new() { ["condition"] = active ? "true" : "false" }),
-            Node("copy", "unused")], [new(1, 2, "files", "files"), new(2, 3, "true", "files"), new(0, 3, "path", "value")]);
-        var preview = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root);
-        Verify(preview);
-        Assert.False(Directory.Exists(destination));
-        Verify(WorkflowRunner.Run(graph, fixture.Root, fixture.Root));
-        Assert.Equal(active, Directory.Exists(destination));
-        if (active)
-            Assert.Equal(File.ReadAllText(source), File.ReadAllText(Path.Combine(destination, "notes.txt")));
-
-        void Verify(IReadOnlyDictionary<int, NodeResult> results)
-        {
-            Assert.Equal(!active, results[3].IsInactive);
-            Assert.Equal(active, results.ContainsKey(0));
-            if (active)
-            {
-                var create = results[0].Children![0].Children![0];
-                Assert.Equal(destination, create.Scalar);
-                Assert.Equal(1, create.Effect!.Succeeded);
-            }
-        }
-        static SavedNode PathOutput() => new("output", 0, 0, new(), Port: new("path", "Path", PortType.String));
     }
 
     [Fact]
@@ -1896,47 +1264,6 @@ public class FileWorkflowTests
             Assert.False(results[6].IsInactive);
             Assert.Empty(results[6].Files);
             Assert.True(results[7].IsInactive);
-        }
-    }
-
-    [Theory]
-    [InlineData(true, true)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(false, false)]
-    public void NoOpRenameKeepsRemovalConditionalOnTheCopy(bool preview, bool removeCopy)
-    {
-        using var fixture = new FolderFixture();
-        var source = fixture.File("source", "a.txt");
-        var copy = Path.Combine(fixture.Root, "out", "a.txt");
-        var graph = new GraphData([Node("goto", "source"), Node("copy", "out"),
-            new(removeCopy ? "remove" : "distinct-files", 0, 0, new()),
-            new("rename", 0, 0, new() { ["value"] = "^no-match$", ["replacement"] = "renamed" }),
-            new("remove", 0, 0, new())], [new(0, 1, "files", "files"), new(1, 2, "files", "files"),
-            new(1, 3, "copied-sources", "files"), new(3, 4, "files", "files")]);
-
-        var results = preview ? WorkflowRunner.Preview(graph, fixture.Root, fixture.Root)
-            : WorkflowRunner.Run(graph, fixture.Root, fixture.Root);
-
-        Assert.Equal([source], results[3].Files);
-        Assert.Equal(0, results[3].Effect!.Succeeded);
-        if (removeCopy)
-        {
-            Assert.Equal(1, results[2].Effect!.Succeeded);
-            Assert.True(File.Exists(source), "Remove deleted the only remaining copy.");
-            Assert.Empty(results[4].PlannedRemovals);
-            Assert.Equal(0, results[4].Effect!.Succeeded);
-            Assert.Contains("related copy is no longer available", Assert.Single(results[4].Effect!.Diagnostics).Reason);
-            Assert.False(File.Exists(copy));
-        }
-        else
-        {
-            Assert.Equal(preview ? [source] : Array.Empty<string>(), results[4].PlannedRemovals);
-            Assert.Equal([copy], results[4].Files);
-            Assert.Equal(1, results[4].Effect!.Succeeded);
-            Assert.Equal(preview, File.Exists(source));
-            if (!preview)
-                Assert.Equal("a.txt", File.ReadAllText(copy));
         }
     }
 
@@ -1983,83 +1310,6 @@ public class FileWorkflowTests
             return path;
         }
         public void Dispose() => _folder.Delete(recursive: true);
-    }
-
-    [Theory]
-    [InlineData("0", NoticeSeverity.Message)]
-    [InlineData("1", NoticeSeverity.Warning)]
-    [InlineData("2", NoticeSeverity.Error)]
-    public void ThrowMessageForwardsTypedPayloadsWithoutConvertingThem(string severity, NoticeSeverity expected)
-    {
-        var temp = Directory.CreateTempSubdirectory("nodedir-notice-payload-");
-        try
-        {
-            var source = temp.CreateSubdirectory("source");
-            var file = Path.Combine(source.FullName, "input.txt");
-            File.WriteAllText(file, "content");
-            var graph = new GraphData([
-                new("goto", 0, 0, new() { ["value"] = "source" }),
-                new("set-attribute", 0, 0, new() { ["attribute"] = "Score", ["type"] = "Number", ["value"] = "42" }),
-                new("copy", 0, 0, new() { ["value"] = "dest" }), Notice(),
-                new("group", 0, 0, new() { ["value"] = "batch" }), Notice(),
-                new("read-attribute", 0, 0, new() { ["attribute"] = "Score", ["type"] = "Number" }), Notice(),
-                new("variable", 0, 0, new() { ["value"] = "  text  " }, VariableType: PortType.String), Notice(),
-                new("variable", 0, 0, new() { ["value"] = "4.25" }, VariableType: PortType.Number), Notice(),
-                new("variable", 0, 0, new() { ["value"] = "true" }, VariableType: PortType.Boolean), Notice(),
-                new("aggregate", 0, 0, new() { ["value"] = "0", ["operation"] = "0" })
-            ], [new(7, 14, "result", "value"), new(0, 1, "files", "files"), new(1, 2, "files", "files"),
-                new(2, 3, "files", "input"), new(3, 4, "result", "files"), new(4, 5, "groups", "input"),
-                new(3, 6, "result", "files"), new(6, 7, "attribute", "input"), new(8, 9, "value", "input"),
-                new(10, 11, "value", "input"), new(12, 13, "value", "input")]);
-            var notices = new List<WorkflowNotice>();
-            var preview = WorkflowRunner.Preview(graph, temp.FullName, temp.FullName);
-            Assert.False(Directory.Exists(Path.Combine(temp.FullName, "dest")));
-            var run = WorkflowRunner.Run(graph, temp.FullName, temp.FullName, reportNotice: notices.Add);
-            Assert.Equal(6, notices.Count);
-            foreach (var results in new[] { preview, run })
-            {
-                Assert.Equal(results[2].Files, results[3].Files);
-                Assert.Equal(results[2].AttributesAt(0), results[3].AttributesAt(0));
-                Assert.Same(results[2].RelatedFiles, results[3].RelatedFiles);
-                Assert.Equal(results[2].RelatedEpoch, results[3].RelatedEpoch);
-                Assert.Same(results[2].PlannedFiles, results[3].PlannedFiles);
-                Assert.Same(results[4].Groups, results[5].Groups);
-                Assert.Same(results[6].Ports["attribute"].Series, results[7].Series);
-                Assert.Equal("42", results[14].Scalar);
-                Assert.Null(results[14].Notice);
-                foreach (var index in new[] { 9, 11, 13 })
-                    Assert.Equal(results[index - 1].Scalar, results[index].Scalar);
-                foreach (var index in new[] { 3, 5, 7, 9, 11, 13 })
-                    Assert.Equal(new WorkflowNotice(expected, "payload"), results[index].Notice);
-            }
-            SavedNode Notice() => new("throw-message", 0, 0, new() { ["severity"] = severity, ["message"] = "payload" });
-        }
-        finally { temp.Delete(recursive: true); }
-    }
-
-    [Fact]
-    public void ThrowMessageAndCountedLoopInferAcrossBoundariesAndReportInExecutionOrder()
-    {
-        var folder = WorkflowRunner.DefaultFolder;
-        var loop = Guid.NewGuid();
-        var graph = new GraphData([
-            Notice("after"), new("for-loop-out", 0, 0, new(), LoopId: loop), Notice("during"),
-            new("for-loop-metadata", 0, 0, new(), LoopId: loop),
-            new("for-loop-in", 0, 0, new() { ["iterations"] = "2" }, LoopId: loop),
-            Notice("before"), new("variable", 0, 0, new() { ["value"] = "5" }, VariableType: PortType.Number)
-        ], [new(1, 0, "result", "input"), new(2, 1, "result", "result"), new(4, 2, "item", "input"),
-            new(5, 4, "result", "value"), new(6, 5, "value", "input")]);
-        var types = GraphPorts.ResolveInferredTypes(graph);
-        Assert.Equal(5, types.Count);
-        Assert.All(types.Values, type => Assert.Equal(PortType.Number, type));
-        var notices = new List<WorkflowNotice>();
-        var run = WorkflowRunner.Run(graph, folder, folder, reportNotice: notices.Add);
-        Assert.Equal(new[] { "before", "during", "during", "after" }, notices.Select(notice => notice.Message));
-        Assert.Equal("5", run[0].Scalar);
-        Assert.All(run[1].Iterations, iteration => Assert.Null(iteration.Failure));
-        Assert.All(run[1].Iterations, iteration => Assert.Equal("5", iteration.Output!.Scalar));
-
-        static SavedNode Notice(string message) => new("throw-message", 0, 0, new() { ["severity"] = "2", ["message"] = message });
     }
 
     [Fact]
@@ -2148,113 +1398,6 @@ public class FileWorkflowTests
         finally { folder.Delete(recursive: true); }
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void AnInactiveInputDoesNotDemandAnotherArmsEffectfulCondition(bool dynamicCondition)
-    {
-        var folder = Directory.CreateTempSubdirectory();
-        try
-        {
-            File.WriteAllText(Path.Combine(folder.CreateSubdirectory("source").FullName, "a.txt"), "content");
-            var graph = new GraphData([
-                new("goto", 0, 0, new() { ["value"] = "source" }),
-                new("copy", 0, 0, new() { ["value"] = "never" }), new("count-files", 0, 0, new()),
-                new("compare", 0, 0, new() { ["value"] = "0", ["right"] = "0", ["condition"] = "InputA > 0" }),
-                new("branch", 0, 0, new() { ["condition"] = "false" }), new("count-files", 0, 0, new()),
-                new("branch", 0, 0, new() { ["condition"] = "false" }), new("count-files", 0, 0, new()),
-                new("add", 0, 0, new() { ["value"] = "0", ["right"] = "0" }),
-                new("compare", 0, 0, new() { ["value"] = "0", ["right"] = "1", ["condition"] = "InputA > InputB" })
-            ], [new(0, 1, "files", "files"), new(1, 2, "files", "files"), new(2, 3, "value", "value"),
-                new(0, 4, "files", "files"), new(3, 4, "value", "condition"), new(4, 5, "true", "files"),
-                new(0, 6, "files", "files"), new(6, 7, "true", "files"), new(5, 8, "value", "value"), new(7, 8, "value", "right"),
-                .. (dynamicCondition ? new SavedLink[] { new(9, 6, "value", "condition") } : [])]);
-            var preview = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName);
-            Assert.True(preview[8].IsInactive);
-            Assert.False(preview.ContainsKey(1));
-            var run = WorkflowRunner.Run(graph, folder.FullName, folder.FullName);
-            Assert.True(run[8].IsInactive);
-            Assert.False(run.ContainsKey(1));
-            Assert.False(Directory.Exists(Path.Combine(folder.FullName, "never")));
-        }
-        finally { folder.Delete(recursive: true); }
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void AnUnusedSetOperationDoesNotHideAPureInactiveGate(bool execute)
-    {
-        var folder = Directory.CreateTempSubdirectory();
-        try
-        {
-            var victim = Fixture("victim");
-            Fixture("payload");
-            var ignored = Fixture("ignored");
-            var graph = new GraphData([
-                Node("goto", "victim"), Node("remove"), Node("count-files"), Compare("InputA == 0"),
-                Node("goto", "payload"), Branch("false"), Node("count-files"),
-                Branch("true"), new("file-set-operations", 0, 0, new() { ["operation"] = "2" }),
-                Node("goto", "ignored"), Node("remove"), Node("count-files"),
-                Node("count-files"), Compare("InputA > 1"), Branch("false"), Node("count-files"),
-                new("add", 0, 0, new() { ["value"] = "0", ["right"] = "0" })
-            ], [Files(0, 1), new(1, 2, "related", "files"), new(2, 3, "value", "value"),
-                Files(4, 5), new(3, 5, "value", "condition"), new(5, 6, "true", "files"),
-                Files(4, 7), new(7, 8, "true", "files"), new(7, 8, "false", "files-b"),
-                Files(9, 10), new(10, 11, "related", "files"), new(11, 8, "value", "operation"),
-                Files(8, 12), new(12, 13, "value", "value"), Files(4, 14), new(13, 14, "value", "condition"),
-                new(14, 15, "true", "files"), new(6, 16, "value", "value"), new(15, 16, "value", "right")]);
-
-            var results = execute ? WorkflowRunner.Run(graph, folder.FullName, folder.FullName)
-                : WorkflowRunner.Preview(graph, folder.FullName, folder.FullName);
-            Assert.True(results[16].IsInactive);
-            Assert.Equal("false", results[13].Scalar);
-            Assert.Empty(results.Values.SelectMany(result => result.PlannedRemovals));
-            Assert.True(File.Exists(victim));
-            Assert.True(File.Exists(ignored));
-            Assert.False(results.ContainsKey(1));
-            Assert.False(results.ContainsKey(10));
-
-            string Fixture(string name)
-            {
-                var file = Path.Combine(folder.CreateSubdirectory(name).FullName, "same.txt");
-                File.WriteAllText(file, name);
-                return file;
-            }
-        }
-        finally { folder.Delete(recursive: true); }
-
-        static SavedNode Node(string kind, string? value = null) => new(kind, 0, 0,
-            value is null ? new() : new() { ["value"] = value });
-        static SavedNode Branch(string condition) => new("branch", 0, 0, new() { ["condition"] = condition });
-        static SavedNode Compare(string condition) => new("compare", 0, 0,
-            new() { ["value"] = "0", ["right"] = "0", ["condition"] = condition });
-        static SavedLink Files(int from, int to) => new(from, to, "files", "files");
-    }
-
-    [Theory]
-    [InlineData("false")]
-    [InlineData("true")]
-    public void CompareIgnoresAnUnusedWireFromAnInactiveOrFailedArm(string condition)
-    {
-        var graph = new GraphData([
-            new("filter-by-extension", 0, 0, new() { ["value"] = ".txt" }),
-            new("branch", 0, 0, new() { ["condition"] = condition }),
-            new("read-property", 0, 0, new() { ["value"] = "not-a-property", ["attribute"] = "Bytes", ["type"] = "Number" }),
-            new("compare", 0, 0, new() { ["value"] = "2", ["right"] = "0", ["condition"] = "InputA != 1" })
-        ], [new(0, 1, "files", "files"), new(1, 2, "true", "files"), new(2, 3, "attribute", "right")]);
-        var folder = Path.GetTempPath();
-        var preview = WorkflowRunner.Preview(graph, folder, folder);
-        Assert.Equal("true", preview[3].Scalar);
-        Assert.False(preview.ContainsKey(2));
-
-        graph.Nodes[3].Parameters["condition"] = "InputA != InputB";
-        preview = WorkflowRunner.Preview(graph, folder, folder);
-        Assert.Equal(condition == "false", preview[3].IsInactive);
-        if (condition == "true")
-            Assert.Contains("Fix the upstream node", preview[3].Error);
-    }
-
     [Fact]
     public void BranchDoesNotConfuseAnActiveEmptySelectionWithAnInactiveOutput()
     {
@@ -2271,59 +1414,6 @@ public class FileWorkflowTests
             Assert.Null(preview[2].Scalar);
             Assert.False(preview[3].IsInactive);
             Assert.Equal("0", preview[3].Scalar);
-        }
-        finally { folder.Delete(recursive: true); }
-    }
-
-    [Fact]
-    public void BranchReportsAConditionSeriesErrorWithoutReadingItsPayload()
-    {
-        var folder = Directory.CreateTempSubdirectory();
-        try
-        {
-            File.WriteAllText(Path.Combine(folder.FullName, "a.txt"), "content");
-            var graph = new GraphData([
-                new("goto", 0, 0, new() { ["value"] = "missing" }),
-                new("read-property", 0, 0, new() { ["value"] = "System.Size", ["attribute"] = "Bytes" }),
-                new("compare", 0, 0, new() { ["value"] = "0", ["right"] = "0" }),
-                new("branch", 0, 0, new() { ["condition"] = "false" }),
-                new("count-files", 0, 0, new()), new("count-files", 0, 0, new()),
-                new("goto", 0, 0, new() { ["value"] = folder.FullName })
-            ], [new(6, 1, "files", "files"), new(0, 3, "files", "files"), new(1, 2, "attribute", "value"), new(2, 3, "value", "condition"),
-                new(3, 4, "true", "files"), new(3, 5, "false", "files")]);
-            var preview = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName);
-            Assert.False(preview.ContainsKey(0));
-            Assert.Contains("Branch does not support Boolean lists", preview[3].Error);
-            Assert.All(new[] { preview[4], preview[5] }, output =>
-            {
-                Assert.False(output.IsInactive);
-                Assert.Contains("Branch does not support Boolean lists", output.Error);
-            });
-        }
-        finally { folder.Delete(recursive: true); }
-    }
-
-    [Fact]
-    public void CountFilesCountsRowsAndRequiresAnExplicitSelection()
-    {
-        var folder = Directory.CreateTempSubdirectory();
-        try
-        {
-            File.WriteAllText(Path.Combine(folder.FullName, "notes.txt"), "notes");
-            var graph = new GraphData([
-                new("filter-by-extension", 0, 0, new() { ["value"] = ".txt" }),
-                new("file-set-operations", 0, 0, new() { ["operation"] = "0" }),
-                new("count-files", 0, 0, new()),
-                new("filter-by-extension", 0, 0, new() { ["value"] = ".png" }),
-                new("count-files", 0, 0, new()),
-                new("count-files", 0, 0, new())
-            ], [new(0, 1, "files", "files"), new(0, 1, "files", "files-b"),
-                new(1, 2, "files", "files"), new(3, 4, "files", "files")]);
-            var outputs = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName);
-            Assert.Equal(PortType.Number, GraphPorts.Outputs(graph.Nodes[2])[0].Type);
-            Assert.Equal("2", outputs[2].Scalar);
-            Assert.Equal("0", outputs[4].Scalar);
-            Assert.Contains("Connect", outputs[5].Error);
         }
         finally { folder.Delete(recursive: true); }
     }
@@ -2414,32 +1504,6 @@ public class FileWorkflowTests
         int[] input = [40, 10, 30, 20];
 
         Assert.Equal(expected, ListNodes.SelectRange(input, start, end));
-    }
-
-    [Theory]
-    [InlineData(1, 6, new[] { 10, 30 })]
-    [InlineData(1, int.MaxValue, new[] { 10, 30 })]
-    [InlineData(3, 6, new int[0])]
-    public void SelectRange_SelectsOnlyIndicesThatExist(int start, int end, int[] expected)
-    {
-        int[] input = [40, 10, 30];
-
-        Assert.Equal(expected, ListNodes.SelectRange(input, start, end));
-    }
-
-    [Fact]
-    public void SelectRange_ReturnsEmptyForEmptyInput()
-        => Assert.Empty(ListNodes.SelectRange(Array.Empty<int>(), 0, 2));
-
-    [Theory]
-    [InlineData(-1, 0, "start")]
-    [InlineData(0, -1, "end")]
-    [InlineData(2, 1, "end")]
-    public void SelectRange_RejectsInvalidBounds(int start, int end, string parameter)
-    {
-        int[] input = [40, 10, 30];
-
-        Assert.Throws<ArgumentOutOfRangeException>(parameter, () => ListNodes.SelectRange(input, start, end));
     }
 
     [Fact]

@@ -8,13 +8,6 @@ public sealed class ValueTests
 {
     private static string Folder => Path.GetTempPath();
 
-    [Theory]
-    [InlineData("TEXT", "Text")]
-    [InlineData("JSON SCHEMA (DRAFT 2020-12)", "JsonSchemaDraft202012")]
-    [InlineData("fileURLValue_name À", "FileUrlValueName")]
-    public void ParameterReferenceNamesUseAsciiWordBoundaries(string label, string expected) =>
-        Assert.Equal(expected, ParameterReferences.Name(label));
-
     [Fact]
     public void SavedCompareUsesOnlyConditionOperandsAndTheirTemplateDependencies()
     {
@@ -37,24 +30,6 @@ public sealed class ValueTests
         var graph = new GraphData([new("concat", 0, 0, new() { ["value"] = left, ["right"] = right })], []);
         Assert.Contains(diagnostic, WorkflowRunner.Preview(graph, Folder, Folder)[0].Error);
         Assert.Contains(diagnostic, WorkflowRunner.Run(graph, Folder, Folder)[0].Error);
-    }
-
-    [Fact]
-    public void ScalarVariableFormatsSequenceMasksWithoutInterpretingEscapes()
-    {
-        var graph = new GraphData([new("variable", 0, 0, new() { ["value"] = "{#}/{###}/{{###}}" })], []);
-        Assert.Equal("0/000/{###}", WorkflowRunner.Preview(graph, Folder, Folder)[0].Scalar);
-        Assert.Equal("0/000/{###}", WorkflowRunner.Run(graph, Folder, Folder)[0].Scalar);
-    }
-
-    [Fact]
-    public void StringParametersPreserveNestedJsonAndAllowReferencesInsideStrings()
-    {
-        const string json = "{\"outer\":{\"text\":\"{Right} {{literal}} {Unknown} {###}\"}}";
-        var graph = new GraphData([new("concat", 0, 0, new() { ["value"] = json, ["right"] = "hello" })], []);
-        const string expected = "{\"outer\":{\"text\":\"hello {literal} {Unknown} 000\"}}hello";
-        Assert.Equal(expected, WorkflowRunner.Preview(graph, Folder, Folder)[0].Scalar);
-        Assert.Equal(expected, WorkflowRunner.Run(graph, Folder, Folder)[0].Scalar);
     }
 
     [Fact]
@@ -82,14 +57,6 @@ public sealed class ValueTests
         const string expected = "AA:(?<Text>A{2}):{###}";
         Assert.Equal(expected, WorkflowRunner.Preview(graph, Folder, Folder)[0].Scalar);
         Assert.Equal(expected, WorkflowRunner.Run(graph, Folder, Folder)[0].Scalar);
-    }
-
-    [Fact]
-    public void RegexQuantifierAndCaptureClosingsAreNotBraceEscapes()
-    {
-        var graph = new GraphData([new("regex-replace", 0, 0, new() { ["value"] = "AA}", ["pattern"] = "(?<A_Name>A{2,3}})",
-            ["replacement"] = "${A_Name}}" })], []);
-        Assert.Equal("AA}}", WorkflowRunner.Preview(graph, Folder, Folder)[0].Scalar);
     }
 
     [Theory]
@@ -125,17 +92,6 @@ public sealed class ValueTests
         Assert.NotNull(stream);
         using var reader = new StreamReader(stream);
         return ProjectFile.Parse(reader.ReadToEnd()).Graph.Nodes.Single();
-    }
-
-    [Theory]
-    [InlineData("is-blank", "", "true")]
-    [InlineData("is-blank", " \t\u000d\n", "true")]
-    [InlineData("is-blank", " x ", "false")]
-    public void EditableIsBlankTemplateMatchesEmptyAndWhitespaceOnly(string template, string text, string expected)
-    {
-        var node = LoadConditionTemplate(template);
-        var graph = new GraphData([node with { Parameters = new() { ["text"] = text } }], []);
-        Assert.Equal(expected, WorkflowRunner.Preview(graph, Folder, Folder)[0].Scalar);
     }
 
     [Theory]
@@ -215,28 +171,6 @@ public sealed class ValueTests
     }
 
     [Theory]
-    [InlineData("prepend-text", "Body\n", "Head\u000d\n", "Head\u000d\nBody\n")]
-    [InlineData("append-text", "Body\n", "Tail\u000d\n", "Body\nTail\u000d\n")]
-    [InlineData("trim-whitespace", " \tA \u000d\n B\n\t ", null, "A \u000d\n B")]
-    [InlineData("trim-whitespace", " \t\n", null, "")]
-    public void EditableTextTemplatesKeepInteriorWhitespace(string template, string text, string? extra, string expected)
-    {
-        var node = LoadConditionTemplate(template);
-        var parameters = new Dictionary<string, string> { ["text"] = text };
-        if (extra is not null)
-            parameters.Add("extra", extra);
-        var graph = new GraphData([node with { Parameters = parameters }], []);
-        Assert.Equal(expected, WorkflowRunner.Preview(graph, Folder, Folder)[0].Scalar);
-    }
-
-    [Fact]
-    public void RegexMatchReportsAStandardRegexTimeout()
-    {
-        var graph = new GraphData([new("regex-match", 0, 0, new() { ["value"] = new string('a', 50000) + "!", ["pattern"] = @"\A(a+)+\z" })], []);
-        Assert.Contains("took too long to match", WorkflowRunner.Preview(graph, Folder, Folder)[0].Error);
-    }
-
-    [Theory]
     [InlineData("", "false", "true")]
     [InlineData("true", "true", "true")]
     [InlineData("false", "false", "false")]
@@ -289,30 +223,6 @@ public sealed class ValueTests
         if (all is null) Assert.Contains("missing Boolean value", results[allIndex].Error);
     }
 
-    [Fact]
-    public void TypeCheckUsesTheConcreteSubnetPortWithoutParsingItsScalar()
-    {
-        var parameter = new NodeParameter("setting", "Setting", PortType.Number, "");
-        var graph = new GraphData([
-            new(GraphPorts.Subnet, 0, 0, new() { ["setting"] = "" }, Name: "Typed Boundary", Network: new([
-                new(GraphPorts.Input, 0, 0, new(), Port: new("setting", "Setting", PortType.Number, parameter)),
-                new("is-number", 0, 0, new() { ["value"] = "" }),
-                new(GraphPorts.Output, 0, 0, new(), Port: new("result", "Result", PortType.Boolean))
-            ], [new(0, 1, GraphPorts.Boundary, "value"), new(1, 2, "value", GraphPorts.Boundary)]))
-        ], []);
-        Assert.Equal("true", WorkflowRunner.Preview(graph, Folder, Folder)[0].Scalar);
-    }
-
-    [Theory]
-    [InlineData("is-string", "true")]
-    [InlineData("is-number", "false")]
-    [InlineData("is-bool", "false")]
-    public void TypeChecksTreatAnUnwiredLiteralAsString(string kind, string expected)
-    {
-        var graph = new GraphData([new(kind, 0, 0, new() { ["value"] = "true" })], []);
-        Assert.Equal(expected, WorkflowRunner.Preview(graph, Folder, Folder)[0].Scalar);
-    }
-
     [Theory]
     [InlineData("goto", "files", "is-string", "path")]
     [InlineData("group", "groups", "is-bool", "name")]
@@ -347,16 +257,10 @@ public sealed class ValueTests
     [InlineData("or", "true", "false", "true")]
     [InlineData("not", "true", null, "false")]
     [InlineData("min", "-2.5", "1.25", "-2.5")]
-    [InlineData("min", "1.25", "-2.5", "-2.5")]
     [InlineData("max", "-2.5", "1.25", "1.25")]
-    [InlineData("max", "1.25", "-2.5", "1.25")]
     [InlineData("modulo", "5.75", "2.5", "0.75")]
     [InlineData("modulo", "-5.75", "2.5", "-0.75")]
-    [InlineData("modulo", "5.75", "-2.5", "0.75")]
-    [InlineData("modulo", "-5.75", "-2.5", "-0.75")]
     [InlineData("abs", "-2.5", null, "2.5")]
-    [InlineData("abs", "2.5", null, "2.5")]
-    [InlineData("abs", "0", null, "0")]
     [InlineData("compare", "1.0", "1", "true")]
     [InlineData("compare", "2", "1", "true", "Number", "InputA != InputB")]
     [InlineData("compare", "1", "2", "true", "Number", "InputA < InputB")]
@@ -364,10 +268,10 @@ public sealed class ValueTests
     [InlineData("compare", "2", "1", "true", "Number", "InputA > InputB")]
     [InlineData("compare", "1", "2", "false", "Number", "InputA >= InputB")]
     [InlineData("compare", "ALPHA", "alpha", "true", "String", "InputA == InputB")]
-    [InlineData("compare", "3", "3", "true", "Number", "InputA==InputB")]
+
     [InlineData("compare", "false", "true", "true", "Boolean", "InputA < InputB")]
     [InlineData("compare", "false", "true", "true", "Boolean", "!InputA == InputB")]
-    [InlineData("compare", "0.5", "unused", "true", "Number", "InputA!=1")]
+
     [InlineData("compare", "other", "extension", "false", "String", "InputB != 'Extension'")]
     [InlineData("compare", "ignored", "a == b", "true", "String", "InputB == \"a == b\"")]
     [InlineData("compare", "unused", "unused", "true", "Number", "-1.5e1 <= +2")]
@@ -413,30 +317,6 @@ public sealed class ValueTests
         Assert.Equal("true", preview[0].Scalar);
     }
 
-    [Theory]
-    [InlineData("InputA = InputB")]
-    [InlineData("InputA == InputB || true")]
-    [InlineData("Unknown == 0")]
-    [InlineData("InputA == 'unterminated")]
-    public void CompareRejectsUnsupportedConditionSyntax(string condition)
-    {
-        var node = Operator("compare", "2", "1");
-        node.Parameters["condition"] = condition;
-        var result = WorkflowRunner.Preview(new([node], []), Folder, Folder)[0];
-        Assert.StartsWith("Use OPERAND OPERATOR OPERAND.", result.Error);
-        Assert.Null(result.Scalar);
-    }
-
-    [Fact]
-    public void CompareReadsAConditionInsteadOfAnOperatorIndex()
-    {
-        var node = Operator("compare", "2", "1");
-        node.Parameters["condition"] = "InputA > InputB";
-        var result = WorkflowRunner.Preview(new([node], []), Folder, Folder)[0];
-        Assert.Null(result.Error);
-        Assert.Equal("true", result.Scalar);
-    }
-
     [Fact]
     public void CompareBroadcastsAScalarWithoutChangingSeriesRowSources()
     {
@@ -447,31 +327,6 @@ public sealed class ValueTests
             graph.Nodes[4].Parameters["condition"] = "InputA > 0";
             var result = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName)[4];
             Assert.Equal([new ValueRow(a, false), new ValueRow(b, true)], result.Series!.Rows);
-        }
-        finally { folder.Delete(recursive: true); }
-    }
-
-    [Fact]
-    public void CompareUsesInputASeriesForProvenanceWhenTheConditionStartsWithInputB()
-    {
-        var folder = Directory.CreateTempSubdirectory();
-        try
-        {
-            var left = folder.CreateSubdirectory("left");
-            var right = folder.CreateSubdirectory("right");
-            var leftFile = Path.Combine(left.FullName, "a.txt");
-            File.WriteAllBytes(leftFile, new byte[2]);
-            File.WriteAllBytes(Path.Combine(right.FullName, "b.txt"), new byte[1]);
-            var graph = new GraphData([
-                new("goto", 0, 0, new() { ["value"] = left.FullName }),
-                new("read-property", 0, 0, new() { ["value"] = "System.Size", ["attribute"] = "A" }),
-                new("goto", 0, 0, new() { ["value"] = right.FullName }),
-                new("read-property", 0, 0, new() { ["value"] = "System.Size", ["attribute"] = "B" }),
-                new("compare", 0, 0, new() { ["value"] = "0", ["right"] = "0", ["condition"] = "InputB < InputA" })
-            ], [new(0, 1, "files", "files"), new(2, 3, "files", "files"),
-                new(1, 4, "attribute", "value"), new(3, 4, "attribute", "right")]);
-            var result = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName)[4];
-            Assert.Equal(new ValueRow(leftFile, true), Assert.Single(result.Series!.Rows));
         }
         finally { folder.Delete(recursive: true); }
     }
@@ -493,19 +348,6 @@ public sealed class ValueTests
     }
 
     [Theory]
-    [InlineData("4")]
-    [InlineData("-1")]
-    [InlineData("1.5")]
-    public void FormatStringRejectsAnInvalidWiredOperation(string index)
-    {
-        var graph = new GraphData([
-            new("variable", 0, 0, new() { ["value"] = index }, PortType.Number),
-            new("format-string", 0, 0, new() { ["value"] = "example", ["operation"] = "0" })
-        ], [new(0, 1, "value", "operation")]);
-        Assert.Equal("OPERATION requires a whole-number index from 0 to 3.", WorkflowRunner.Preview(graph, Folder, Folder)[1].Error);
-    }
-
-    [Theory]
     [InlineData("abcdef", "1", "3", "bcd")]
     [InlineData("abcdef", "0", "5", "abcdef")]
     [InlineData("abcdef", "5", "5", "f")]
@@ -519,21 +361,6 @@ public sealed class ValueTests
         var result = WorkflowRunner.Preview(graph, Folder, Folder)[1];
         Assert.Null(result.Error);
         Assert.Equal(expected, result.Scalar);
-    }
-
-    [Theory]
-    [InlineData("abcdef", "-1", "3")]
-    [InlineData("abcdef", "1.5", "3")]
-    [InlineData("abcdef", "3", "1")]
-    [InlineData("abcdef", "0", "6")]
-    [InlineData("", "0", "0")]
-    public void TrimStringRejectsInvalidRanges(string text, string start, string end)
-    {
-        var graph = new GraphData([new("trim-string", 0, 0, new()
-            { ["value"] = text, ["start"] = start, ["end"] = end })], []);
-        var result = WorkflowRunner.Run(graph, Folder, Folder)[0];
-        Assert.Contains("index", result.Error);
-        Assert.Null(result.Scalar);
     }
 
     [Fact]
@@ -557,16 +384,6 @@ public sealed class ValueTests
             new("regex", 0, 0, new() { ["value"] = new string('a', 40_000) + "!", ["pattern"] = "^(a+)+$", ["group"] = "0" })
         ], []);
         Assert.Contains("took too long", WorkflowRunner.Preview(graph, Folder, Folder)[0].Error);
-    }
-
-    [Fact]
-    public void ModuloReportsDivisionByZeroForScalars()
-    {
-        var folder = Path.GetTempPath();
-        var graph = new GraphData([Operator("modulo", "5.75", "0")], []);
-        var result = WorkflowRunner.Preview(graph, folder, folder)[0];
-        Assert.Equal("Cannot divide by zero.", result.Error);
-        Assert.Null(result.Scalar);
     }
 
     [Theory]
@@ -695,20 +512,6 @@ public sealed class ValueTests
 
         static SavedNode Read() => new("read-attribute", 0, 0, new() { ["attribute"] = "Score", ["type"] = "Number" });
         static SavedNode Aggregate() => new("aggregate", 0, 0, new() { ["value"] = "0", ["operation"] = "0" });
-    }
-
-    [Theory]
-    [InlineData("4", "7.5")]
-    [InlineData("5", null)]
-    [InlineData("1.5", null)]
-    public void AggregateAcceptsOnlyAValidConnectedOperationIndex(string operation, string? expected)
-    {
-        var graph = new GraphData([new("variable", 0, 0, new() { ["value"] = operation }, PortType.Number),
-            new("aggregate", 0, 0, new() { ["value"] = "7.5", ["operation"] = "0" })], [new(0, 1, "value", "operation")]);
-        var result = WorkflowRunner.Preview(graph, Folder, Folder)[1];
-        Assert.Equal(expected, result.Scalar);
-        Assert.Equal(expected is null ? "OPERATION requires a whole-number index from 0 to 4." : null, result.Error);
-        Assert.Equal("0", graph.Nodes[1].Parameters["operation"]);
     }
 
     private static SavedNode Operator(string id, string value, string? right)

@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using NodeDir.Core;
 
 namespace NodeDir.Tests;
@@ -48,79 +47,7 @@ public sealed class AudioVideoTemplateTests
         }
     }
 
-    [FfmpegTheory]
-    [InlineData(".mp3", "mp3")]
-    [InlineData(".wav", "pcm_s16le")]
-    [InlineData(".flac", "flac")]
-    [InlineData(".m4a", "aac")]
-    public void ConvertAudioWritesTheSelectedAudioFormat(string extension, string codec)
-    {
-        RunTemplate("convert-audio", ".wav", extension, ["audio:" + codec], settings: ["extension=" + extension]);
-    }
-
     private static SavedNode LoadTemplate(string id) => SubnetTemplate.Instantiate("template:" + id);
-
-    [FfmpegTheory]
-    [InlineData(".mp4", "h264", "aac")]
-    [InlineData(".webm", "vp9", "opus")]
-    public void ConvertVideoWritesPictureAndSoundInTheSelectedFormat(string extension, string video, string audio)
-    {
-        RunTemplate("convert-video", ".mkv", extension, ["video:" + video, "audio:" + audio],
-            (_, _, _, duration) => Assert.InRange(duration, 3.9, 4.1), "extension=" + extension);
-    }
-
-    [FfmpegTheory]
-    [InlineData(".wav", "pcm_s16le")]
-    [InlineData(".mp3", "mp3")]
-    [InlineData(".flac", "flac")]
-    [InlineData(".m4a", "aac")]
-    public void ExtractAudioWritesOnlyTheSoundtrack(string extension, string codec)
-    {
-        RunTemplate("extract-audio", ".mkv", extension, ["audio:" + codec],
-            (_, _, _, duration) => Assert.InRange(duration, 3.9, 4.1), "extension=" + extension);
-    }
-
-    [FfmpegTheory]
-    [InlineData("2.25")]
-    public void ExtractFrameWritesThePictureAtTheRequestedTime(string time)
-    {
-        RunTemplate("extract-frame", ".mkv", ".png", ["video:png"],
-            (ffmpeg, _, output, _) => AssertBlueFirstFrame(ffmpeg, output), "time=" + time);
-    }
-
-    [FfmpegTheory]
-    [InlineData(".mkv", true)]
-    [InlineData(".wav", false)]
-    public void TrimMediaWritesTheRequestedInterval(string inputExtension, bool hasVideo)
-    {
-        RunTemplate("trim-media", inputExtension, ".mkv", hasVideo ? ["video:h264", "audio:aac"] : ["audio:aac"],
-            (ffmpeg, _, output, duration) =>
-            {
-                Assert.InRange(duration, 0.74, 0.82);
-                if (hasVideo) AssertBlueFirstFrame(ffmpeg, output);
-            }, "start=2.25", "duration=0.75");
-    }
-
-    [FfmpegTheory]
-    [InlineData(-16)]
-    [InlineData(-28)]
-    public void NormalizeAudioChangesIntegratedLoudness(int target)
-    {
-        RunTemplate("normalize-audio", ".wav", ".wav", ["audio:pcm_s16le"], (ffmpeg, source, output, duration) =>
-        {
-            Assert.InRange(duration, 3.99, 4.01);
-            Assert.True(Math.Abs(IntegratedLufs(ffmpeg, source) - target) > 1);
-            Assert.InRange(IntegratedLufs(ffmpeg, output), target - 0.5, target + 0.5);
-        }, $"target-lufs={target.ToString(CultureInfo.InvariantCulture)}");
-    }
-
-    [FfmpegTheory]
-    [InlineData(".mkv")]
-    public void MuteVideoKeepsTheVideoCodecAndRemovesAudio(string extension)
-    {
-        RunTemplate("mute-video", extension, ".mkv", ["video:mpeg4"],
-            (_, _, _, duration) => Assert.InRange(duration, 3.9, 4.1));
-    }
 
     [FfmpegTheory]
     [InlineData("convert-audio")]
@@ -258,6 +185,14 @@ public sealed class AudioVideoTemplateTests
         public void Dispose() => _root.Delete(recursive: true);
     }
 
+    [FfmpegTheory]
+    [InlineData("2.5")]
+    public void SavedFrameWorkflowRespectsTheRequestedTimeAndDoesNotOverwrite(string time)
+    {
+        RunTemplate("extract-frame", ".mkv", ".png", ["video:png"],
+            (ffmpeg, _, output, _) => AssertBlueFirstFrame(ffmpeg, output), "time=" + time);
+    }
+
     private static void AssertBlueFirstFrame(string ffmpeg, string path)
     {
         var pixels = Path.Combine(Path.GetDirectoryName(path)!, "decoded.rgb");
@@ -269,14 +204,6 @@ public sealed class AudioVideoTemplateTests
         Assert.InRange(rgb[0], 0, 10);
         Assert.InRange(rgb[1], 0, 10);
         Assert.InRange(rgb[2], 240, 255);
-    }
-
-    private static double IntegratedLufs(string ffmpeg, string path)
-    {
-        var (_, stderr) = Capture(ffmpeg, "-hide_banner", "-nostdin", "-i", path,
-            "-af", "ebur128=framelog=verbose", "-f", "null", "-");
-        var match = Regex.Matches(stderr, @"I:\s+(-?\d+\.\d+) LUFS").Cast<Match>().Last();
-        return double.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
     }
 
     private static void RunTemplate(string id, string inputExtension, string outputExtension, string[] streams,

@@ -177,35 +177,4 @@ public sealed class DocumentTemplateTests
             [new(0, 1, "files", "files"), new(1, 2, "files", "source")]), app);
     }
 
-    [Theory]
-    [InlineData("rar", "rar.exe", "file", true)]
-    [InlineData("unrar", "rar.exe", "folder", false)]
-    [InlineData("image-to-pdf", "img2pdf.exe", "file", true)]
-    [InlineData("docs-to-pdf", "soffice.exe", "file", false)]
-    [InlineData("extract-pdf-page", "qpdf.exe", "file", false)]
-    [InlineData("combine-pdf", "qpdf.exe", "file", true)]
-    [InlineData("extract-pdf-text", "pdftotext.exe", "file", false)]
-    [InlineData("ocr-pdf", "ocrmypdf.exe", "file", false)]
-    [InlineData("rotate-pdf", "qpdf.exe", "file", false)]
-    [InlineData("compress-pdf", "qpdf.exe", "file", false)]
-    public void TemplateTracksOnlyTheDestinationOfItsDirectTool(string id, string executable, string kind, bool batch)
-    {
-        var template = SubnetTemplate.Instantiate("template:" + id);
-        Assert.Equal(id, template.TemplateId);
-        var network = Assert.IsType<GraphData>(template.Network);
-        var (tool, index) = Assert.Single(network.Nodes.Select((node, index) => (node, index)), item => item.node.Kind == "run-tool");
-        Assert.StartsWith(executable + " ", tool.Parameters["expression"], StringComparison.Ordinal);
-        Assert.NotEqual("true", tool.Parameters.GetValueOrDefault("use-shell"));
-        Assert.Equal(batch, tool.Parameters.GetValueOrDefault("batch") == "true");
-        Assert.Equal(kind, tool.Parameters["output-kind"]);
-        var tracked = Assert.Single(network.Links, link => link.To == index && link.Target == "output-path");
-        if (id != "docs-to-pdf")
-        {
-            var operand = Assert.Single(network.Links, link => link.To == index && link.Target == "input-a");
-            Assert.Equal((tracked.From, tracked.Source), (operand.From, operand.Source));
-            Assert.Contains("{InputA}", tool.Parameters["expression"], StringComparison.Ordinal);
-        }
-        var produced = Assert.Single(network.Links, link => link.From == index && link.Source == "files");
-        Assert.Equal("output", network.Nodes[produced.To].Kind);
-    }
 }

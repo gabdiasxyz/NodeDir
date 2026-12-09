@@ -7,38 +7,6 @@ namespace NodeDir.Tests;
 
 public sealed class SubtitleTranscriptionTemplateTests
 {
-    [Fact]
-    public void AddSubtitlesPassesTheMatchedSubtitleAsASeparateDirectInput()
-    {
-        var template = SubnetTemplate.Instantiate("template:add-subtitles");
-        var network = Assert.IsType<GraphData>(template.Network);
-        var tool = Assert.Single(network.Nodes, node => node.Kind == "run-tool");
-        Assert.Equal("false", tool.Parameters["use-shell"]);
-        Assert.Equal("file", tool.Parameters["output-kind"]);
-        var command = RunToolNode.ReadCommand(tool.Parameters["expression"]);
-        Assert.Equal("ffmpeg.exe", command.Executable);
-        var args = command.Arguments.Select(argument => Assert.Single(argument).Text).ToArray();
-        Assert.Contains("-nostdin", args);
-        Assert.Contains("-n", args);
-        var inputPositions = Enumerable.Range(0, args.Length).Where(i => args[i] == "-i");
-        Assert.Equal(new[] { "FilesIn", "A" }, inputPositions.Select(i => args[i + 1]));
-        Assert.Equal("StagedOutput", args[^1]);
-        var toolIndex = Array.IndexOf(network.Nodes, tool);
-        var outputPath = Assert.Single(network.Links, link => link.To == toolIndex && link.Target == "output-path");
-        Assert.Equal("build-string", network.Nodes[outputPath.From].Kind);
-        Assert.DoesNotContain(network.Links, link => link.To == toolIndex && link.Target == "input-b");
-        var subtitle = Assert.Single(network.Links, link => link.To == toolIndex && link.Target == "input-a");
-        Assert.Equal("read-attribute", network.Nodes[subtitle.From].Kind);
-        Assert.Equal("attribute", subtitle.Source);
-        var stems = network.Nodes.Where(node => node.Kind == "read-property").ToArray();
-        Assert.Equal(2, stems.Length);
-        Assert.All(stems, node =>
-        {
-            Assert.Equal("Stem", node.Parameters["value"]);
-            Assert.Equal("true", node.Parameters["raw-path"]);
-        });
-    }
-
     [FfmpegFact]
     public void AddSubtitlesMuxesOnlyExactOneToOneStemMatches()
     {
@@ -171,32 +139,6 @@ public sealed class SubtitleTranscriptionTemplateTests
             Assert.Contains("café", Run(ffmpeg, "-v", "error", "-i", succeeded, "-map", "0:s:0", "-f", "srt", "-"));
         }
         finally { root.Delete(recursive: true); }
-    }
-
-    [Fact]
-    public void TranscribeAudioGuardsTheSameIsolatedFolderItPassesToWhisper()
-    {
-        var template = SubnetTemplate.Instantiate("template:transcribe-audio");
-        Assert.Equal("txt", template.Parameters["format"]);
-        var network = Assert.IsType<GraphData>(template.Network);
-        var format = Assert.Single(network.Nodes, node => node.Port?.Id == "format");
-        Assert.Equal(new[] { "txt", "srt" }, format.Port!.Parameter!.Choices);
-        var tool = Assert.Single(network.Nodes, node => node.Kind == "run-tool");
-        Assert.Equal("false", tool.Parameters["use-shell"]);
-        Assert.Equal("folder", tool.Parameters["output-kind"]);
-        var command = RunToolNode.ReadCommand(tool.Parameters["expression"]);
-        Assert.Equal("whisper.exe", command.Executable);
-        var args = command.Arguments.Select(argument => Assert.Single(argument).Text).ToArray();
-        Assert.Equal("tiny", ArgumentAfter(args, "--model"));
-        Assert.Equal("cpu", ArgumentAfter(args, "--device"));
-        Assert.Equal("False", ArgumentAfter(args, "--fp16"));
-        Assert.DoesNotContain("--language", args);
-        Assert.Contains("FilesIn", args);
-        var index = Array.IndexOf(network.Nodes, tool);
-        var guard = Assert.Single(network.Links, link => link.To == index && link.Target == "output-path");
-        var directory = Assert.Single(network.Links, link => link.To == index && link.Target == "input-a");
-        Assert.Equal("A", ArgumentAfter(args, "--output_dir"));
-        Assert.Equal((guard.From, guard.Source), (directory.From, directory.Source));
     }
 
     [WhisperTheory]

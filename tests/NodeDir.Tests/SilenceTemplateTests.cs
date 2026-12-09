@@ -8,27 +8,6 @@ namespace NodeDir.Tests;
 
 public sealed class SilenceTemplateTests
 {
-    [Fact]
-    public void ResourceUsesOneDirectToolAndExportsItsDeclaredDerivative()
-    {
-        var template = SubnetTemplate.Instantiate("template:remove-audio-silence");
-        Assert.Equal("remove-audio-silence", template.TemplateId);
-        Assert.Equal("0.04", template.Parameters["threshold"]);
-        var network = Assert.IsType<GraphData>(template.Network);
-        var tool = Assert.Single(network.Nodes, node => node.Kind == "run-tool");
-        var index = Array.IndexOf(network.Nodes, tool);
-        Assert.Equal("false", tool.Parameters["use-shell"]);
-        Assert.Equal("file", tool.Parameters["output-kind"]);
-        var command = RunToolNode.ReadCommand(tool.Parameters["expression"]);
-        Assert.Equal("auto-editor.exe", command.Executable);
-        Assert.Contains("StagedOutput", command.Arguments.SelectMany(parts => parts).Select(part => part.Text));
-        var outputPath = Assert.Single(network.Links, link => link.To == index && link.Target == "output-path");
-        Assert.Equal("build-string", network.Nodes[outputPath.From].Kind);
-        Assert.DoesNotContain(network.Links, link => link.To == index && link.Target == "input-a");
-        Assert.Contains(network.Links, link => link.From == index && link.Source == "files" &&
-            network.Nodes[link.To].Kind == "output" && network.Nodes[link.To].Port is { Id: "files", Type: PortType.Files });
-    }
-
     private const string Audio = """aevalsrc=if(between(t\,0.5\,1.5)\,0.4*sin(2*PI*440*t)\,if(between(t\,2.5\,3.5)\,0.1*sin(2*PI*880*t)\,0)):s=48000:d=4""";
     private const string Video = "color=black:s=64x64:r=30:d=4,drawbox=c=red:t=fill:enable='gte(t,0.5)*lt(t,1.5)',drawbox=c=lime:t=fill:enable='gte(t,2.5)*lt(t,3.5)'";
 

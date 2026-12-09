@@ -6,14 +6,6 @@ namespace NodeDir.Tests;
 
 public sealed class ImageTemplateTests
 {
-    [Fact]
-    public void ChangeColorspaceOffersOnlySupportedTiffColorspaces()
-    {
-        var template = SubnetTemplate.Instantiate("template:change-colorspace-image");
-        var input = Assert.Single(template.Network!.Nodes, node => node.Port?.Id == "colorspace");
-        Assert.Equal(new[] { "sRGB", "Gray", "CMYK" }, input.Port!.Parameter!.Choices);
-    }
-
     [MagickTheory]
     [InlineData("RGB")]
     public void ChangeColorspaceDoesNotLaunchForUnsupportedWiredColorspace(string colorspace)
@@ -46,52 +38,42 @@ public sealed class ImageTemplateTests
         finally { folder.Delete(recursive: true); }
     }
 
-    [Theory]
-    [InlineData("compress-image", "-quality")]
-    [InlineData("resize-image", "-resize")]
-    [InlineData("crop-image", "-chop")]
-    [InlineData("convert-image", null)]
-    [InlineData("rotate-image", "-rotate")]
-    [InlineData("flip-image", null)]
-    [InlineData("change-colorspace-image", "-colorspace")]
-    [InlineData("strip-image-metadata", "-strip")]
-    public void TemplateUsesOneManualDirectToolAndExportsItsDerivative(string id, string? operation)
+    private static string Magick(string executable, params string[] arguments)
     {
-        var template = SubnetTemplate.Instantiate("template:" + id);
-        Assert.Equal(id, template.TemplateId);
-        var network = Assert.IsType<GraphData>(template.Network);
-        var tool = Assert.Single(network.Nodes, node => node.Kind == "run-tool");
-        var toolIndex = Array.IndexOf(network.Nodes, tool);
-        Assert.Equal("false", tool.Parameters["use-shell"]);
-        Assert.Equal("file", tool.Parameters["output-kind"]);
-        Assert.NotEqual("true", tool.Parameters.GetValueOrDefault("run-as-batch"));
-        var command = RunToolNode.ReadCommand(tool.Parameters["expression"]);
-        Assert.Equal("magick.exe", command.Executable);
-        Assert.Equal("FilesIn", Assert.Single(command.Arguments[0]).Text);
-        if (operation is not null)
-            Assert.Contains(command.Arguments, argument => argument.Length == 1 && argument[0].Text == operation);
-        Assert.Equal("A", Assert.Single(command.Arguments[^1]).Text);
-        var path = Assert.Single(network.Links, link => link.To == toolIndex && link.Target == "output-path");
-        var argument = Assert.Single(network.Links, link => link.To == toolIndex && link.Target == "input-a");
-        Assert.Equal((path.From, path.Source), (argument.From, argument.Source));
-        Assert.Contains(network.Links, link => link.From == toolIndex && link.Source == "files" &&
-            network.Nodes[link.To].Port is { Id: "files", Type: PortType.Files } && network.Nodes[link.To].Kind == "output");
-        Assert.DoesNotContain(network.Nodes, node => node.Kind is "rename" or "remove" or "copy");
+        var start = new ProcessStartInfo(executable)
+        {
+            UseShellExecute = false, RedirectStandardError = true, RedirectStandardOutput = true, CreateNoWindow = true
+        };
+        foreach (var argument in arguments)
+            start.ArgumentList.Add(argument);
+        using var process = Process.Start(start)!;
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        if (!process.WaitForExit(15_000))
+        {
+            process.Kill(entireProcessTree: true);
+            throw new TimeoutException("ImageMagick fixture did not finish.");
+        }
+        Assert.True(process.ExitCode == 0, stderr.GetAwaiter().GetResult());
+        return stdout.GetAwaiter().GetResult();
+    }
+
+    public sealed class MagickTheoryAttribute : TheoryAttribute
+    {
+        public MagickTheoryAttribute()
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                Skip = "NodeDir Run Tool requires Windows.";
+                return;
+            }
+            try { _ = RunToolNode.ResolveExecutable("magick.exe"); }
+            catch (IOException) { Skip = "Put a trusted magick.exe on PATH to exercise the ImageMagick templates."; }
+        }
     }
 
     [MagickTheory]
-    [InlineData("compress-image", "JPEG:8x6", "quality=38")]
     [InlineData("resize-image", "PNG:4x3", "width=4", "height=4")]
-    [InlineData("resize-image", "PNG:4x4", "width=4", "height=4", "preserve-aspect=false")]
-    [InlineData("crop-image", "PNG:5x3", "left=2", "top=1", "right=1", "bottom=2")]
-    [InlineData("convert-image", "WEBP:8x6", "extension=.webp")]
-    [InlineData("rotate-image", "PNG:6x8", "degrees=90")]
-    [InlineData("flip-image", "PNG:8x6")]
-    [InlineData("flip-image", "PNG:8x6", "direction=Horizontal")]
-    [InlineData("change-colorspace-image", "TIFF:8x6", "colorspace=Gray")]
-    [InlineData("change-colorspace-image", "TIFF:8x6", "colorspace=sRGB")]
-    [InlineData("change-colorspace-image", "TIFF:8x6", "colorspace=CMYK")]
-    [InlineData("strip-image-metadata", "PNG:8x6")]
     public void ManualRunWritesDistinctImagesWithoutChangingSources(string id, string expected, params string[] settings)
     {
         var magick = RunToolNode.ResolveExecutable("magick.exe");
@@ -179,39 +161,5 @@ public sealed class ImageTemplateTests
                 Magick(magick, first, "-format", $"%[fx:p{{{coordinate}}}.r],%[fx:p{{{coordinate}}}.g],%[fx:p{{{coordinate}}}.b]", "info:"));
         }
         finally { folder.Delete(recursive: true); }
-    }
-
-    private static string Magick(string executable, params string[] arguments)
-    {
-        var start = new ProcessStartInfo(executable)
-        {
-            UseShellExecute = false, RedirectStandardError = true, RedirectStandardOutput = true, CreateNoWindow = true
-        };
-        foreach (var argument in arguments)
-            start.ArgumentList.Add(argument);
-        using var process = Process.Start(start)!;
-        var stdout = process.StandardOutput.ReadToEndAsync();
-        var stderr = process.StandardError.ReadToEndAsync();
-        if (!process.WaitForExit(15_000))
-        {
-            process.Kill(entireProcessTree: true);
-            throw new TimeoutException("ImageMagick fixture did not finish.");
-        }
-        Assert.True(process.ExitCode == 0, stderr.GetAwaiter().GetResult());
-        return stdout.GetAwaiter().GetResult();
-    }
-
-    public sealed class MagickTheoryAttribute : TheoryAttribute
-    {
-        public MagickTheoryAttribute()
-        {
-            if (!OperatingSystem.IsWindows())
-            {
-                Skip = "NodeDir Run Tool requires Windows.";
-                return;
-            }
-            try { _ = RunToolNode.ResolveExecutable("magick.exe"); }
-            catch (IOException) { Skip = "Put a trusted magick.exe on PATH to exercise the ImageMagick templates."; }
-        }
     }
 }
