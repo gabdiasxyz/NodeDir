@@ -808,7 +808,8 @@ internal sealed partial class WorkflowEvaluation
                     }
                     yield return fallback;
                     Complete(fallback.Signal with { Result = fallback.Signal.Result.AsSelection(),
-                        Ancestry = MutationAncestry.Combine(new[] { fallback.Signal.Ancestry, toggleSignal?.Ancestry }) });
+                        Ancestry = MutationAncestry.Combine(new[] { fallback.Signal.Ancestry, toggleSignal?.Ancestry }),
+                        AuthoredInputDefault = false });
                 }
                 else Complete(InputLiteral(data.Node) with { Ancestry = toggleSignal?.Ancestry });
             }
@@ -969,7 +970,8 @@ internal sealed partial class WorkflowEvaluation
                 if (scope.OwnsLoopOut(index) is not null && i == 0)
                     value = value.AsSelection();
                 scope.Values.Add((index, id), signal with { Result = value.WithoutNotice().WithoutPreviewEffects(),
-                    Epoch = value.SelectionEpoch ?? signal.Epoch, Template = i == 0 ? signal.Template : null, ScalarRenderFailed = i == 0 && signal.ScalarRenderFailed });
+                    Epoch = value.SelectionEpoch ?? signal.Epoch, Template = i == 0 ? signal.Template : null,
+                    ScalarRenderFailed = i == 0 && signal.ScalarRenderFailed, AuthoredInputDefault = i == 0 && signal.AuthoredInputDefault });
             }
         }
     }

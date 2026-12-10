@@ -30,6 +30,26 @@ internal static class FileIdentity
         return OpenEntry(path, readAttributes, share: FileShare.ReadWrite | FileShare.Delete);
     }
 
+    internal static void CheckPreviewReadSharing(string path) => CheckPreviewSharing(path, 0x80000000, "reading");
+    internal static void CheckPreviewDeleteSharing(string path) => CheckPreviewSharing(path, 0x10000, "renaming or replacing");
+
+    private static void CheckPreviewSharing(string path, uint access, string operation)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        try
+        {
+            // Ask only for the relevant access, without changing the entry or denying sharing to others.
+            using var handle = OpenEntry(path, access, share: FileShare.ReadWrite | FileShare.Delete);
+        }
+        catch (IOException error) when (error.InnerException is Win32Exception native)
+        {
+            // This is only a point-in-time sharing check; other native errors are not diagnosed here.
+            if (native.NativeErrorCode == 32) // ERROR_SHARING_VIOLATION
+                throw new IOException($"Current Windows file sharing prevents {operation} this file.", error);
+        }
+    }
+
     internal static long ReadChangeTime(SafeFileHandle handle)
     {
         const int fileBasicInfo = 0;

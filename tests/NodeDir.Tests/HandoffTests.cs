@@ -233,6 +233,28 @@ public sealed class HandoffTests
     }
 
     [Fact]
+    public void CopyMissingTemplateUsesLiteralTildeFilenames()
+    {
+        using var temp = new Scratch();
+        var draft = temp.Write("source/deep/draft~final.txt", "draft");
+        var shortShaped = temp.Write("source/EXACT~1.TXT", "literal");
+        temp.Write("source/existing~file.txt", "source");
+        var sentinel = temp.Write("destination/existing~file.txt", "sentinel");
+        var paths = new[] { temp.Path("destination/deep/draft~final.txt"), temp.Path("destination/EXACT~1.TXT") };
+        var graph = LoadTemplate(temp, "copy-missing-files", ("source", "source"), ("destination", "destination"));
+
+        var preview = WorkflowRunner.Preview(graph, temp.Root, temp.Root)[0].Ports["result"];
+        Assert.Equal(paths.Order(), preview.Files.Order());
+        Assert.Equal(paths.Order(), preview.PlannedFiles!.Order());
+        Assert.Equal([sentinel], Directory.GetFileSystemEntries(temp.Path("destination")));
+
+        Assert.Equal(paths.Order(), WorkflowRunner.Run(graph, temp.Root, temp.Root)[0].Ports["result"].Files.Order());
+        Assert.Equal(File.ReadAllBytes(draft), File.ReadAllBytes(paths[0]));
+        Assert.Equal(File.ReadAllBytes(shortShaped), File.ReadAllBytes(paths[1]));
+        Assert.Equal("sentinel", File.ReadAllText(sentinel));
+    }
+
+    [Fact]
     public void HandoffTemplatePublishesRelativeEntriesWithInventoryOrNothing()
     {
         using var temp = new Scratch();

@@ -38,7 +38,6 @@ public partial class MainWindow
         ShowPreview();
         var output = new Dictionary<RunToolExecution, ToolTerminalOutput>();
         var liveStart = tab.TerminalTranscript.Count;
-        ToolTerminalOutput? lastOutput = null;
         try
         {
             var notices = new List<WorkflowNotice>();
@@ -46,24 +45,8 @@ public partial class MainWindow
             var runTool = approvedTools is null ? null : RunToolAuthorization.ForNodeOutput(approvedTools.Executables, approvedTools.PowerShellCommands, (invocation, text, isError, token) =>
                 Dispatcher.Invoke(() =>
                 {
-                    if (_watchWindowClosed || !_projects.Contains(tab))
-                        return;
-                    var execution = invocation.Execution;
-                    if (!output.TryGetValue(execution, out var group))
-                    {
-                        output.Add(execution, group = new());
-                        var header = ToolOutputHeader(execution);
-                        if (NeedsBreak(lastOutput)) header = Environment.NewLine + header;
-                        AppendTerminal(tab, new TerminalEntry(header, group));
-                        lastOutput = group;
-                    }
-                    var changedLine = group.Append(invocation, text, isError);
-                    if (_active == tab && _visibleTool?.Output == group)
-                    {
-                        using (TerminalOutput.DeclareChangeBlock())
-                            _visibleTool.Update(changedLine);
-                        TerminalOutput.ScrollToEnd();
-                    }
+                    if (!_watchWindowClosed && _projects.Contains(tab))
+                        AppendToolOutput(tab, output, invocation, text, isError);
                 }, DispatcherPriority.Background, token), _runToolStart);
             var evaluate = tab.Graph.CaptureRun(_defaultFolder, request.Token, projectFolder, notices.Add,
                 tab.Journal, snapshot, permission, indexed =>
@@ -103,7 +86,7 @@ public partial class MainWindow
                     void AddGroup(string text, ToolTerminalOutput group)
                     {
                         transcript.Add(new(text, group));
-                        if (NeedsBreak(group)) transcript.Add(new(Environment.NewLine));
+                        if (group.NeedsBreak) transcript.Add(new(Environment.NewLine));
                     }
                 }
             }
@@ -123,19 +106,19 @@ public partial class MainWindow
             var next = handoff ? "Windows elevation will open the administrator editor if approved. " + RestartAfterToolFailure :
                 _runElevation.IsElevated ? "This editor is already elevated; no new elevation was requested." :
                 "Run was canceled; no elevation was requested.";
-            AppendRunStatus($"Run stopped: {error.Message} Earlier changes were not undone. {next}{Environment.NewLine}");
+            AppendTerminalLine(tab, $"Run stopped: {error.Message} Earlier changes were not undone. {next}");
             return handoff;
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested)
         {
             if (!_watchWindowClosed && _projects.Contains(tab))
-                AppendRunStatus("Run stopped." + Environment.NewLine);
+                AppendTerminalLine(tab, "Run stopped.");
         }
         catch (Exception error)
         {
             ReportEvaluationError(request, "run", error);
             if (!_watchWindowClosed && _projects.Contains(tab))
-                AppendRunStatus($"Could not finish project run: {error.GetBaseException().Message}{Environment.NewLine}");
+                AppendTerminalLine(tab, $"Could not finish project run: {error.GetBaseException().Message}");
         }
         finally
         {
@@ -147,9 +130,5 @@ public partial class MainWindow
         }
 
         return false;
-
-        void AppendRunStatus(string status) => AppendTerminal(tab, NeedsBreak(lastOutput) ? Environment.NewLine + status : status);
-        static bool NeedsBreak(ToolTerminalOutput? group) => group?.NeedsBreak == true;
-        static string ToolOutputHeader(RunToolExecution execution) => $"{execution.Label}: output{Environment.NewLine}";
     }
 }

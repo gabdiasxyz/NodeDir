@@ -348,7 +348,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         void Push(int node) => pending.Push(new(node));
 
         void Complete(Settings data, NodeResult result, int epoch, Dictionary<string, Signal>? outputs = null, MutationAncestry? ancestry = null,
-            ParameterReferences.Part[]? template = null, bool scalarRenderFailed = false)
+            ParameterReferences.Part[]? template = null, bool scalarRenderFailed = false, bool authoredInputDefault = false)
         {
             var frame = pending.Pop();
             results.Add(frame.Node, scalarRenderFailed ? result with { Error = null } : result);
@@ -357,7 +357,8 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                 var port = data.Outputs[i];
                 var ordinary = i == 0 ? result : result.Ports.GetValueOrDefault(port.Id) ?? new NodeResult([], result.Error, result.Warning)
                 { PreviewDeferred = result.PreviewDeferred };
-                values.Add((frame.Node, port.Id), outputs?.GetValueOrDefault(port.Id) ?? new(ordinary.WithoutNotice().WithoutPreviewEffects(), epoch, ancestry, template, scalarRenderFailed));
+                values.Add((frame.Node, port.Id), outputs?.GetValueOrDefault(port.Id) ?? new(ordinary.WithoutNotice().WithoutPreviewEffects(), epoch,
+                    ancestry, template, scalarRenderFailed, authoredInputDefault));
             }
         }
 
@@ -371,7 +372,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                     (node.Parameters.GetValueOrDefault(InputNode.SetDefault) == "true" ? InputLiteral(node)
                         : external.GetValueOrDefault(id) ?? ProjectInput(node));
                 Complete(data, signal.Result.AsSelection(), signal.Epoch, ancestry: signal.Ancestry, template: signal.Template,
-                    scalarRenderFailed: signal.ScalarRenderFailed);
+                    scalarRenderFailed: signal.ScalarRenderFailed, authoredInputDefault: signal.AuthoredInputDefault);
                 return;
             }
             if (node.Kind == GraphPorts.Output)
@@ -401,7 +402,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
     }
 
     private Signal InputLiteral(SavedNode node) => ParseInputLiteral(node.Port!,
-        node.Parameters.GetValueOrDefault(InputNode.DefaultValue, ""));
+        node.Parameters.GetValueOrDefault(InputNode.DefaultValue, "")) with { AuthoredInputDefault = node.Port!.Type == PortType.String };
 
     private Signal ProjectInput(SavedNode node) => node.Port!.Parameter is { } legacy
         ? ParseInputLiteral(node.Port, legacy.DefaultValue)
@@ -702,7 +703,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         }
     }
     private sealed record Signal(NodeResult Result, int Epoch, MutationAncestry? Ancestry = null,
-        ParameterReferences.Part[]? Template = null, bool ScalarRenderFailed = false);
+        ParameterReferences.Part[]? Template = null, bool ScalarRenderFailed = false, bool AuthoredInputDefault = false);
 
     // Follow the signals actually consumed, including across subnet ports and active routes.
     // This is separate from row epochs and the shared filesystem state used by every writer.

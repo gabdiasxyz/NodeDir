@@ -832,14 +832,6 @@ public sealed class ProjectTests
             window.Close();
             fixture.Delete(recursive: true);
         }
-
-        static IEnumerable<TextBox> TextBoxes(DependencyObject parent)
-        {
-            if (parent is TextBox text) yield return text;
-            for (var i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(parent); i++)
-                foreach (var descendant in TextBoxes(System.Windows.Media.VisualTreeHelper.GetChild(parent, i)))
-                    yield return descendant;
-        }
     });
 
     [Theory]
@@ -979,6 +971,67 @@ public sealed class ProjectTests
         try { Dispatcher.PushFrame(frame); }
         finally { timer.Stop(); }
         Assert.True(condition());
+    }
+
+    [Fact]
+    public Task ExplicitSaveCommitsTheFocusedPropertyNameButAutosaveDoesNot() => RunOnSta(() =>
+    {
+        var fixture = Directory.CreateTempSubdirectory("nodedir-focused-save-");
+        var window = new MainWindow { ShowInTaskbar = false };
+        try
+        {
+            var path = Path.Combine(fixture.FullName, "Draft.ndir");
+            var graph = new WorkflowGraph();
+            var original = graph.Add("read-property", new Point(100, 90));
+            original.Value = "System.Size";
+            ProjectFile.Save(path, graph, new(Autosave: true, AutomaticPreview: false));
+            window.Show();
+            window.OpenProject(path);
+
+            var edited = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var node = Assert.Single(edited.Nodes);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            window.UpdateLayout();
+            var container = Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(node));
+            var value = node.Fields.Single(field => field.Definition.Id == "value");
+            var text = Assert.Single(TextBoxes(container), box => box.IsVisible && ReferenceEquals(box.DataContext, value));
+            var attribute = node.Fields.Single(field => field.Definition.Id == "attribute");
+            var attributeText = Assert.Single(TextBoxes(container), box => box.IsVisible && ReferenceEquals(box.DataContext, attribute));
+            attributeText.SetCurrentValue(TextBox.TextProperty, "Bytes");
+            Assert.Equal("Bytes", attribute.Value); // Give Autosave an already-committed change to write.
+            Assert.True(text.Focus());
+            var binding = Assert.IsType<System.Windows.Data.BindingExpression>(text.GetBindingExpression(TextBox.TextProperty));
+            text.SetCurrentValue(TextBox.TextProperty, "System.FileName");
+            Assert.True(binding.IsDirty);
+            Assert.Equal("System.Size", value.Value);
+
+            typeof(MainWindow).GetMethod("AutosaveDue", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                .Invoke(window, null);
+            var autosaved = Assert.Single(ProjectFile.Load(path).Graph.Nodes);
+            Assert.Equal("Bytes", autosaved.Fields.Single(field => field.Definition.Id == "attribute").Value);
+            Assert.Equal("System.Size", autosaved.Value);
+            Assert.True(binding.IsDirty);
+            Assert.Same(text, Keyboard.FocusedElement);
+
+            ClickMenu(window, "Save"); // Same action as Ctrl+S without injecting native keyboard input.
+            Assert.Same(text, Keyboard.FocusedElement);
+            Assert.Equal("System.FileName", Assert.Single(ProjectFile.Load(path).Graph.Nodes).Value);
+        }
+        finally
+        {
+            Keyboard.ClearFocus();
+            ClickMenu(window, "Save");
+            window.Close();
+            fixture.Delete(recursive: true);
+        }
+    });
+
+    private static IEnumerable<TextBox> TextBoxes(DependencyObject parent)
+    {
+        if (parent is TextBox text) yield return text;
+        for (var i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(parent); i++)
+            foreach (var descendant in TextBoxes(System.Windows.Media.VisualTreeHelper.GetChild(parent, i)))
+                yield return descendant;
     }
 
     private static void ClickMenu(MainWindow window, string tag) =>

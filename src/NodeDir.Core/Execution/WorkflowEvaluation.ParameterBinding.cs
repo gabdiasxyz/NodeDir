@@ -65,13 +65,26 @@ internal sealed partial class WorkflowEvaluation
             templateWarnings = [];
             var data = _data;
             var inputs = _inputs;
+            var values = data.ParameterValues;
+            bool IsPromotedLiteral(string id) => data.Node.Kind == "rename" && inputs.TryGetValue(id, out var signal) &&
+                signal.AuthoredInputDefault;
+            if (data.Definition.Parameters.Any(parameter => IsPromotedLiteral(parameter.Id)))
+            {
+                // Root promotion moves a saved field's text to Input. Resolve it in the
+                // receiving field's grammar and reference scope, not as an ordinal-zero scalar.
+                var parameters = new Dictionary<string, string>(data.Node.Parameters);
+                foreach (var parameter in data.Definition.Parameters)
+                    if (IsPromotedLiteral(parameter.Id))
+                        parameters[parameter.Id] = _parameters[parameter.Id];
+                values = new(data.Node with { Parameters = parameters }, data.Definition.Parameters);
+            }
             foreach (var parameter in data.Definition.Parameters)
             {
-                if (!data.ParameterValues.Formats(parameter) ||
+                if (!values.Formats(parameter) ||
                     data.ReferencedParameters?.Contains(parameter.Id) == false)
                     continue;
-                var replacementField = data.ParameterValues.Syntax(parameter.Id) is ParameterReferences.Grammar.RenameReplacement or ParameterReferences.Grammar.RegexReplacement;
-                if (inputs.TryGetValue(parameter.Id, out var input))
+                var replacementField = values.Syntax(parameter.Id) is ParameterReferences.Grammar.RenameReplacement or ParameterReferences.Grammar.RegexReplacement;
+                if (inputs.TryGetValue(parameter.Id, out var input) && !IsPromotedLiteral(parameter.Id))
                 {
                     if (_seriesInputs.ContainsKey(parameter.Id) || _rowTemplates.ContainsKey(parameter.Id))
                         continue;
@@ -81,7 +94,7 @@ internal sealed partial class WorkflowEvaluation
                         templates.Add(parameter.Id, ParameterReferences.Opaque(_parameters[parameter.Id]));
                     continue;
                 }
-                var parts = data.ParameterValues.Resolve(parameter.Id, id => inputs.TryGetValue(id, out var signal)
+                var parts = values.Resolve(parameter.Id, id => !IsPromotedLiteral(id) && inputs.TryGetValue(id, out var signal)
                     ? ReferenceParts(data, id, signal, data.Definition.RowSequenceExpressions?.Contains(parameter.Id) == true) : null);
                 if (ParameterReferences.HasRows(parts) && data.Definition.FileRowTemplates?.Contains(parameter.Id) == true)
                 {

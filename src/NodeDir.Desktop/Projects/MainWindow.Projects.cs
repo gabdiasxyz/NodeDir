@@ -249,7 +249,7 @@ public partial class MainWindow
 
     private void CommitFocusedFieldEdit()
     {
-        // Some fields update on focus loss; that value must be part of the close decision.
+        // Some fields update on focus loss; explicit commands can run without moving focus.
         if (Editor.IsKeyboardFocusWithin && Keyboard.FocusedElement is TextBox { DataContext: NodeField } text &&
             text.GetBindingExpression(TextBox.TextProperty) is { IsDirty: true } binding)
             binding.UpdateSource();

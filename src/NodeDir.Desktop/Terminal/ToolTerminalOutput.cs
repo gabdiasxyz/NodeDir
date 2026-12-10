@@ -4,11 +4,9 @@ using System.Windows.Media;
 
 namespace NodeDir.Desktop;
 
-// A redirected tool can still emit VT. Keep its bytes-as-decoded transcript separate from the
-// visual line, which can be overwritten. Each pipe has its own parser and foreground state.
+// A redirected tool can still emit VT. Each pipe has its own parser and foreground state.
 internal sealed class ToolTerminalOutput
 {
-    private readonly StringBuilder _raw = new();
     private readonly List<Line> _lines = [];
     private object? _invocation;
     private Pipe _stdout = new(), _stderr = new();
@@ -124,7 +122,6 @@ internal sealed class ToolTerminalOutput
     // Rows keep their first-seen order even when a different pipe finishes its row first.
     public int? Append(object invocation, string text, bool isError)
     {
-        _raw.Append(text);
         if (!ReferenceEquals(_invocation, invocation))
         {
             _invocation = invocation;

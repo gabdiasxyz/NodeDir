@@ -161,8 +161,6 @@ public partial class MainWindow
             NodeMatches.ScrollIntoView(selected);
     }
 
-    private bool IsAvailable(NodeDefinition node) => _graph.Depth > 0 || node.Id is not (GraphPorts.Input or GraphPorts.Output);
-
     private void ChoosePaletteRow(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement row)

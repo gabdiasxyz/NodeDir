@@ -772,6 +772,26 @@ class ProjectRunTests(unittest.TestCase):
                          {'winner.txt': b'original contents', 'original.txt': b'lower priority'})
         self.assertEqual(self.project.read_bytes(), before)
 
+    def test_queue_ignores_overridden_default_without_running_its_supplier(self):
+        source = {'kind': 'input', 'parameters': {'set-default': 'true'},
+                  'port': {'id': 'src', 'label': 'Source', 'type': 'Files'}}
+        nodes = [node('goto', 'input'), node('copy', 'fallback'), node('run-queue', '1'),
+                 source, node('run-queue', '2'), node('copy', 'output')]
+        links = [link(0, 1), link(1, 2), link(3, 4, 'port'), link(4, 5)]
+        before = self.save(nodes, [*links, link(2, 3, input_port='default-value')], version=4)
+
+        conflict = self.run_cli('run', self.project)
+        self.assertEqual(1, conflict.returncode, conflict.stderr)
+        self.assertIn('Conflicting Queue Order values', conflict.stderr)
+        self.assertFalse((self.folder / 'fallback').exists())
+        self.assertFalse(self.output.exists())
+
+        overridden = self.run_cli('run', self.project, '--param', 'source=input')
+        self.assertEqual(0, overridden.returncode, overridden.stderr)
+        self.assertEqual(self.original.read_bytes(), (self.output / self.original.name).read_bytes())
+        self.assertFalse((self.folder / 'fallback').exists())
+        self.assertEqual(before, self.project.read_bytes())
+
     def test_invalid_queue_cannot_run_an_independent_copy(self):
         for value, error in [('1.5', 'Queue Order must be a signed 32-bit integer'),
                              ('1\0', 'Queue Order must be a signed 32-bit integer'),

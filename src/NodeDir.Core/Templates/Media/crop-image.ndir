@@ -20,8 +20,10 @@
             {"kind": "floor", "x": 530, "y": 360, "parameters": {"value": "0"}},
             {"kind": "floor", "x": 530, "y": 480, "parameters": {"value": "0"}},
             {"kind": "floor", "x": 530, "y": 600, "parameters": {"value": "0"}},
-            {"kind": "run-tool", "x": 820, "y": 0, "parameters": {"expression": "magick.exe {FilesIn} -delete 1--1 -regard-warnings +repage -gravity West -chop {B}x0 -gravity North -chop 0x{C} -gravity East -chop {D}x0 -gravity South -chop 0x{E} +repage -define filename:literal=true {A}", "use-shell": "false", "output-kind": "file", "output-path": "", "input-a": "", "input-a-type": "String", "input-b": "0", "input-b-type": "Number", "input-c": "0", "input-c-type": "Number", "input-d": "0", "input-d-type": "Number", "input-e": "0", "input-e-type": "Number"}},
-            {"kind": "output", "x": 1100, "y": 0, "parameters": {}, "port": {"id": "files", "label": "Output images", "type": "Files"}}
+            {"kind": "run-tool", "x": 820, "y": 0, "parameters": {"expression": "magick.exe -regard-warnings -limit list-length {A} {FilesIn} -set option:transform-layer-method1 \"Animated PNG is not supported\" -quiet -set \"option:transform-layer-method1%[png:acTL]\" RemoveDups +quiet -set \"option:transform-layer-method%[fx:n>1]\" Coalesce -layers %[option:transform-layer-method1] +repage -gravity West -chop {B}x0 -gravity North -chop 0x{C} -gravity East -chop {D}x0 -gravity South -chop 0x{E} +repage {StagedOutput}", "use-shell": "false", "output-kind": "file", "output-path": "", "input-a": "2", "input-a-type": "String", "input-b": "0", "input-b-type": "Number", "input-c": "0", "input-c-type": "Number", "input-d": "0", "input-d-type": "Number", "input-e": "0", "input-e-type": "Number", "relative-staged-output": "true"}},
+            {"kind": "output", "x": 1100, "y": 0, "parameters": {}, "port": {"id": "files", "label": "Output images", "type": "Files"}},
+            {"kind": "build-string", "x": 530, "y": 760, "parameters": {"value": "unlimited/2/{InputA}", "input-a": "", "input-a-type": "String"}},
+            {"kind": "regex-replace", "x": 820, "y": 760, "parameters": {"value": "", "pattern": "(?is)\\A(?:(unlimited)/2/.*\\.(?:gif|webp)|unlimited/(2)/.*)\\z", "replacement": "$1$2"}}
           ],
           "links": [
             {"from": 0, "to": 6, "source": "port", "target": "files"},
@@ -34,12 +36,14 @@
             {"from": 5, "to": 12, "source": "port", "target": "value"},
             {"from": 0, "to": 13, "source": "port", "target": "files"},
             {"from": 8, "to": 13, "source": "value", "target": "output-path"},
-            {"from": 8, "to": 13, "source": "value", "target": "input-a"},
             {"from": 9, "to": 13, "source": "value", "target": "input-b"},
             {"from": 10, "to": 13, "source": "value", "target": "input-c"},
             {"from": 11, "to": 13, "source": "value", "target": "input-d"},
             {"from": 12, "to": 13, "source": "value", "target": "input-e"},
-            {"from": 13, "to": 14, "source": "files", "target": "port"}
+            {"from": 13, "to": 14, "source": "files", "target": "port"},
+            {"from": 6, "to": 15, "source": "attribute", "target": "input-a"},
+            {"from": 15, "to": 16, "source": "value", "target": "value"},
+            {"from": 16, "to": 13, "source": "value", "target": "input-a"}
           ]
         }
       }

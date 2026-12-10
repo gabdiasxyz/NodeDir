@@ -5,6 +5,79 @@ namespace NodeDir.Tests;
 
 public class FileWorkflowTests
 {
+    [Theory]
+    [InlineData("copy", FileShare.None)]
+    [InlineData("rename", FileShare.Read)]
+    [InlineData("replace-text", FileShare.Read)]
+    public void PreviewOmitsKnownSharingBlockedEffects(string kind, FileShare blockedShare)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        using var fixture = new FolderFixture();
+        var blocked = fixture.File("input", "blocked.txt", "before");
+        var ready = fixture.File("input", "ready.txt", "before");
+        var output = Path.Combine(fixture.Root, "out");
+        var input = Path.GetDirectoryName(blocked)!;
+        var target = kind switch
+        {
+            "copy" => Path.Combine(output, "ready.txt"),
+            "rename" => Path.Combine(input, "ready-done.txt"),
+            _ => ready
+        };
+        var writer = kind switch
+        {
+            "copy" => Node(kind, "out"),
+            "rename" => new(kind, 0, 0, new() { ["value"] = "^.+$", ["replacement"] = "$0-done" }),
+            _ => new SavedNode(kind, 0, 0, new())
+        };
+        var source = Node("select-files", "input/blocked.txt\ninput/ready.txt");
+        var tag = new SavedNode("set-attribute", 0, 0, new() { ["attribute"] = "Text", ["type"] = "String", ["value"] = "after" });
+        var graph = kind == "replace-text"
+            ? new GraphData([source, tag, writer], [new(0, 1, "files", "files"), new(1, 2, "files", "files")])
+            : new GraphData([source, writer], [new(0, 1, "files", "files")]);
+        var index = graph.Nodes.Length - 1;
+        var expectedRows = kind == "replace-text" ? new[] { blocked, ready } : [target];
+        var diagnosticPath = kind == "copy" ? Path.Combine(output, "blocked.txt") : blocked;
+
+        using (File.Open(blocked, FileMode.Open, FileAccess.Read, blockedShare))
+        using (File.Open(ready, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+        {
+            var preview = WorkflowRunner.Preview(graph, fixture.Root, fixture.Root)[index];
+            Assert.Equal(expectedRows, preview.Files);
+            Assert.False(preview.PreviewDeferred);
+            Assert.Equal(1, preview.Effect!.Succeeded);
+            var diagnostic = Assert.Single(preview.Effect.Diagnostics);
+            Assert.Equal(diagnosticPath, diagnostic.Path);
+            Assert.False(diagnostic.Skipped);
+            Assert.Contains("sharing", diagnostic.Reason, StringComparison.OrdinalIgnoreCase);
+            if (kind == "replace-text")
+            {
+                Assert.Equal([ready], preview.InvalidatedPaths);
+                Assert.Equal(PreviewFileEffect.None, preview.PreviewEffectAt(0));
+                Assert.Equal(PreviewFileEffect.Changed, preview.PreviewEffectAt(1));
+            }
+            Assert.False(Directory.Exists(output));
+            Assert.Equal(new[] { blocked, ready }.Order(), Directory.GetFileSystemEntries(input).Order());
+            Assert.Equal("before", File.ReadAllText(ready));
+
+            var run = WorkflowRunner.Run(graph, fixture.Root, fixture.Root)[index];
+            Assert.Equal(expectedRows, run.Files);
+            Assert.Equal(1, run.Effect!.Succeeded);
+            var failure = Assert.Single(run.Effect.Diagnostics);
+            Assert.Equal(diagnosticPath, failure.Path);
+            Assert.False(failure.Skipped);
+        }
+        Assert.Equal("before", File.ReadAllText(blocked));
+        Assert.Equal(kind == "replace-text" ? "after" : "before", File.ReadAllText(target));
+        var finalPaths = kind switch
+        {
+            "rename" => new[] { blocked, target },
+            "replace-text" => new[] { blocked, ready },
+            _ => [target]
+        };
+        Assert.Equal(finalPaths.Order(), Directory.GetFileSystemEntries(kind == "copy" ? output : input).Order());
+    }
+
     [Fact]
     public void ZipKeepsOriginalRowsAndUnzipDefersUntilArchiveExists()
     {

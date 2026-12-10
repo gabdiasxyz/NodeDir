@@ -206,6 +206,8 @@ public partial class MainWindow
 
         using var stop = new CancellationTokenSource();
         var session = new WatchSession(stop);
+        var pendingTerminal = new ConcurrentQueue<Action<bool>>();
+        var watchOutput = new Dictionary<RunToolExecution, ToolTerminalOutput>();
         var previewNotificationQueued = 0;
         tab.Watcher = session;
         tab.WatchError = null;
@@ -215,7 +217,21 @@ public partial class MainWindow
         {
             var watchTools = approvedTools is null ? null : RunToolAuthorization.ForNodeOutput(
                 approvedTools.Executables, approvedTools.PowerShellCommands,
-                (_, text, _, _) => PublishReport(text, static () => { }), _runToolStart);
+                (invocation, text, isError, token) =>
+                {
+                    lock (pendingTerminal)
+                    {
+                        // A timed-out invocation can unwind while a reader is still in its callback.
+                        token.ThrowIfCancellationRequested();
+                        pendingTerminal.Enqueue(_ => AppendToolOutput(tab, watchOutput, invocation, text, isError));
+                    }
+                    // Backpressure both pipes, but let finalization drain an already queued chunk after Kill.
+                    Dispatcher.Invoke(() =>
+                    {
+                        if (!stop.IsCancellationRequested && IsAttached())
+                            DrainTerminal(publish: true);
+                    }, DispatcherPriority.Background, token);
+                }, _runToolStart);
             await Task.Run(() => WatchWorkflow.RunAsync(snapshot, _defaultFolder, projectFolder,
                 () => PublishReport("Watching." + Environment.NewLine, () =>
                 {
@@ -254,7 +270,7 @@ public partial class MainWindow
             if (tab.Journal is null && IsAttached() && !stop.IsCancellationRequested)
             {
                 tab.WatchError = error.Message;
-                session.PendingReports.Enqueue($"Could not finish project run: {error.Message}{Environment.NewLine}");
+                EnqueueReport($"Could not finish project run: {error.Message}{Environment.NewLine}");
                 if (_active == tab)
                     ReportError($"Watch Folder ({tab.Name})", error);
             }
@@ -266,8 +282,7 @@ public partial class MainWindow
             // any late completion posts then have neither ownership nor another copy of the report.
             if (attached && !session.SnapshotInvalidated)
             {
-                while (session.PendingReports.TryDequeue(out var report))
-                    AppendTerminal(tab, report);
+                DrainTerminal(publish: false);
                 if (stop.IsCancellationRequested)
                     AppendTerminalLine(tab, "Run stopped.");
             }
@@ -290,13 +305,27 @@ public partial class MainWindow
 
         void PublishReport(string text, Action callback)
         {
-            session.PendingReports.Enqueue(text);
-            Publish(() =>
-            {
-                if (session.PendingReports.TryDequeue(out var report))
-                    AppendTerminal(tab, report);
-                callback();
-            });
+            EnqueueReport(text, callback);
+            Publish(() => DrainTerminal(publish: true));
+        }
+
+        void EnqueueReport(string text, Action? callback = null)
+        {
+            lock (pendingTerminal)
+                pendingTerminal.Enqueue(publish =>
+                {
+                    // Every batch evaluates a fresh graph; keep rendered groups in the tab, not the next batch's lookup.
+                    watchOutput.Clear();
+                    AppendTerminal(tab, text);
+                    if (publish)
+                        callback?.Invoke();
+                });
+        }
+
+        void DrainTerminal(bool publish)
+        {
+            while (pendingTerminal.TryDequeue(out var render))
+                render(publish);
         }
 
         void Publish(Action callback) => Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
@@ -390,7 +419,6 @@ public partial class MainWindow
         public bool IsWatching { get; set; }
         public bool SnapshotInvalidated { get; set; }
         public string? LastCompletedSummary { get; set; }
-        public ConcurrentQueue<string> PendingReports { get; } = new();
         public string? TerminalFailure { get; set; }
 
         public Task StopAndDrain()

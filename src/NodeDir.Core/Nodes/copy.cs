@@ -78,26 +78,32 @@ public static class FileCopy
                 }
                 FileIdentity.CopyWitness? witness = null;
                 FileAttributes? attributes = null;
+                var sourceKey = verifiedSource;
+                var plannedSource = reservations is not null && plannedSources?.Contains(source) == true;
                 if ((reservations is not null && captureProvenance) || preserveRelativePaths || requireWritableSource)
                 {
-                    var key = verifiedSource ?? VerifiedSource(source);
-                    if (reservations is not null && plannedSources?.Contains(source) == true)
-                        attributes = reservations.GetPlannedAttributes(key);
+                    var key = sourceKey ??= VerifiedSource(source);
+                    if (plannedSource)
+                        attributes = reservations!.GetPlannedAttributes(key);
                     else
                     {
-                        attributes = FileSafety.ReadAttributes(key);
+                        attributes = FileEntryKeys.ReadLiteralFileAttributes(key);
                         if (attributes is null || (attributes.Value & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
                             throw new IOException("The source is not an ordinary file.");
                     }
                 }
-                // Move cannot remove a read-only source. Reject it before claiming a collision name or publishing a copy.
+                // Keep Move within Remove's source policy before claiming a collision name or publishing a copy.
                 if (requireWritableSource)
                 {
+                    if (OperatingSystem.IsWindows() && name.Contains('~'))
+                        throw new IOException("Move requires an ordinary file name that Remove can verify. The file was not copied.");
                     var sourceAttributes = attributes ?? throw new PreviewDeferredException(
                         "The planned file's attributes are unknown. Use Run to see whether it can be moved.");
                     if (sourceAttributes.HasFlag(FileAttributes.ReadOnly))
                         throw new IOException("Move cannot remove a read-only source. The file was not copied.");
                 }
+                Action? checkSharing = reservations is not null && OperatingSystem.IsWindows() && !plannedSource
+                    ? CheckSourceSharing : null;
                 // With preserved paths, use the verified spelling for physical I/O but retain the user's root in outputs.
                 var physicalFolder = preserveRelativePaths || checkWatchDestination is not null ? targetKey : targetFolder;
                 bool copied;
@@ -108,8 +114,10 @@ public static class FileCopy
                     destination = Path.Combine(targetFolder, candidate);
                     var target = Path.Combine(physicalFolder, candidate);
                     copied = reservations is not null
-                        ? reservations.TryReserveUnoccupied(destination, targetFolder, targetKey, attributes)
-                        : FileSafety.ReadAttributes(target) is null &&
+                        ? reservations.TryReserveUnoccupied(destination, targetFolder, targetKey, attributes, allowLiteralTildes: true,
+                            beforeReserve: checkSharing)
+                        : (OperatingSystem.IsWindows() && candidate.Contains('~')
+                            ? FileEntryKeys.ReadLiteralFileAttributes(Path.Combine(targetKey, candidate)) : FileSafety.ReadAttributes(target)) is null &&
                           TryCopyWithoutOverwrite(verifiedSource ?? source, target, physicalFolder, token, capturesWitnesses,
                               out witness, journal, requireWritableSource);
                     if (copied || !renameOnCollision)
@@ -123,6 +131,16 @@ public static class FileCopy
                 }
                 // A single original can be copied under different roots. The removal port keeps its first successful copy.
                 occurrences.Add(new(row, source, destination, destinationFolder, Witness: witness, IsFirstRealCopy: seenRealSources.Add(source)));
+
+                void CheckSourceSharing()
+                {
+                    var key = sourceKey ?? VerifiedSource(source);
+                    if (reservations!.ContainsResolvedFile(key))
+                        return;
+                    if (sourceKey is null && Path.GetFileName(key).Contains('~'))
+                        _ = FileEntryKeys.ReadLiteralFileAttributes(key);
+                    FileIdentity.CheckPreviewReadSharing(key);
+                }
             }
             catch (Exception error) when ((error is not PreviewDeferredException || (preserveRelativePaths && reservations is null)) && FileSafety.IsFileError(error))
             {
@@ -170,7 +188,8 @@ public static class FileCopy
         var relative = ProjectPaths.LexicalPath(root, source, Path.GetRelativePath);
         var parts = relative.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]);
         if (Path.IsPathRooted(relative) || parts.Any(part => part.Length == 0 || !FileSafety.IsValidFilename(part) ||
-            (OperatingSystem.IsWindows() && (part.Length > 255 || part.Contains('~')))))
+            (OperatingSystem.IsWindows() && part.Length > 255)) ||
+            (OperatingSystem.IsWindows() && parts[..^1].Any(part => part.Contains('~'))))
             throw new IOException("The file has no safe relative path under its source folder.");
         return parts;
     }
@@ -193,9 +212,10 @@ public static class FileCopy
     private static string VerifiedSource(string path)
     {
         var name = Path.GetFileName(path);
-        if (name.Length == 0 || !FileSafety.IsValidFilename(name) || (OperatingSystem.IsWindows() && name.Contains('~')))
+        if (name.Length == 0 || !FileSafety.IsValidFilename(name))
             throw new IOException("Expected an ordinary file name.");
-        return Path.Combine(FileEntryKeys.GetPreviewFolderKey(Path.GetDirectoryName(path)!), name);
+        var folder = Path.GetDirectoryName(path);
+        return Path.Combine(FileEntryKeys.GetPreviewFolderKey(string.IsNullOrEmpty(folder) ? Environment.CurrentDirectory : folder), name);
     }
 
     private static void ValidateFolder(string folderKey, PathReservations? reservations)
@@ -216,6 +236,8 @@ public static class FileCopy
         witness = null;
         if (captureWitness)
             source = VerifiedSource(source);
+        if (OperatingSystem.IsWindows() && Path.GetFileName(source).Contains('~'))
+            _ = FileEntryKeys.ReadLiteralFileAttributes(captureWitness ? source : VerifiedSource(source));
         using var sourceParent = journal?.VerifyParent(source);
         journal?.VerifyCopySource(source);
         using var stable = captureWitness ? FileIdentity.OpenStable(source) : null;

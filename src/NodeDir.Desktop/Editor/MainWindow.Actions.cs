@@ -46,8 +46,14 @@ public partial class MainWindow
             case "New": AddProject(new ProjectTab($"Untitled {_nextUntitled++}", new WorkflowGraph())); break;
             case "Open": OpenProjects(); break;
             case "OpenAdministrator": await OpenWithAdministratorPrivileges(); break;
-            case "Save": if (_active is { } tab) SaveProject(tab); break;
-            case "SaveAs": if (_active is { } copy) SaveProject(copy, saveAs: true); break;
+            case "Save":
+            case "SaveAs":
+                if (_active is { } tab)
+                {
+                    CommitFocusedFieldEdit();
+                    SaveProject(tab, saveAs: action == "SaveAs");
+                }
+                break;
             case "SaveSubnet":
                 if (_projects.Any(project => project.DebugPending)) ReportErrors("Save Subnet", ["Undo pending Debug Mode file operations before saving."]);
                 else SaveSubnet();
@@ -70,7 +76,7 @@ public partial class MainWindow
             case "VisualScheme": ShowVisualScheme(); break;
             case "Hotkeys": ShowHotkeys(); break;
             case "PropertyReference": new PropertyReferenceWindow(this).ShowDialog(); break;
-            case "About": MessageDialog.Inform(this, "About NodeDir", "NodeDir version 0.0.058"); break;
+            case "About": MessageDialog.Inform(this, "About NodeDir", "NodeDir version 0.0.059"); break;
         }
     }
 

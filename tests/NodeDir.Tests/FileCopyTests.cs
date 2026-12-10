@@ -1,9 +1,76 @@
+using System.Runtime.InteropServices;
+using System.Text;
 using NodeDir.Core;
 
 namespace NodeDir.Tests;
 
 public sealed class FileCopyTests
 {
+    [Fact]
+    public void CopyDoesNotTreatDosAliasesAsLiteralNames()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        var sandbox = Directory.CreateTempSubdirectory("nodedir-copy-");
+        try
+        {
+            var destination = sandbox.CreateSubdirectory("out");
+            var original = Path.Combine(destination.FullName, "Long Ordinary Filename.txt");
+            File.WriteAllText(original, "sentinel");
+            var shortPath = new StringBuilder(32768);
+            Assert.NotEqual(0u, GetShortPathName(original, shortPath, (uint)shortPath.Capacity));
+            var name = Path.GetFileName(shortPath.ToString());
+            if (name == Path.GetFileName(original))
+                return; // 8.3 generation may be disabled on the volume.
+            var alias = Path.Combine(destination.FullName, name);
+            var literal = Path.Combine(sandbox.FullName, name);
+            File.WriteAllText(literal, "source");
+            Assert.Equal("sentinel", File.ReadAllText(alias));
+
+            var other = Path.Combine(sandbox.FullName, "absent");
+            foreach (var (source, target) in new[] { (alias, other), (literal, destination.FullName) })
+                foreach (var reservations in new PathReservations?[] { new(), null })
+                {
+                    var result = FileCopy.Process([source], target, reservations, default, null, sandbox.FullName,
+                        captureProvenance: true, renameOnCollision: true);
+                    Assert.Empty(result.Files);
+                    Assert.Contains("short-name alias", Assert.Single(result.Notices).Reason);
+                }
+            Assert.False(Directory.Exists(other));
+            Assert.Equal([original], Directory.GetFileSystemEntries(destination.FullName));
+            Assert.Equal("sentinel", File.ReadAllText(original));
+            Assert.Equal("source", File.ReadAllText(literal));
+        }
+        finally { sandbox.Delete(recursive: true); }
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "GetShortPathNameW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern uint GetShortPathName(string longPath, StringBuilder shortPath, uint capacity);
+
+    [Fact]
+    public void MovePreflightDoesNotCopyATildeSourceThatRemoveStillRejects()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        var sandbox = Directory.CreateTempSubdirectory("nodedir-copy-");
+        try
+        {
+            var source = Path.Combine(sandbox.FullName, "draft~final.txt");
+            var destination = Path.Combine(sandbox.FullName, "out");
+            File.WriteAllText(source, "source");
+            foreach (var reservations in new PathReservations?[] { new(), null })
+            {
+                var result = FileCopy.Process([source], destination, reservations, default, null, sandbox.FullName,
+                    captureProvenance: true, renameOnCollision: true, requireWritableSource: true);
+                Assert.Empty(result.Files);
+                Assert.Contains("ordinary file name", Assert.Single(result.Notices).Reason);
+                Assert.False(Directory.Exists(destination));
+            }
+            Assert.Equal("source", File.ReadAllText(source));
+        }
+        finally { sandbox.Delete(recursive: true); }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

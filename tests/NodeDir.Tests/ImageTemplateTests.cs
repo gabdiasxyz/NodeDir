@@ -40,7 +40,9 @@ public sealed class ImageTemplateTests
 
     [MagickTheory]
     [InlineData("strip-image-metadata", "8x6", "gif", 7, 19)]
+    [InlineData("strip-image-metadata", "8x6", "webp", 70, 190)]
     [InlineData("compress-image", "8x6", "gif", 7, 19)]
+    [InlineData("compress-image", "8x6", "webp", 70, 190)]
     [InlineData("resize-image", "4x3", "gif", 7, 19)]
     [InlineData("resize-image", "4x3", "webp", 70, 190)]
     public void SameFormatImageTemplatesPreserveAnimation(string id, string dimensions, string extension,
@@ -118,7 +120,158 @@ public sealed class ImageTemplateTests
     }
 
     [MagickTheory]
+    [InlineData("crop-image", "gif", "gif", "7:6x4:1,0;19:6x4:1,1;", "left=1", "top=1", "right=1", "bottom=1")]
+    [InlineData("flip-image", "webp", "webp", "70:8x6:1,0;190:8x6:1,1;")]
+    [InlineData("rotate-image", "gif", "gif", "7:6x8:1,0;19:6x8:1,1;")]
+    [InlineData("convert-image", "gif", "webp", "70:8x6:1,0;190:8x6:1,1;", "extension=.webp")]
+    [InlineData("convert-image", "webp", "gif", "7:8x6:1,0;19:8x6:1,1;", "extension=.gif")]
+    public void ImageTransformPreservesCompositedAnimation(string id, string sourceExtension, string outputExtension,
+        string expectedFrames, params string[] settings)
+    {
+        var magick = RunToolNode.ResolveExecutable("magick.exe");
+        var folder = Directory.CreateTempSubdirectory("ndir-transform-");
+        try
+        {
+            var fixture = CreateAnimation(magick, folder.FullName, sourceExtension);
+            var input = folder.CreateSubdirectory("input %d").FullName;
+            var output = folder.CreateSubdirectory("output %d %[name]").FullName;
+            var source = Path.Combine(input, $"anim %02d.{sourceExtension}");
+            File.Move(fixture, source);
+            var original = File.ReadAllBytes(source);
+            var project = SaveImageGraph(folder.FullName, id, input, output, settings);
+            var authorization = new RunToolAuthorization([magick]);
+
+            var derivative = Assert.Single(Run().Ports["files"].Files);
+            Assert.EndsWith($"-{id}-anim %02d.{outputExtension}", derivative, StringComparison.Ordinal);
+            Assert.Equal([derivative], Directory.GetFileSystemEntries(output));
+            var blueCorner = id switch { "flip-image" => "w-1,0", "rotate-image" => "0,h-1", _ => "w-1,h-1" };
+            var redCorner = id == "rotate-image" ? "w-1,0" : "0,0";
+            Assert.Equal(expectedFrames, Magick(magick, derivative, "-coalesce", "-format",
+                $"%T:%wx%h:%[fx:round(p{{{redCorner}}}.r)],%[fx:round(p{{{blueCorner}}}.b)];", "info:"));
+            Assert.Contains("Iterations: 3", Magick(magick, "identify", "-verbose", derivative), StringComparison.Ordinal);
+
+            byte[] sentinel = [0x31, 0x75, 0xCD];
+            File.WriteAllBytes(derivative, sentinel);
+            Assert.Empty(Run().Ports["files"].Files);
+            Assert.Equal(sentinel, File.ReadAllBytes(derivative));
+            Assert.Equal([derivative], Directory.GetFileSystemEntries(output));
+            Assert.Equal([source], Directory.GetFileSystemEntries(input));
+            Assert.Equal(original, File.ReadAllBytes(source));
+
+            NodeResult Run() => WorkflowRunner.Run(project.Graph, project.Folder, project.Folder,
+                runTool: authorization)[1];
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [MagickTheory]
+    [InlineData("change-colorspace-image", "gif")]
+    [InlineData("convert-image", "gif", "extension=.png")]
+    [InlineData("convert-image", "gif", "extension=.tiff")]
+    [InlineData("crop-image", "jpg", "left=1")]
+    [InlineData("flip-image", "jpg")]
+    [InlineData("rotate-image", "jpg")]
+    public void ImageTransformRejectsAnimationWithoutAnAnimatedDestination(string id, string extension, params string[] settings)
+    {
+        var magick = RunToolNode.ResolveExecutable("magick.exe");
+        var folder = Directory.CreateTempSubdirectory("ndir-refuse-animation-");
+        try
+        {
+            var fixture = CreateAnimation(magick, folder.FullName, "gif");
+            var input = folder.CreateSubdirectory("input").FullName;
+            var output = folder.CreateSubdirectory("output").FullName;
+            var source = Path.Combine(input, $"animated.{extension}");
+            File.Move(fixture, source);
+            var original = File.ReadAllBytes(source);
+            var project = SaveImageGraph(folder.FullName, id, input, output, settings);
+            var messages = new List<string>();
+            var authorization = new RunToolAuthorization([magick], (text, _, _) => { lock (messages) messages.Add(text); });
+
+            Assert.Empty(WorkflowRunner.Run(project.Graph, project.Folder, project.Folder,
+                runTool: authorization)[1].Ports["files"].Files);
+            Assert.Contains(messages, text => text.Contains("list length", StringComparison.OrdinalIgnoreCase));
+            Assert.Empty(Directory.GetFileSystemEntries(output));
+            Assert.Equal(original, File.ReadAllBytes(source));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    private static string CreateAnimation(string magick, string folder, string extension)
+    {
+        var gif = Path.Combine(folder, "fixture.gif");
+        // The second frame changes only the bottom-right quarter of the logical canvas.
+        Magick(magick, "-size", "8x6", "-delay", "7", "xc:red", "-delay", "19",
+            "(", "+page", "-size", "4x3", "xc:blue", "-set", "page", "+4+3", ")", "-loop", "3", gif);
+        if (extension == "gif")
+            return gif;
+        var webp = Path.ChangeExtension(gif, ".webp");
+        Magick(magick, gif, "-coalesce", webp);
+        return webp;
+    }
+
+    private static (GraphData Graph, string Folder) SaveImageGraph(string folder, string id, string input, string output,
+        string[] settings)
+    {
+        var template = SubnetTemplate.Instantiate("template:" + id);
+        template.Parameters["output-folder"] = output;
+        foreach (var setting in settings)
+        {
+            var pair = setting.Split('=', 2);
+            Assert.Contains(pair[0], template.Parameters.Keys);
+            template.Parameters[pair[0]] = pair[1];
+        }
+        var graph = new GraphData([new("goto", 0, 0, new() { ["value"] = input }), template],
+            [new(0, 1, "files", "files")]);
+        var projectPath = Path.Combine(folder, "transform.ndir");
+        ProjectFile.Save(projectPath, graph, new(), folder);
+        var project = ProjectFile.Load(projectPath);
+        return (project.Graph, project.Folder);
+    }
+
+    [MagickTheory]
+    [InlineData("change-colorspace-image", "png")]
+    [InlineData("convert-image", "png", "extension=.webp")]
+    [InlineData("crop-image", "png", "left=1")]
+    [InlineData("flip-image", "png")]
+    [InlineData("rotate-image", "png")]
+    [InlineData("strip-image-metadata", "png")]
+    [InlineData("strip-image-metadata", "gif")]
+    [InlineData("compress-image", "png")]
+    [InlineData("compress-image", "webp")]
+    [InlineData("resize-image", "png")]
+    [InlineData("resize-image", "gif")]
+    public void ImageTransformRejectsAnimatedPngInsteadOfProcessingItsFallbackImage(string id, string extension,
+        params string[] settings)
+    {
+        var magick = RunToolNode.ResolveExecutable("magick.exe");
+        var folder = Directory.CreateTempSubdirectory("ndir-refuse-apng-");
+        try
+        {
+            var input = folder.CreateSubdirectory("input").FullName;
+            var output = folder.CreateSubdirectory("output").FullName;
+            var source = Path.Combine(input, $"animated.{extension}");
+            // Two-frame APNG (red then blue), including when named for a supported animated output format.
+            var original = Convert.FromBase64String(
+                "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAGCAIAAABxZ0isAAAACXBIWXMAAAAAAAAAAQCEeRdzAAAACGFjVEwAAAACAAAAA2qEwsoA" +
+                "AAAaZmNUTAAAAAAAAAAIAAAABgAAAAAAAAAAAAcAZAAA0jSxnQAAABZJREFUeJxj/MvAyIANsGAVZWCgiwQAmtwBFIc0V3UAAAAa" +
+                "ZmNUTAAAAAEAAAAIAAAABgAAAAAAAAAAAAcAZAAASUdbSQAAABpmZEFUAAAAAnicY2Rk+MuADbBgFWVgoIsEAJjkARTV6uVKAAAAAElFTkSuQmCC");
+            File.WriteAllBytes(source, original);
+            var project = SaveImageGraph(folder.FullName, id, input, output, settings);
+            var messages = new List<string>();
+            var authorization = new RunToolAuthorization([magick], (text, _, _) => { lock (messages) messages.Add(text); });
+
+            Assert.Empty(WorkflowRunner.Run(project.Graph, project.Folder, project.Folder,
+                runTool: authorization)[1].Ports["files"].Files);
+            Assert.Contains(messages, text => text.Contains("Animated PNG is not supported", StringComparison.Ordinal));
+            Assert.Empty(Directory.GetFileSystemEntries(output));
+            Assert.Equal(original, File.ReadAllBytes(source));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [MagickTheory]
     [InlineData("compress-image")]
+    [InlineData("flip-image")]
     [InlineData("resize-image")]
     [InlineData("strip-image-metadata")]
     public void FailedImageWriteLeavesDestinationFreeForRetry(string id)
@@ -205,6 +358,12 @@ public sealed class ImageTemplateTests
     [InlineData("resize-image", "GIF:4x3", "width=4", "height=4")]
     [InlineData("compress-image", "JPEG:8x6", "quality=38")]
     [InlineData("strip-image-metadata", "PNG:8x6")]
+    [InlineData("change-colorspace-image", "TIFF:8x6", "colorspace=Gray")]
+    [InlineData("convert-image", "WEBP:8x6", "extension=.webp")]
+    [InlineData("crop-image", "PNG:6x4", "left=2", "top=1", "bottom=1")]
+    [InlineData("flip-image", "PNG:8x6")]
+    [InlineData("flip-image", "PNG:8x6", "direction=Horizontal")]
+    [InlineData("rotate-image", "PNG:6x8", "degrees=90")]
     public void ManualRunWritesDistinctImagesWithoutChangingSources(string id, string expected, params string[] settings)
     {
         var magick = RunToolNode.ResolveExecutable("magick.exe");

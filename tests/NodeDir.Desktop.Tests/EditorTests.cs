@@ -2795,13 +2795,20 @@ public sealed class EditorTests
         using var fixture = new AdministratorRunFixture("Run Tool");
         var folder = Path.GetDirectoryName(fixture.Path)!;
         var input = Directory.CreateDirectory(Path.Combine(folder, "watched"));
-        File.WriteAllText(Path.Combine(input.FullName, "first.txt"), "watch-tool initial");
+        File.WriteAllText(Path.Combine(input.FullName, "first.txt"), "initial");
+        var gate = Path.Combine(folder, "release");
+        var application = Path.Combine(new DirectoryInfo(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory()).Parent!.Parent!.Parent!.FullName, "dotnet.exe");
+        var toolFixture = typeof(NodeDir.RunToolFixture.Program).Assembly.Location;
+        var runtime = Path.ChangeExtension(typeof(EditorTests).Assembly.Location, ".runtimeconfig.json");
+        var pid = Path.Combine(folder, "child.pid");
         var graph = new WorkflowGraph();
         var watcher = graph.Add("watch-folder");
         watcher.Value = input.FullName;
+        watcher.Fields.Single(field => field.Definition.Id == "new-files-only").Value = "true";
+        watcher.Fields.Single(field => field.Definition.Id == "process-existing-files").Value = "true";
         var tool = graph.Add("run-tool");
         tool.Fields.Single(field => field.Definition.Id == "expression").Value =
-            $"\"{Path.Combine(Environment.SystemDirectory, "findstr.exe")}\" /L /C:watch-tool {{FilesIn}}";
+            $"\"{application}\" exec --runtimeconfig \"{runtime}\" \"{toolFixture}\" \"{gate}\" \"{pid}\" {{FilesIn}}";
         Assert.True(graph.Connect(watcher.Output, tool.Input));
         ProjectFile.Save(fixture.Path, graph, new(AutomaticPreview: false), folder);
         var window = new MainWindow();
@@ -2816,11 +2823,36 @@ public sealed class EditorTests
                 var dialog = ModalTestWindow.GetMessageDialog(window, owner);
                 Assert.Contains("this Watch session", Assert.IsType<TextBlock>(dialog.FindName("MessageText")).Text);
             });
-            PumpUntil(window.Dispatcher, () => fixture.Terminal(window).Contains("watch-tool initial"));
-            File.WriteAllText(Path.Combine(input.FullName, "second.txt"), "watch-tool arrival");
-            PumpUntil(window.Dispatcher, () => fixture.Terminal(window).Contains("watch-tool arrival"));
-            Assert.IsType<Button>(window.FindName("RunProjectButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            const string header = "Run Tool (node 2): output\r\n";
+            PumpUntil(window.Dispatcher, () => fixture.Terminal(window).Contains("starting progress"));
+            var opening = "Watching.\r\n" + header;
+            Assert.Equal(opening + "starting progress", fixture.Terminal(window));
+            foreach (var suffix in new[] { ".redraw", ".line", "" }) File.WriteAllText(gate + suffix, "release");
+            PumpUntil(window.Dispatcher, () => fixture.Terminal(window).Contains(NodeDir.RunToolFixture.Program.StderrEnd));
+            File.WriteAllText(gate + ".finish", "release");
+            PumpUntil(window.Dispatcher, () => fixture.Terminal(window).Contains("Run finished with errors."));
+            var completed = fixture.Terminal(window);
+            Assert.StartsWith(opening + NodeDir.RunToolFixture.Program.RenderedProgress, completed);
+            Assert.Contains(NodeDir.RunToolFixture.Program.StderrEnd + "\r\nRun Tool (node 2):", completed);
+
+            var terminal = Assert.IsType<RichTextBox>(window.FindName("TerminalOutput"));
+            var tabs = Assert.IsType<ListBox>(window.FindName("ProjectTabs"));
+            var watchIndex = tabs.SelectedIndex;
+            ClickAction(window, "New");
+            Assert.Empty(TerminalText(terminal));
+            File.Delete(gate + ".redraw"); // Hold the next invocation after its first partial line.
+            File.WriteAllText(Path.Combine(input.FullName, "second.txt"), "arrival");
+            tabs.SelectedIndex = watchIndex;
+            var red = BrushAt(terminal, "red");
+            Assert.True(red.R > red.G);
+            Assert.Equal(Assert.IsType<SolidColorBrush>(window.FindResource("Muted")).Color,
+                BrushAt(terminal, NodeDir.RunToolFixture.Program.StderrEnd));
+            var arrival = completed + header + "starting progress";
+            PumpUntil(window.Dispatcher, () => fixture.Terminal(window).EndsWith("starting progress"));
+            Assert.Equal(arrival, fixture.Terminal(window));
+            AdministratorRunFixture.Run(window);
             PumpUntil(window.Dispatcher, () => fixture.Terminal(window).Contains("Run stopped."));
+            Assert.Equal(arrival + "\r\nRun stopped.\r\n", fixture.Terminal(window));
         }
         finally { window.Close(); }
     });

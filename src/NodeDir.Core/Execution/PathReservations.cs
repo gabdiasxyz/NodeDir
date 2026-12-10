@@ -66,16 +66,21 @@ public sealed class PathReservations(FileEntryKeys? pathKeys = null)
     }
 
     internal bool TryReserveUnoccupied(string file, string folder, string? verifiedFolderKey = null,
-        FileAttributes? attributes = null)
+        FileAttributes? attributes = null, bool allowLiteralTildes = false, Action? beforeReserve = null)
     {
         var name = Path.GetFileName(file);
-        if (name.Length == 0 || !FileSafety.IsValidFilename(name) || (OperatingSystem.IsWindows() && name.Contains('~')))
+        var hasTilde = OperatingSystem.IsWindows() && name.Contains('~');
+        if (name.Length == 0 || !FileSafety.IsValidFilename(name) || (hasTilde && !allowLiteralTildes))
             throw new PreviewDeferredException(FileEntryKeys.UnverifiedDestination);
         var folderKey = verifiedFolderKey ?? FileEntryKeys.GetPreviewFolderKey(folder);
         var key = Path.Combine(folderKey, name);
-        if (_folders.Contains(key) || _files.ContainsKey(key) ||
-            (!_vacated.Contains(key) && FileSafety.ReadAttributes(key) is not null))
+        if (_folders.Contains(key) || _files.ContainsKey(key))
             return false;
+        var vacated = _vacated.Contains(key);
+        var existing = hasTilde ? FileEntryKeys.ReadLiteralFileAttributes(key) : vacated ? null : FileSafety.ReadAttributes(key);
+        if (!vacated && existing is not null)
+            return false;
+        beforeReserve?.Invoke();
         _files.Add(key, attributes);
         _vacated.Remove(key);
         ReserveFolders(folderKey);

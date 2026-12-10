@@ -39,6 +39,56 @@ public sealed class SequenceTests : IDisposable
     }
 
     [Theory]
+    [InlineData("field", "copy-00-first-first.txt", "copy-01-second-second.txt")]
+    [InlineData("promoted", "copy-00-first-first.txt", "copy-01-second-second.txt")]
+    [InlineData("wired-toggle", "copy-00-first-first-true.txt", "copy-01-second-second-true.txt")]
+    [InlineData("wired-default", "copy-{##}-first-first.txt", "copy-{##}-second-second.txt")]
+    [InlineData("cli-override", "copy-{##}-first-first.txt", "copy-{##}-second-second.txt")]
+    public void SavedRenameReplacementKeepsTemplatesOnlyForAuthoredValues(string source, string first, string second)
+    {
+        var replacement = "copy-{##}-$1-${Word}";
+        if (source == "wired-toggle") replacement += "-$({RegexPattern} == '^(?<Word>.+)$')";
+        var files = _folder.CreateSubdirectory("files");
+        foreach (var name in new[] { "first.txt", "second.txt" }) File.WriteAllText(Path.Combine(files.FullName, name), name);
+        var select = new SavedNode("input", 0, 0, new() { ["set-default"] = "true", ["default-value"] = "files" },
+            Port: new("files", "Files", PortType.Files));
+        var rename = new SavedNode("rename", 0, 0, new() { ["value"] = "^(?<Word>.+)$", ["replacement"] = replacement });
+        var input = new SavedNode("input", 0, 0, new() { ["set-default"] = "true", ["default-value"] = replacement },
+            Port: new("replacement", "Replacement", PortType.String));
+        var nodes = new List<SavedNode> { select, rename };
+        var links = new List<SavedLink> { new(0, 1, "port", "files") };
+        if (source != "field")
+        {
+            nodes.Add(input);
+            links.Add(new(2, 1, "port", "replacement"));
+        }
+        if (source == "wired-default")
+        {
+            nodes.Add(new("variable", 0, 0, new() { ["value"] = "copy-{{##}}-$1-${{Word}}" }));
+            links.Add(new(3, 2, "value", "default-value"));
+        }
+        if (source == "wired-toggle")
+        {
+            nodes.Add(new("variable", 0, 0, new() { ["value"] = "true" }, VariableType: PortType.Boolean));
+            links.Add(new(3, 2, "value", "set-default"));
+        }
+        var graph = new GraphData(nodes.ToArray(), links.ToArray());
+        var path = Path.Combine(Folder, "rename.ndir");
+        ProjectFile.Save(path, graph, new(), Folder);
+        var loaded = ProjectFile.Load(path);
+        if (source == "cli-override")
+            loaded.Graph.Nodes[2] = loaded.Graph.Nodes[2] with { CliInput = new([], Scalar: replacement) };
+        var preview = WorkflowRunner.Preview(loaded.Graph, Folder, loaded.Folder)[1];
+        Assert.Null(preview.Error);
+        Assert.Equal(new[] { first, second }, preview.Files.Select(Path.GetFileName));
+        Assert.Equal(new[] { "first.txt", "second.txt" }, files.GetFiles().Select(file => file.Name).Order());
+        var run = WorkflowRunner.Run(loaded.Graph, Folder, loaded.Folder)[1];
+        Assert.Null(run.Error);
+        Assert.Equal(preview.Files, run.Files);
+        Assert.Equal(new[] { "first.txt", "second.txt" }, run.Files.Select(File.ReadAllText));
+    }
+
+    [Theory]
     [InlineData("1 / (1 - {#})", new[] { "a.txt", "c.txt" }, "b.txt", false, false)]
     [InlineData("1 / {#}", new[] { "b.txt", "c.txt" }, "a.txt", false, false)]
     [InlineData("1 / {#}", new[] { "b.txt", "c.txt" }, "a.txt", true, false)]

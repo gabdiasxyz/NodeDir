@@ -207,6 +207,16 @@ public sealed class FileEntryKeys
             .Any(entry => Path.GetFileName(entry).Equals(name, StringComparison.OrdinalIgnoreCase));
     }
 
+    // Copy may create a missing leaf. An occupied leaf must use its stored name, not a DOS alias.
+    // Call only after resolving the local parent.
+    internal static FileAttributes? ReadLiteralFileAttributes(string path)
+    {
+        var attributes = FileSafety.ReadAttributes(path);
+        if (attributes is not null && !HasLiteralTildeEntry(path))
+            throw new IOException("Expected an ordinary file name, not a short-name alias.");
+        return attributes;
+    }
+
     private static bool IsVerifiedLocalRoot(string path, FolderProbe probe, string? operation)
     {
         if (!OperatingSystem.IsWindows())

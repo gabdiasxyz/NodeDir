@@ -179,21 +179,28 @@ internal static class ReplaceTextNode
                     return false;
                 // Validate the replacement in Preview too (e.g. a String split inside a surrogate pair).
                 _ = encoding.GetByteCount(text);
-                if (preview)
-                    return true;
-                if (journal is not null)
+                if (!preview)
                 {
-                    debugWitness = journal.StageReplacement(path, temporary, source.SafeFileHandle);
+                    if (journal is not null)
+                    {
+                        debugWitness = journal.StageReplacement(path, temporary, source.SafeFileHandle);
+                        staged = true;
+                    }
+                    using var stream = new FileStream(temporary, journal is null ? FileMode.CreateNew : FileMode.Truncate, FileAccess.Write, FileShare.None);
                     staged = true;
+                    using (var writer = new StreamWriter(stream, encoding, leaveOpen: true))
+                        writer.Write(text);
+                    stream.Flush(flushToDisk: true);
                 }
-                using var stream = new FileStream(temporary, journal is null ? FileMode.CreateNew : FileMode.Truncate, FileAccess.Write, FileShare.None);
-                staged = true;
-                using (var writer = new StreamWriter(stream, encoding, leaveOpen: true))
-                    writer.Write(text);
-                stream.Flush(flushToDisk: true);
             }
 
             token.ThrowIfCancellationRequested();
+            if (preview)
+            {
+                // The read handle deliberately denies delete sharing. Close it before testing replacement access.
+                FileIdentity.CheckPreviewDeleteSharing(path);
+                return true;
+            }
             _ = FileEntryKeys.GetLocalDestination(folder, folder, preview: false, Name, requireOrdinaryFolders: true);
             if (OperatingSystem.IsWindows())
             {

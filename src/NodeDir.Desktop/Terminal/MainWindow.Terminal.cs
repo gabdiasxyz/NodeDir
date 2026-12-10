@@ -54,6 +54,9 @@ public partial class MainWindow
 
     private void AppendTerminal(ProjectTab tab, TerminalEntry entry)
     {
+        // Status and the next execution start on a fresh line even if the child did not emit one.
+        if (tab.TerminalTranscript.Count > 0 && tab.TerminalTranscript[^1].Tool?.NeedsBreak == true)
+            entry = entry with { Text = Environment.NewLine + entry.Text };
         tab.TerminalTranscript.Add(entry);
         if (_active != tab)
             return;
@@ -62,6 +65,26 @@ public partial class MainWindow
     }
 
     private void AppendTerminalLine(ProjectTab tab, string text) => AppendTerminal(tab, text + Environment.NewLine);
+
+    private static string ToolOutputHeader(RunToolExecution execution) => $"{execution.Label}: output{Environment.NewLine}";
+
+    private void AppendToolOutput(ProjectTab tab, Dictionary<RunToolExecution, ToolTerminalOutput> output,
+        RunToolInvocation invocation, string text, bool isError)
+    {
+        var execution = invocation.Execution;
+        if (!output.TryGetValue(execution, out var group))
+        {
+            output.Add(execution, group = new());
+            AppendTerminal(tab, new TerminalEntry(ToolOutputHeader(execution), group));
+        }
+        var changedLine = group.Append(invocation, text, isError);
+        if (_active == tab && _visibleTool?.Output == group)
+        {
+            using (TerminalOutput.DeclareChangeBlock())
+                _visibleTool.Update(changedLine);
+            TerminalOutput.ScrollToEnd();
+        }
+    }
 
     private void ShowTerminal()
     {

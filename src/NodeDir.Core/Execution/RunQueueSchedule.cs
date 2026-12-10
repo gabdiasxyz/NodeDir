@@ -11,8 +11,20 @@ internal static class RunQueueSchedule
         if (!graph.Nodes.Any(node => node.Kind == RunQueueNode.Id))
             return null;
 
+        // Keep the original links for terminal ownership. An Input whose fallback
+        // cannot be selected must not inherit priority from that fallback's suppliers.
+        var targets = graph.Links.Select(link => (link.To, link.Target)).ToHashSet();
+        bool CarriesPriority(SavedLink link)
+        {
+            var target = graph.Nodes[link.To];
+            return target.Kind != GraphPorts.Input || (target.CliInput is null &&
+                (link.Target != InputNode.DefaultValue || target.Parameters.GetValueOrDefault(InputNode.SetDefault) == "true" ||
+                    targets.Contains((link.To, InputNode.SetDefault))));
+        }
+        var priorityGraph = graph with { Links = graph.Links.Where(CarriesPriority).ToArray() };
         var count = graph.Nodes.Length;
         var outgoing = graph.Nodes.Select(_ => new List<int>()).ToArray();
+        var hasFileConsumer = new bool[count];
         var incoming = new int[count];
         var loopTypes = GraphPorts.ResolveInferredTypes(graph);
         var fileNodes = graph.Nodes.Select((node, index) => GraphPorts.Outputs(node, loopTypes.GetValueOrDefault(index, PortType.String))
@@ -23,6 +35,9 @@ internal static class RunQueueSchedule
         {
             token.ThrowIfCancellationRequested();
             if (!fileInputs[link.To].Contains(link.Target))
+                continue;
+            hasFileConsumer[link.From] = true;
+            if (!CarriesPriority(link))
                 continue;
             outgoing[link.From].Add(link.To);
             incoming[link.To]++;
@@ -41,7 +56,7 @@ internal static class RunQueueSchedule
         if (!active)
             return null;
 
-        var joins = conditional ? ConditionalJoins(graph, incoming, token) : null;
+        var joins = conditional ? ConditionalJoins(priorityGraph, incoming, token) : null;
         var ready = new Queue<int>(Enumerable.Range(0, count).Where(i => incoming[i] == 0));
         while (ready.TryDequeue(out var node))
         {
@@ -62,18 +77,18 @@ internal static class RunQueueSchedule
         }
         // Stable terminal order breaks ties. A subnet's own markers schedule its local graph.
         var filePriorities = orders.Select(order => order?.Value).ToArray();
-        var priorities = joins is null ? filePriorities : ContinueThroughValues(graph, filePriorities, joins, [], token);
+        var priorities = joins is null ? filePriorities : ContinueThroughValues(priorityGraph, filePriorities, joins, [], token);
         var roots = Roots(priorities, conditional);
         if (loops.Length == 0)
             return new(roots, priorities, roots, priorities);
 
         // The outer evaluator opens a loop at Out, even when no Result wire leads
         // there. Include body demand in that priority without changing local order.
-        var outerPriorities = ContinueThroughValues(graph, filePriorities, joins ?? [], loops, token);
+        var outerPriorities = ContinueThroughValues(priorityGraph, filePriorities, joins ?? [], loops, token);
         return new(roots, priorities, Roots(outerPriorities, true), outerPriorities);
 
         int[] Roots(int?[] order, bool includeValueNodes) => Enumerable.Range(0, count)
-            .Where(i => (fileNodes[i] && outgoing[i].Count == 0) || (includeValueNodes && order[i].HasValue))
+            .Where(i => (fileNodes[i] && !hasFileConsumer[i]) || (includeValueNodes && order[i].HasValue))
             .OrderBy(i => !order[i].HasValue).ThenBy(i => order[i]).ToArray();
     }
 

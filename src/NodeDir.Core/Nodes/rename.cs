@@ -27,7 +27,7 @@ public static class FileRename
         PathReservations? reservations, CancellationToken token, Predicate<string>? isCurrent,
         Predicate<string>? hasRelatedCopy = null, Action<string>? checkWatchDestination = null,
         IReadOnlyList<PlaceholderFile?>? placeholders = null, Func<int, string, bool>? isCurrentRow = null, DebugFileJournal? journal = null,
-        ParameterReferences.Part[]? replacementParts = null, Func<int, string>? rowPattern = null)
+        ParameterReferences.Part[]? replacementParts = null, Func<int, string>? rowPattern = null, Predicate<int>? isPlanned = null)
     {
         var regex = rowPattern is null ? Compile(pattern) : null;
         var parts = replacementParts ?? ParameterReferences.Scan(replacement, ParameterReferences.Grammar.RenameReplacement);
@@ -128,7 +128,7 @@ public static class FileRename
                 var caseOnly = OperatingSystem.IsWindows() && string.Equals(source, destination, StringComparison.OrdinalIgnoreCase);
                 var success = reservations is null
                     ? (caseOnly || FileSafety.ReadAttributes(physicalDestination) is null) && (journal?.Rename(physicalSource, physicalDestination) ?? FileSafety.TryMoveWithoutOverwrite(physicalSource, physicalDestination))
-                    : TryPlanRename(reservations, source, destination, folder, caseOnly);
+                    : TryPlanRename(reservations, source, destination, folder, caseOnly, isPlanned?.Invoke(i) == true);
                 if (!success)
                 {
                     notices.Add(new(source, $"Destination already exists or is already planned: {filename}", Skipped: true));
@@ -152,14 +152,18 @@ public static class FileRename
     }
 
 
-    private static bool TryPlanRename(PathReservations reservations, string source, string destination, string folder, bool caseOnly)
+    private static bool TryPlanRename(PathReservations reservations, string source, string destination, string folder, bool caseOnly, bool planned)
     {
+        var folderKey = FileEntryKeys.GetPreviewFolderKey(folder);
+        var sourceKey = Path.Combine(folderKey, Path.GetFileName(source));
+        Action? checkSharing = OperatingSystem.IsWindows() && !planned && !reservations.ContainsResolvedFile(sourceKey)
+            ? () => FileIdentity.CheckPreviewDeleteSharing(sourceKey) : null;
         if (caseOnly)
-            _ = FileEntryKeys.GetPreviewFolderKey(folder);
-        if (!caseOnly && !reservations.TryReserveUnoccupied(destination, folder))
+            checkSharing?.Invoke();
+        else if (!reservations.TryReserveUnoccupied(destination, folder, folderKey, beforeReserve: checkSharing))
             return false;
         if (!caseOnly)
-            reservations.Vacate(source);
+            reservations.VacateResolvedFile(sourceKey);
         return true;
     }
 }
@@ -185,7 +189,7 @@ internal static class RenameNode
             var batch = FileRename.Process(input.Files, pattern, replacement, context.Preview,
                 context.CancellationToken, context.IsCurrent, related is { Count: > 0 } ? related.ContainsKey : null,
                 context.CheckWatchDestination, input.Placeholders, (row, path) => context.IsCurrentFile(row, path), context.Journal,
-                replacementParts, rowPattern ? number => context.Value("value", number) : null);
+                replacementParts, rowPattern ? number => context.Value("value", number) : null, input.IsFilePlannedAt);
             var planned = context.Preview is null ? null : batch.Files.Where(file => batch.ChangedPaths.Contains(file) ||
                 input.PlannedFiles?.Contains(file) == true).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var unchanged = related is { Count: > 0 } ? batch.OutputsBySource

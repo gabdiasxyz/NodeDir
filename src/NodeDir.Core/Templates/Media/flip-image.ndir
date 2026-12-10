@@ -14,8 +14,10 @@
             {"kind": "build-path", "x": 260, "y": 120, "parameters": {"base": "", "relative": ""}},
             {"kind": "build-string", "x": 530, "y": 120, "parameters": {"value": "{InputA}/{######}-flip-image-{InputB}", "input-a": "", "input-a-type": "String", "input-b": "", "input-b-type": "String"}},
             {"kind": "regex-replace", "x": 530, "y": 270, "parameters": {"value": "", "pattern": "^(?:Vert(i)cal|H(o)rizontal)$", "replacement": "-fl$1$2p"}},
-            {"kind": "run-tool", "x": 820, "y": 0, "parameters": {"expression": "magick.exe {FilesIn} -delete 1--1 {B} -define filename:literal=true {A}", "use-shell": "false", "output-kind": "file", "output-path": "", "input-a": "", "input-a-type": "String", "input-b": "", "input-b-type": "String"}},
-            {"kind": "output", "x": 1100, "y": 0, "parameters": {}, "port": {"id": "files", "label": "Output images", "type": "Files"}}
+            {"kind": "run-tool", "x": 820, "y": 0, "parameters": {"expression": "magick.exe -regard-warnings -limit list-length {A} {FilesIn} -set option:transform-layer-method1 \"Animated PNG is not supported\" -quiet -set \"option:transform-layer-method1%[png:acTL]\" RemoveDups +quiet -set \"option:transform-layer-method%[fx:n>1]\" Coalesce -layers %[option:transform-layer-method1] {B} {StagedOutput}", "use-shell": "false", "output-kind": "file", "output-path": "", "input-a": "2", "input-a-type": "String", "input-b": "", "input-b-type": "String", "relative-staged-output": "true"}},
+            {"kind": "output", "x": 1100, "y": 0, "parameters": {}, "port": {"id": "files", "label": "Output images", "type": "Files"}},
+            {"kind": "build-string", "x": 530, "y": 420, "parameters": {"value": "unlimited/2/{InputA}", "input-a": "", "input-a-type": "String"}},
+            {"kind": "regex-replace", "x": 820, "y": 420, "parameters": {"value": "", "pattern": "(?is)\\A(?:(unlimited)/2/.*\\.(?:gif|webp)|unlimited/(2)/.*)\\z", "replacement": "$1$2"}}
           ],
           "links": [
             {"from": 0, "to": 3, "source": "port", "target": "files"},
@@ -25,9 +27,11 @@
             {"from": 2, "to": 6, "source": "port", "target": "value"},
             {"from": 0, "to": 7, "source": "port", "target": "files"},
             {"from": 5, "to": 7, "source": "value", "target": "output-path"},
-            {"from": 5, "to": 7, "source": "value", "target": "input-a"},
             {"from": 6, "to": 7, "source": "value", "target": "input-b"},
-            {"from": 7, "to": 8, "source": "files", "target": "port"}
+            {"from": 7, "to": 8, "source": "files", "target": "port"},
+            {"from": 3, "to": 9, "source": "attribute", "target": "input-a"},
+            {"from": 9, "to": 10, "source": "value", "target": "value"},
+            {"from": 10, "to": 7, "source": "value", "target": "input-a"}
           ]
         }
       }
