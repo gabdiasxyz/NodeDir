@@ -1,0 +1,29 @@
+{
+  "version": 4,
+  "options": {},
+  "graph": {
+    "nodes": [
+      {
+        "kind": "subnet", "name": "Select File Group", "templateId": "select-file-group", "parameters": { "paths": "", "name": "Group" },
+        "network": {
+          "nodes": [
+            { "kind": "input", "x": 0, "y": 0, "parameters": {}, "port": { "id": "paths", "label": "Paths (One per Line)", "type": "String",
+              "parameter": { "id": "paths", "label": "Paths (One per Line)", "type": "String", "defaultValue": "", "multiline": true } } },
+            { "kind": "input", "x": 0, "y": 160, "parameters": {}, "port": { "id": "name", "label": "Group Name", "type": "String",
+              "parameter": { "id": "name", "label": "Group Name", "type": "String", "defaultValue": "Group" } } },
+            { "kind": "select-files", "x": 260, "y": 0, "parameters": {} },
+            { "kind": "group", "x": 520, "y": 0, "parameters": { "value": "Group" } },
+            { "kind": "output", "x": 780, "y": 0, "parameters": {}, "port": { "id": "groups", "label": "File Groups", "type": "FileGroups" } }
+          ],
+          "links": [
+            { "from": 0, "to": 2, "source": "port", "target": "value" },
+            { "from": 1, "to": 3, "source": "port", "target": "value" },
+            { "from": 2, "to": 3, "source": "files", "target": "files" },
+            { "from": 3, "to": 4, "source": "groups", "target": "port" }
+          ]
+        }
+      }
+    ],
+    "links": []
+  }
+}

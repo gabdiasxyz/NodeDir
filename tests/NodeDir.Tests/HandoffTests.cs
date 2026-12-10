@@ -8,6 +8,94 @@ namespace NodeDir.Tests;
 public sealed class HandoffTests
 {
     [Fact]
+    public void WiredSelectionOverridesTheSavedList()
+    {
+        using var temp = new Scratch();
+        var second = temp.Write("second.txt", "second");
+        var first = temp.Write("first.txt", "first");
+        var graph = new GraphData([Node("variable", ("value", "second.txt\r\nfirst.txt\nsecond.txt")),
+            Node("select-files", ("value", "missing.txt"))], [new(0, 1, "value", "value")]);
+        Assert.Equal([second, first, second], WorkflowRunner.Run(graph, temp.Root, temp.Root)[1].Files);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SelectFileGroupExportsOneNamedGroupAfterReload(bool wired)
+    {
+        using var temp = new Scratch();
+        var first = temp.Write(wired ? "first.txt" : "first{#}.txt", "first");
+        var second = temp.Write("second.txt", "second");
+        var subnet = SubnetTemplate.Instantiate("template:select-file-group");
+        var paths = $"second.txt\r\n{Path.GetFileName(first)}\nsecond.txt";
+        subnet.Parameters["paths"] = wired ? "missing.txt" : paths;
+        subnet.Parameters["name"] = "Picked";
+        var path = temp.Path("group.ndir");
+        var index = wired ? 1 : 0;
+        GraphData graph = wired ? new([Node("variable", ("value", paths)), subnet], [new(0, 1, "value", "paths")]) : new([subnet], []);
+        ProjectFile.Save(path, graph, new(), temp.Root);
+        var loaded = ProjectFile.Load(path);
+        foreach (var result in new[] { WorkflowRunner.Preview(loaded.Graph, temp.Root, loaded.Folder),
+            WorkflowRunner.Run(loaded.Graph, temp.Root, loaded.Folder) })
+        {
+            var group = Assert.Single(result[index].Groups);
+            Assert.Equal("Picked", group.Name);
+            Assert.Equal([second, first, second], group.Selection.Files);
+        }
+        var other = Directory.CreateDirectory(temp.Path("other"));
+        Assert.Throws<InvalidDataException>(() => ProjectFile.Save(Path.Combine(other.FullName, "moved.ndir"), loaded.Graph, new(), loaded.Folder));
+    }
+
+    [Theory]
+    [InlineData("report$.txt", "report$.txt")]
+    [InlineData("report{draft}.txt", "report{draft}.txt")]
+    [InlineData("report{{#}}.txt", "report{#}.txt")]
+    [InlineData("report$$(draft).txt", "report$(draft).txt")]
+    public void WiredAbsoluteSelectionWithLiteralTemplateCharactersSurvivesSave(string authoredName, string fileName)
+    {
+        using var temp = new Scratch();
+        var source = Directory.CreateDirectory(temp.Path("initial")).FullName;
+        var destination = Directory.CreateDirectory(temp.Path("project")).FullName;
+        var file = temp.Write($"files/{fileName}/{fileName}", "report");
+        var graph = new GraphData([Node("variable", ("value", temp.Path($"files/{authoredName}/{authoredName}"))),
+            Node("select-files", ("value", "missing.txt"))], [new(0, 1, "value", "value")]);
+        Assert.Equal([file], WorkflowRunner.Run(graph, temp.Root, source)[1].Files);
+
+        var original = Path.Combine(source, "original.ndir");
+        ProjectFile.Save(original, graph, new(), source);
+        var loaded = ProjectFile.Load(original);
+        Assert.Equal([file], WorkflowRunner.Run(loaded.Graph, temp.Root, loaded.Folder)[1].Files);
+
+        var firstSave = Path.Combine(destination, "first.ndir");
+        ProjectFile.Save(firstSave, graph, new(), source);
+        var savedAs = Path.Combine(destination, "moved.ndir");
+        ProjectFile.Save(savedAs, loaded.Graph, new(), loaded.Folder);
+        foreach (var path in new[] { firstSave, savedAs })
+        {
+            var saved = ProjectFile.Load(path);
+            Assert.Equal([file], WorkflowRunner.Run(saved.Graph, temp.Root, saved.Folder)[1].Files);
+        }
+        Assert.Throws<InvalidDataException>(() =>
+            ProjectFile.Save(Path.Combine(Path.GetDirectoryName(file)!, "root-change.ndir"), graph, new(), source));
+    }
+
+    [Theory]
+    [InlineData("report{#}.txt", "report0.txt")]
+    [InlineData("report$(1 + 1).txt", "report2.txt")]
+    public void WiredComputedSelectionStillBlocksMovingTheProject(string authoredName, string fileName)
+    {
+        using var temp = new Scratch();
+        var source = Directory.CreateDirectory(temp.Path("initial")).FullName;
+        var destination = Directory.CreateDirectory(temp.Path("project")).FullName;
+        var file = temp.Write("files/" + fileName, "report");
+        var graph = new GraphData([Node("variable", ("value", temp.Path("files/" + authoredName))),
+            Node("select-files")], [new(0, 1, "value", "value")]);
+        Assert.Equal([file], WorkflowRunner.Run(graph, temp.Root, source)[1].Files);
+        ProjectFile.Save(Path.Combine(source, "original.ndir"), graph, new(), source);
+        Assert.Throws<InvalidDataException>(() => ProjectFile.Save(Path.Combine(destination, "moved.ndir"), graph, new(), source));
+    }
+
+    [Fact]
     public void WriteTextProducesAPlannedFileAndArchivesVerbatimUtf8()
     {
         using var temp = new Scratch();

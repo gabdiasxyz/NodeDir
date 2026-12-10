@@ -1520,6 +1520,7 @@ public sealed class EditorTests
             .Concat(NodePaletteCatalog.LoopEntries).Select(node => node.Id)
             .Concat([SubnetTemplate.MovePaletteId, SubnetTemplate.HasFilesPaletteId, SubnetTemplate.FindDuplicatesPaletteId,
                 SubnetTemplate.GoRecursivePaletteId, SubnetTemplate.CopyMissingFilesPaletteId, SubnetTemplate.PrepareHandoffPaletteId,
+                SubnetTemplate.SelectFileGroupPaletteId,
                 "template:split-by-attribute-presence", "template:is-blank", "template:all-true", "template:append-text",
                 "template:prepend-text", "template:trim-whitespace", "template:edit-json-file", "template:check-json-syntax",
                 SubnetTemplate.OpenFilesByExtensionPaletteId, SubnetTemplate.OpenFirstFilePaletteId,
@@ -1541,6 +1542,7 @@ public sealed class EditorTests
     [Theory]
     [InlineData("Copy Missing Files", "copy-missing-files", "compare-folders")]
     [InlineData("Prepare Handoff", "prepare-handoff", "zip")]
+    [InlineData("Select File Group", "select-file-group", "select-files")]
     public Task HandoffRecipesInsertAsEditableSubnets(string label, string template, string primitive) => RunOnSta(() =>
     {
         var window = new MainWindow();

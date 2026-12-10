@@ -507,6 +507,19 @@ public static class ParameterReferences
             _templates[parameter.Id] = Formats(parameter) ? Scan(Raw(parameter), Syntax(parameter.Id), expressions: !IsPathField(parameter.Id)) :
                 Opaque(Raw(parameter));
 
+        internal string? StaticText(string id)
+        {
+            var parts = Template(_parameters[id]);
+            return parts.All(part => part.Kind switch
+            {
+                PartKind.Syntax or PartKind.Literal => true,
+                // Ordinary unmatched references are rendered verbatim, not substituted.
+                PartKind.Reference => !_names.Contains(part.Text) &&
+                    (node.Kind != BuildStringNode.Id || !BuildStringNode.IsInputReference(part.Text)),
+                _ => false
+            }) ? Format(parts) : null;
+        }
+
         internal bool HasExpression(string id) => ParameterReferences.HasExpression(Template(_parameters[id]));
 
         internal IEnumerable<string> ReferencedParameterIds(string id) => Walk(Template(_parameters[id]))

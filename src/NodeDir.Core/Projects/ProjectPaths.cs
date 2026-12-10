@@ -11,6 +11,7 @@ internal sealed class ProjectPaths
         public Use Use { get; set; }
         public bool IsTemplate { get; set; }
         public bool IsLiteralPath { get; set; }
+        public string? StaticText { get; set; }
         public List<Slot> Sources { get; } = [];
     }
 
@@ -21,7 +22,7 @@ internal sealed class ProjectPaths
     private readonly Paths _root;
     private readonly Queue<Slot> _pending = new();
     private readonly List<Slot> _computedTexts = [];
-    private readonly List<string> _explicitSelections = [];
+    private readonly List<Slot> _explicitSelections = [];
 
     public ProjectPaths(GraphData data)
     {
@@ -47,8 +48,8 @@ internal sealed class ProjectPaths
         var sourceDirectory = Path.TrimEndingDirectorySeparator(source);
         var targetDirectory = Path.TrimEndingDirectorySeparator(target);
         if (!string.Equals(sourceDirectory, targetDirectory, StringComparison.Ordinal) &&
-            _explicitSelections.Any(list => DependsOnSelectionBase(list, sourceDirectory, targetDirectory)))
-            throw new InvalidDataException("Select Files lists and their roots are relative to the project folder. Moving them to a different project folder is not supported.");
+            _explicitSelections.Any(slot => SelectionText(slot) is not { } list || DependsOnSelectionBase(list, sourceDirectory, targetDirectory)))
+            throw new InvalidDataException("Moving a project with relative or computed Select Files paths may change the selected files or their roots. Use an explicit absolute list to move it.");
         if (!string.Equals(sourceDirectory, targetDirectory, StringComparison.OrdinalIgnoreCase) &&
             _computedTexts.Any(slot => slot.Use.HasFlag(Use.Folder)))
         {
@@ -103,9 +104,9 @@ internal sealed class ProjectPaths
 
     private NodePaths BuildNode(SavedNode node, PortType loopType, HashSet<string> wired)
     {
-        if (node.Kind == SelectFilesNode.Id && node.Parameters.TryGetValue("value", out var selection))
-            _explicitSelections.Add(selection);
         var inputs = GraphPorts.Inputs(node, loopType).Where(p => p.Type == PortType.String).ToDictionary(p => p.Id, _ => new Slot());
+        if (node.Kind == SelectFilesNode.Id)
+            _explicitSelections.Add(inputs["value"]);
         var outputs = GraphPorts.Outputs(node, loopType).Where(p => p.Type == PortType.String).ToDictionary(p => p.Id, _ => new Slot());
         var definition = GraphPorts.Describe(node);
         if (definition.ForwardsInput && outputs.TryGetValue(definition.OutputId, out var forwarded))
@@ -136,6 +137,8 @@ internal sealed class ProjectPaths
         foreach (var (id, slot) in literals)
         {
             slot.IsLiteralPath = templates.Syntax(id) == ParameterReferences.Grammar.Literal;
+            if (!wired.Contains(id))
+                slot.StaticText = templates.StaticText(id);
             var references = templates.ReferencedParameterIds(id).ToArray();
             if (references.Length == 0 && !templates.HasExpression(id))
                 continue;
@@ -165,6 +168,14 @@ internal sealed class ProjectPaths
                     outputs[id].Sources.Add(child.Nodes[i].Inputs[GraphPorts.Boundary]);
             }
         return new(inputs, outputs, literals, child);
+    }
+
+    private static string? SelectionText(Slot slot)
+    {
+        var seen = new HashSet<Slot>();
+        while (slot.Sources.Count == 1 && seen.Add(slot))
+            slot = slot.Sources[0];
+        return slot.Sources.Count == 0 ? slot.StaticText : null;
     }
 
     private static bool DependsOnSelectionBase(string list, string source, string target)

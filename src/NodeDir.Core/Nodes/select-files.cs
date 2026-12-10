@@ -7,10 +7,12 @@ internal static class SelectFilesNode
 
     public static NodeDefinition Definition { get; } = new(Id, Name,
         "Select ordinary local files in line order, preserving duplicates. Relative paths use the project folder; any invalid line blocks downstream nodes.",
-        null, PortType.Files, [new("value", "PATHS (ONE PER LINE)", PortType.String, "", Connectable: false, Multiline: true, Optional: true)], Evaluate);
+        null, PortType.Files, [new("value", "PATHS (ONE PER LINE)", PortType.String, "", Multiline: true, Optional: true)], Evaluate);
 
     private static NodeResult Evaluate(NodeContext context)
     {
+        if (context.ReadSeries("value") is not null)
+            return new([], "Paths requires a single String containing one path per line, not a per-file series.");
         var files = new List<string>();
         var roots = new List<string?>();
         var errors = new List<string>();

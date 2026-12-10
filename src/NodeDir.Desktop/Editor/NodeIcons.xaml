@@ -610,6 +610,11 @@
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,3 H5 V7 H1 Z M1,10 H5 V14 H1 Z M5,5 H7 L9,8.5 M5,12 H7 L9,8.5 M9,8.5 L12,5.5 L15,8.5 L12,11.5 Z" />
         </DrawingImage.Drawing>
     </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.select-file-group">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,4 H6 L8,6 H15 V14 H1 Z M4,8 L5.5,9.5 L8,7 M9.5,9 H12.5 M4,12 H12.5" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
     <DrawingImage x:Key="NodeIcon.group-by-attribute">
         <DrawingImage.Drawing>
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M6,2 H10 L13,5 L10,8 H6 Z M8,8 V10 H4 V12 M8,10 H12 V12 M2,12 H6 V15 H2 Z M10,12 H14 V15 H10 Z" />
@@ -752,6 +757,7 @@
             <Trigger Property="Tag" Value="group"><Setter Property="Source" Value="{StaticResource NodeIcon.group}" /></Trigger>
             <Trigger Property="Tag" Value="group-set-operations"><Setter Property="Source" Value="{StaticResource NodeIcon.group-set-operations}" /></Trigger>
             <Trigger Property="Tag" Value="select-group"><Setter Property="Source" Value="{StaticResource NodeIcon.select-group}" /></Trigger>
+            <Trigger Property="Tag" Value="{x:Static core:SubnetTemplate.SelectFileGroupPaletteId}"><Setter Property="Source" Value="{StaticResource NodeIcon.select-file-group}" /></Trigger>
             <Trigger Property="Tag" Value="join-by-attribute"><Setter Property="Source" Value="{StaticResource NodeIcon.join-by-attribute}" /></Trigger>
             <Trigger Property="Tag" Value="group-by-attribute"><Setter Property="Source" Value="{StaticResource NodeIcon.group-by-attribute}" /></Trigger>
             <Trigger Property="Tag" Value="rename-group"><Setter Property="Source" Value="{StaticResource NodeIcon.rename-group}" /></Trigger>
