@@ -658,7 +658,7 @@ class ProjectRunTests(unittest.TestCase):
         result = self.run_cli('run', 'my_copy', env=env)
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(b'original contents', (self.output / self.original.name).read_bytes())
-        removed = self.run_cli('remove-alias', 'MY_COPY', env=env)
+        removed = self.run_cli('alias-remove', 'MY_COPY', env=env)
         self.assertEqual(0, removed.returncode, removed.stderr)
         self.assertEqual(before, json.loads(self.project.read_bytes()))
         self.assertEqual(1, self.run_cli('run', 'My_Copy', env=env).returncode)
@@ -681,8 +681,304 @@ class ProjectRunTests(unittest.TestCase):
         self.assertEqual(1, self.run_cli('run', 'copy-test', env=env).returncode)
         self.assertFalse(self.output.exists())
         self.assertEqual(0, self.run_cli('alias', other, 'copy-test', env=env).returncode)
-        self.assertEqual(0, self.run_cli('remove-alias', other, env=env).returncode)
+        self.assertEqual(0, self.run_cli('alias-remove', other, env=env).returncode)
         self.assertEqual(json.loads(before), json.loads(other.read_bytes()))
+
+    def test_alias_list_and_clear_update_only_registered_projects(self):
+        env = {**os.environ, 'NODEDIR_CLI_HOME': str(self.root / 'alias-state')}
+        original = json.loads(self.save(*self.copy_graph()))
+        other = self.folder / 'another project.ndir'
+        other.write_text(json.dumps(original), encoding='utf-8')
+        for path, alias in [(self.project, 'second'), (other, 'First')]:
+            result = self.run_cli('alias', path, alias, env=env)
+            self.assertEqual(0, result.returncode, result.stderr)
+        result = self.run_cli('alias-list', env=env)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([f'First\t{other}', f'second\t{self.project}'], result.stdout.splitlines())
+        result = self.run_cli('alias-clear', env=env)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn('Removed 2 alias(es)', result.stdout)
+        for path in (self.project, other):
+            self.assertEqual(original, json.loads(path.read_bytes()))
+        self.assertIn('No registered', self.run_cli('alias-list', env=env).stdout)
+
+    def test_alias_clear_keeps_invalid_project_and_continues_to_healthy_alias(self):
+        env = self.startup_environment()
+        before = self.save(*self.copy_graph())
+        healthy = self.folder / 'healthy.ndir'
+        healthy.write_bytes(before)
+        self.startup_cli(env, 'alias', self.project, 'invalid')
+        self.startup_cli(env, 'alias', healthy, 'healthy')
+        document = json.loads(self.project.read_bytes())
+        document['graph']['nodes'] = None
+        self.project.write_text(json.dumps(document), encoding='utf-8')
+        result = self.run_cli('alias-clear', env=env)
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn('Removed 1 alias(es); could not clear:', result.stderr)
+        self.assertEqual(document, json.loads(self.project.read_bytes()))
+        self.assertEqual(json.loads(before), json.loads(healthy.read_bytes()))
+        self.assertEqual(f'invalid\t{self.project}', self.startup_cli(env, 'alias-list').strip())
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows Startup and named events required')
+    def test_startup_can_be_managed_by_alias_after_graph_becomes_invalid(self):
+        env = self.startup_environment()
+        self.save([node('watch-folder', './input')], [], version=4)
+        self.startup_cli(env, 'alias', self.project, 'watch-demo')
+        self.startup_cli(env, 'startup-schedule', 'watch-demo')
+        try:
+            self.startup_cli(env, 'startup-run', 'watch-demo')
+            self.wait_for_startup_log(env, 'Watching.')
+            document = json.loads(self.project.read_bytes())
+            document['graph']['nodes'] = None
+            self.project.write_text(json.dumps(document), encoding='utf-8')
+            self.assertIn('Watching.', self.startup_cli(env, 'startup-log', 'watch-demo'))
+            self.startup_cli(env, 'kill', 'watch-demo')
+            self.wait_for_startup_log(env, 'Run stopped.')
+            self.startup_cli(env, 'startup-remove', 'watch-demo')
+            self.assertIn('No startup projects', self.startup_cli(env, 'startup-list'))
+            self.assertEqual(1, self.run_cli('run', 'watch-demo', env=env).returncode)
+        finally:
+            self.run_cli('kill', self.project, env=env)
+            self.run_cli('startup-clear', env=env)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows Startup required')
+    def test_startup_list_only_shows_alias_for_the_registered_path(self):
+        env = self.startup_environment()
+        self.save(*self.copy_graph())
+        self.startup_cli(env, 'alias', self.project, 'original')
+        copied = self.folder / 'copied project.ndir'
+        shutil.copyfile(self.project, copied)
+        for path in (self.project, copied):
+            self.startup_cli(env, 'startup-schedule', path)
+        rows = dict(line.split('\t')[:2] for line in self.startup_cli(env, 'startup-list').splitlines()[1:])
+        self.assertEqual({str(self.project): 'original', str(copied): '-'}, rows)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows Startup required')
+    def test_startup_clear_leaves_launchers_from_another_cli_home(self):
+        env = self.startup_environment()
+        other = {**env, 'NODEDIR_CLI_HOME': str(self.root / 'another-state')}
+        startup = Path(env['NODEDIR_STARTUP_FOLDER'])
+        self.save(*self.copy_graph())
+        self.startup_cli(env, 'startup-schedule', self.project)
+        entry, = startup.glob('*.vbs')
+        original = entry.read_bytes()
+        self.startup_cli(other, 'startup-clear')
+        self.assertTrue(entry.exists(), 'Clearing another CLI home deleted this launcher.')
+        self.assertEqual(original, entry.read_bytes())
+        self.startup_cli(other, 'startup-schedule', self.project)
+        self.assertEqual(2, len(list(startup.glob('*.vbs'))))
+        self.startup_cli(other, 'startup-clear')
+        self.assertEqual([entry], list(startup.glob('*.vbs')))
+        self.assertEqual(original, entry.read_bytes())
+        self.assertIn('registered', self.startup_cli(env, 'startup-list'))
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows Script Host required')
+    def test_startup_entry_replaces_stale_log_when_schedule_is_invalid(self):
+        env = self.startup_environment()
+        self.save(*self.copy_graph())
+        self.startup_cli(env, 'startup-schedule', self.project)
+        script, = Path(env['NODEDIR_STARTUP_FOLDER']).glob('*.vbs')
+        config, = (Path(env['NODEDIR_CLI_HOME']) / 'startup').glob('*.json')
+        previous_log = config.with_suffix('.log')
+        previous_log.write_text('previous successful run', encoding='utf-8')
+        config.write_text('{}', encoding='utf-8')
+        host = Path(os.environ['SystemRoot']) / 'System32/wscript.exe'
+        self.assertEqual(1, subprocess.run([str(host), '//B', str(script)], env=env, timeout=12).returncode)
+        log = self.startup_cli(env, 'startup-log', self.project)
+        self.assertIn('Startup run failed: Invalid NodeDir startup schedule.', log)
+        self.assertNotIn('previous successful run', log)
+        self.assertFalse(self.output.exists())
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows named events required')
+    def test_kill_accepts_equivalent_verbatim_windows_project_path(self):
+        env = self.startup_environment()
+        self.save([node('watch-folder', './input')], [], version=4)
+        self.startup_cli(env, 'startup-schedule', self.project)
+        try:
+            self.startup_cli(env, 'startup-run', self.project)
+            self.wait_for_startup_log(env, 'Watching.')
+            verbatim = '\\\\?\\' + str(self.project)
+            self.assertEqual(self.project.read_bytes(), Path(verbatim).read_bytes())
+            self.startup_cli(env, 'kill', verbatim)
+            self.wait_for_startup_log(env, 'Run stopped.')
+        finally:
+            self.run_cli('kill', self.project, env=env)
+            self.run_cli('startup-clear', env=env)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows Startup and named events required')
+    def test_concurrent_manual_startup_run_accepts_only_one_request(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        env = self.startup_environment()
+        self.save([node('watch-folder', './input')], [], version=4)
+        self.startup_cli(env, 'startup-schedule', self.project)
+        callers = 6
+        barrier = Barrier(callers)
+
+        def launch(_):
+            barrier.wait(timeout=5)
+            return self.run_cli('startup-run', self.project, env=env)
+
+        try:
+            with ThreadPoolExecutor(max_workers=callers) as pool:
+                results = list(pool.map(launch, range(callers)))
+            self.wait_for_startup_log(env, 'Watching.')
+            self.startup_cli(env, 'kill', self.project)
+            self.wait_for_startup_log(env, 'Run stopped.')
+            self.assertEqual([0] + [1] * (callers - 1), sorted(result.returncode for result in results),
+                             [(result.stdout, result.stderr) for result in results])
+            for result in results:
+                if result.returncode != 0:
+                    self.assertIn('already has an active CLI run', result.stderr)
+        finally:
+            self.run_cli('kill', self.project, env=env)
+            self.run_cli('startup-clear', env=env)
+
+    def startup_environment(self):
+        return {**os.environ, 'NODEDIR_CLI_HOME': str(self.root / 'startup-state'),
+                'NODEDIR_STARTUP_FOLDER': str(self.root / 'Sandbox Startup')}
+
+    def startup_cli(self, env, *args, code=0):
+        result = self.run_cli(*args, env=env)
+        self.assertEqual(code, result.returncode, result.stderr + result.stdout)
+        return result.stdout
+
+    def wait_for_startup_log(self, env, marker):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            for path in (Path(env['NODEDIR_CLI_HOME']) / 'startup').glob('*.log'):
+                if marker in path.read_text(encoding='utf-8'):
+                    return
+            time.sleep(.05)
+        self.fail(f'Background log did not contain {marker!r}')
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows Startup and named events required')
+    def test_startup_runs_in_background_polls_logs_and_stops_by_alias(self):
+        startup = self.root / 'Startup sandbóx'
+        state = self.root / 'CLI stá te'
+        env = {**os.environ, 'NODEDIR_CLI_HOME': str(state), 'NODEDIR_STARTUP_FOLDER': str(startup)}
+
+        def invoke(*args, code=0):
+            result = self.run_cli(*args, env=env)
+            self.assertEqual(code, result.returncode, result.stderr + result.stdout)
+            return result.stdout
+
+        def wait_for_log(marker):
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                for path in (state / 'startup').glob('*.log'):
+                    if marker in path.read_text(encoding='utf-8'):
+                        return
+                time.sleep(.05)
+            self.fail(f'Background log did not contain {marker!r}')
+
+        self.save([node('watch-folder', './input', **{'new-files-only': 'true'}), node('copy', './output')],
+                  [link(0, 1)], version=4)
+        invoke('alias', self.project, 'startup-demo')
+        invoke('startup-schedule', 'startup-demo')
+        self.assertIn('notifications\tregistered\tidle', invoke('startup-list'))
+        invoke('startup-watchdelay', 'startup-demo', '3')
+        invoke('startup-watchdelay', 'startup-demo', '0', code=2)
+        script, = startup.glob('*.vbs')
+        self.assertIn('0, True)', script.read_text(encoding='utf-16'))
+        try:
+            invoke('startup-run', 'startup-demo')
+            wait_for_log('Watching.')
+            self.assertIn('startup-demo\t3 s\tregistered\tactive', invoke('startup-list'))
+            invoke('startup-run', self.project, code=1)
+            (self.source / 'arrival.txt').write_bytes(b'new file')
+            time.sleep(.6)
+            self.assertFalse(self.output.exists())
+            wait_for_log('1 copied.')
+            self.assertEqual(b'new file', (self.output / 'arrival.txt').read_bytes())
+            self.assertFalse((self.output / self.original.name).exists())
+            self.assertIn('1 copied.', invoke('startup-log', self.project))
+            invoke('kill', 'startup-demo')
+            wait_for_log('Run stopped.')
+            invoke('startup-remove', self.project)
+            self.assertFalse(script.exists())
+            self.assertIn('No startup projects', invoke('startup-list'))
+        finally:
+            self.run_cli('kill', self.project, env=env)
+            self.run_cli('startup-clear', env=env)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows Script Host required')
+    def test_startup_entry_refuses_edited_graph_and_clear_preserves_unrelated_files(self):
+        startup = self.root / 'Startup sandbóx'
+        state = self.root / 'CLI stá te'
+        env = {**os.environ, 'NODEDIR_CLI_HOME': str(state), 'NODEDIR_STARTUP_FOLDER': str(startup)}
+        self.save(*self.copy_graph())
+        result = self.run_cli('startup-schedule', self.project, env=env)
+        self.assertEqual(0, result.returncode, result.stderr)
+        script, = startup.glob('*.vbs')
+        unrelated = startup / 'unrelated.txt'
+        unrelated.write_bytes(b'untouched')
+        host = Path(os.environ['SystemRoot']) / 'System32/wscript.exe'
+
+        def launch_entry():
+            return subprocess.run([str(host), '//B', str(script)], env=env, timeout=12).returncode
+
+        self.assertEqual(0, launch_entry())
+        self.assertEqual(b'original contents', (self.output / self.original.name).read_bytes())
+        changed = self.folder / 'unexpected'
+        self.save([node('goto', './input'), node('copy', './unexpected')], [link(0, 1)], version=4)
+        self.assertEqual(1, launch_entry())
+        self.assertFalse(changed.exists())
+        self.assertIn('project graph changed', self.run_cli('startup-log', self.project, env=env).stdout)
+        result = self.run_cli('startup-clear', env=env)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([unrelated], list(startup.iterdir()))
+        self.assertEqual(b'untouched', unrelated.read_bytes())
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows Startup and PowerShell required')
+    def test_startup_effects_use_run_permissions_for_sign_in_and_manual_execution(self):
+        startup = self.root / 'Startup approvals'
+        state = self.root / 'approval-state'
+        env = {**os.environ, 'NODEDIR_CLI_HOME': str(state), 'NODEDIR_STARTUP_FOLDER': str(startup)}
+        finder = Path(os.environ['SystemRoot']) / 'System32/findstr.exe'
+        tool = {'kind': 'run-tool', 'parameters': {'expression': "Write-Output 'approved startup tool'", 'use-shell': 'true'}}
+        app = {'kind': 'open-with', 'parameters': {'application': str(finder)}}
+        self.save([node('goto', './input'), node('copy', './output'), tool, app],
+                  [link(0, 1), link(0, 2), link(0, 3)], version=4)
+        flags = ['--allow-run-tool', '--allow-run-tool-shell', '--allow-open-with']
+        for missing in flags:
+            denied = self.run_cli('startup-schedule', self.project, *(flag for flag in flags if flag != missing), env=env)
+            self.assertEqual(1, denied.returncode, denied.stderr)
+            self.assertIn(f'requires {missing} ', denied.stderr)
+            self.assertFalse(self.output.exists())
+            self.assertEqual([], list(startup.glob('*.vbs')))
+        scheduled = self.run_cli('startup-schedule', self.project, *flags, env=env)
+        self.assertEqual(0, scheduled.returncode, scheduled.stderr)
+        script, = startup.glob('*.vbs')
+        config, = (state / 'startup').glob('*.json')
+        approved = config.read_bytes()
+        host = Path(os.environ['SystemRoot']) / 'System32/wscript.exe'
+        self.assertEqual(0, subprocess.run([str(host), '//B', str(script)], env=env, timeout=15).returncode)
+        log, = (state / 'startup').glob('*.log')
+        self.assertIn('approved startup tool', log.read_text(encoding='utf-8'))
+        self.assertIn('1 handed off.', log.read_text(encoding='utf-8'))
+        self.assertEqual(b'original contents', (self.output / self.original.name).read_bytes())
+        log.unlink()
+        denied = self.run_cli('startup-run', self.project, '--allow-run-tool', '--allow-run-tool-shell', env=env)
+        self.assertEqual(1, denied.returncode, denied.stderr)
+        self.assertIn('requires --allow-open-with ', denied.stderr)
+        self.assertFalse(log.exists())
+        started = self.run_cli('startup-run', self.project, *flags, env=env)
+        self.assertEqual(0, started.returncode, started.stderr)
+        deadline = time.monotonic() + 10
+        try:
+            while time.monotonic() < deadline:
+                if log.exists() and '1 handed off.' in log.read_text(encoding='utf-8'):
+                    break
+                time.sleep(.05)
+            else:
+                self.fail('Background run did not hand the file to the approved application.')
+            self.assertIn('approved startup tool', log.read_text(encoding='utf-8'))
+            self.assertEqual(approved, config.read_bytes())
+        finally:
+            self.run_cli('kill', self.project, env=env)
+            self.run_cli('startup-clear', env=env)
 
     def test_help_lists_run_and_debug(self):
         result = self.run_cli('--help')
@@ -690,7 +986,8 @@ class ProjectRunTests(unittest.TestCase):
         self.assertIn('nodedir run <project.ndir|alias>', result.stdout)
         self.assertIn('nodedir debug <project.ndir|alias>', result.stdout)
         self.assertIn('nodedir alias <project.ndir> <alias>', result.stdout)
-        self.assertIn('nodedir remove-alias <project.ndir|alias>', result.stdout)
+        self.assertIn('nodedir alias-remove <project.ndir|alias>', result.stdout)
+        self.assertIn('nodedir startup-watchdelay', result.stdout)
         self.assertIn('Ctrl+C', result.stdout)
         self.assertIn('--allow-open-with', result.stdout)
         self.assertEqual(result.stderr, '')

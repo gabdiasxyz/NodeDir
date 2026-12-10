@@ -1,3 +1,5 @@
+using System.Collections;
+using System.Reflection;
 using System.Threading.Channels;
 using NodeDir.Core;
 
@@ -354,6 +356,98 @@ public sealed class WatchWorkflowTests : IDisposable
     }
 
     [Theory]
+    [InlineData(-1)]
+    [InlineData(1)]
+    public async Task ArrivalBeforeInitialSelectionIsNotDeliveredAgain(int pollSeconds)
+    {
+        Directory.CreateDirectory(PathFor("inbox"));
+        var first = PathFor("inbox/first.txt");
+        var later = PathFor("inbox/later.txt");
+        var node = Node("watch-folder", "inbox");
+        node.Parameters["new-files-only"] = "true";
+        node.Parameters["process-existing-files"] = "true";
+        var batches = Channel.CreateUnbounded<string[]>();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var firstBatch = true;
+        var session = WatchWorkflow.RunAsync(new([node], []), _root, _root, () => File.WriteAllText(first, "first"),
+            (results, _) =>
+            {
+                if (firstBatch)
+                {
+                    firstBatch = false;
+                    File.WriteAllText(later, "later");
+                }
+                batches.Writer.TryWrite(results[0].Files.ToArray());
+            }, stop.Token, pollSeconds: pollSeconds);
+        try
+        {
+            Assert.Equal([first], await batches.Reader.ReadAsync(stop.Token));
+            Assert.Equal([later], await batches.Reader.ReadAsync(stop.Token));
+        }
+        finally { await Stop(stop, session); }
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(1)]
+    public async Task RenameWithOldNameReusedSelectsOnlyTheReplacement(int pollSeconds)
+    {
+        if (!OperatingSystem.IsWindows()) return; // Rename inference uses Windows file IDs.
+        Directory.CreateDirectory(PathFor("inbox"));
+        var original = PathFor("inbox/a.txt");
+        var backup = PathFor("inbox/z.txt");
+        var replacement = PathFor("replacement.txt");
+        File.WriteAllText(original, "original");
+        File.WriteAllText(replacement, "replacement");
+        await AssertFirstNewFileSelection(pollSeconds, original, () =>
+        {
+            File.Move(original, backup);
+            File.Move(replacement, original);
+        });
+        Assert.Equal("original", File.ReadAllText(backup));
+        Assert.Equal("replacement", File.ReadAllText(original));
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(1)]
+    public async Task ExistingFileEditedAndRenamedBeforeSelectionStillTriggersWatch(int pollSeconds)
+    {
+        if (!OperatingSystem.IsWindows()) return; // Rename inference uses Windows file IDs.
+        Directory.CreateDirectory(PathFor("inbox"));
+        var edited = PathFor("inbox/edited.txt");
+        var unchanged = PathFor("inbox/unchanged.txt");
+        var editedDestination = PathFor("inbox/new-edited.txt");
+        var unchangedDestination = PathFor("inbox/new-unchanged.txt");
+        File.WriteAllText(edited, "before");
+        File.WriteAllText(unchanged, "unchanged");
+        await AssertFirstNewFileSelection(pollSeconds, editedDestination, () =>
+        {
+            File.Move(unchanged, unchangedDestination);
+            File.AppendAllText(edited, " after");
+            File.Move(edited, editedDestination);
+        }, watchChanges: true);
+        Assert.Equal("before after", File.ReadAllText(editedDestination));
+    }
+
+    private async Task AssertFirstNewFileSelection(int pollSeconds, string expected, Action afterArming, bool watchChanges = false)
+    {
+        var node = Node("watch-folder", "inbox");
+        node.Parameters["new-files-only"] = "true";
+        if (watchChanges) node.Parameters["watch-file-changes"] = "true";
+        var batches = Channel.CreateUnbounded<string[]>();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var session = WatchWorkflow.RunAsync(new([node], []), _root, _root, afterArming,
+            (results, _) => batches.Writer.TryWrite(results[0].Files.ToArray()), stop.Token, pollSeconds: pollSeconds);
+        try
+        {
+            if (session.IsCompleted) await session;
+            Assert.Equal([expected], await batches.Reader.ReadAsync(stop.Token));
+        }
+        finally { await Stop(stop, session); }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task WatchCanTriggerOnAnExistingFileEditedInPlace(bool watchChanges)
@@ -386,9 +480,11 @@ public sealed class WatchWorkflowTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task FullWatchExcludesALockedPublicationButIncludesAnIndependentReplacement(bool watchChanges)
+    [InlineData(false, -1)]
+    [InlineData(true, -1)]
+    [InlineData(false, 1)]
+    [InlineData(true, 1)]
+    public async Task FullWatchExcludesALockedPublicationButIncludesAnIndependentReplacement(bool watchChanges, int pollSeconds)
     {
         if (!OperatingSystem.IsWindows()) return;
         var inbox = Directory.CreateDirectory(PathFor("inbox")).FullName;
@@ -396,7 +492,7 @@ public sealed class WatchWorkflowTests : IDisposable
         var staged = PathFor("staged.txt");
         var arrival = PathFor("inbox/arrival.txt");
         File.WriteAllText(staged, "tool");
-        using var source = new FolderArrivalSource([new(0, inbox, inbox, false, false, watchChanges)], null);
+        using var source = new FolderArrivalSource([new(0, inbox, inbox, false, false, watchChanges)], null, pollSeconds);
         Assert.Empty(await NextWatchFiles(source));
         Assert.True(source.PublishStagedFile(staged, output));
         using (File.Open(output, FileMode.Open, FileAccess.Write, FileShare.None))
@@ -432,9 +528,11 @@ public sealed class WatchWorkflowTests : IDisposable
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task WatchChangesDeliversAnExternalEditButNotItsOwnPublication(bool onlyNew)
+    [InlineData(true, -1)]
+    [InlineData(false, -1)]
+    [InlineData(true, 1)]
+    [InlineData(false, 1)]
+    public async Task WatchChangesDeliversAnExternalEditButNotItsOwnPublication(bool onlyNew, int pollSeconds)
     {
         if (!OperatingSystem.IsWindows()) return;
         var inbox = Directory.CreateDirectory(PathFor("inbox")).FullName;
@@ -442,7 +540,7 @@ public sealed class WatchWorkflowTests : IDisposable
         var staged = PathFor("staged.txt");
         var arrival = PathFor("inbox/arrival.txt");
         File.WriteAllText(staged, "tool");
-        using var source = new FolderArrivalSource([new(0, inbox, inbox, onlyNew, true, true)], null);
+        using var source = new FolderArrivalSource([new(0, inbox, inbox, onlyNew, true, true)], null, pollSeconds);
         Assert.Empty(await NextWatchFiles(source));
         Assert.True(source.PublishStagedFile(staged, output));
         File.WriteAllText(arrival, "arrival");
@@ -456,8 +554,123 @@ public sealed class WatchWorkflowTests : IDisposable
         Assert.Equal(originalWrite, File.GetLastWriteTimeUtc(output));
         Assert.Equal(onlyNew ? [output] : new[] { arrival, output }, await NextWatchFiles(source));
 
-        using var silence = new CancellationTokenSource(TimeSpan.FromSeconds(1.25));
+        using var silence = new CancellationTokenSource(TimeSpan.FromSeconds(pollSeconds > 0 ? 1.75 : 1.25));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => source.NextAsync(silence.Token));
+    }
+
+    [Theory]
+    [InlineData(-1, false)]
+    [InlineData(-1, true)]
+    [InlineData(3, false)]
+    [InlineData(3, true)]
+    public async Task WatchCarriesAnObservedPendingArrivalAcrossARename(int pollSeconds, bool reuseName)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var original = PathFor("a.txt");
+        var renamed = PathFor("b.txt");
+        var sentinel = PathFor("c.txt");
+        using var source = new FolderArrivalSource([new(0, _root, _root, true, false, false)], null, pollSeconds);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var selection = source.NextAsync(stop.Token);
+        using (var writer = File.Open(original, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+        {
+            writer.WriteByte(42);
+            writer.Flush();
+            await WaitForWatchObservation(source, original, pollSeconds, stop.Token);
+            Assert.False(selection.IsCompleted);
+            File.Move(original, renamed);
+        }
+        if (reuseName)
+            File.WriteAllText(original, "replacement");
+        File.WriteAllText(sentinel, "sentinel");
+        Assert.Equal(reuseName ? [original, renamed, sentinel] : new[] { renamed, sentinel }, (await selection).Files);
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(3)]
+    public async Task FullWatchDoesNotReplayAnArrivalIncludedDuringSettling(int pollSeconds)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var early = PathFor("early.txt");
+        var late = PathFor("late.txt");
+        using var source = new FolderArrivalSource([new(0, _root, _root, false, false, false)], null, pollSeconds);
+        Assert.Empty(await NextWatchFiles(source));
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var selection = source.NextAsync(stop.Token);
+        using (var writer = File.Open(early, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+        {
+            writer.WriteByte(42);
+            writer.Flush();
+            await WaitForWatchObservation(source, early, pollSeconds, stop.Token);
+            Assert.False(selection.IsCompleted);
+            File.WriteAllText(late, "late");
+        }
+        Assert.Equal([early, late], (await selection).Files);
+
+        using var silence = new CancellationTokenSource(TimeSpan.FromSeconds(pollSeconds > 0 ? 4 : 1));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => source.NextAsync(silence.Token));
+    }
+
+    [Fact]
+    public async Task FullPollingSelectionForgetsFilesDeletedWhileSettling()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        const int pollSeconds = 3;
+        var inbox = Directory.CreateDirectory(PathFor("inbox")).FullName;
+        var existing = PathFor("inbox/existing.txt");
+        var publication = PathFor("inbox/publication.txt");
+        var staged = PathFor("staged.txt");
+        var warmup = PathFor("inbox/warmup.txt");
+        var pending = PathFor("inbox/pending.txt");
+        var sentinel = PathFor("inbox/sentinel.txt");
+        File.WriteAllText(existing, "existing");
+        File.WriteAllText(staged, "tool");
+        using var source = new FolderArrivalSource([new(0, inbox, inbox, false, true, true)], null, pollSeconds);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        Assert.Equal([existing], (await source.NextAsync(stop.Token)).Files);
+        Assert.True(source.PublishStagedFile(staged, publication));
+        File.WriteAllText(warmup, "warmup");
+        Assert.Equal([existing, warmup], (await source.NextAsync(stop.Token)).Files);
+
+        var folder = FirstWatchFolderState(source);
+        IDictionary State(string property) => (IDictionary)folder.GetType().GetProperty(property)!.GetValue(folder)!;
+        var selection = source.NextAsync(stop.Token);
+        using (var writer = File.Open(pending, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+        {
+            writer.WriteByte(42);
+            writer.Flush();
+            await WaitForWatchObservation(source, pending, pollSeconds, stop.Token);
+            Assert.False(selection.IsCompleted);
+            Assert.True(State("LastPoll").Contains(existing));
+            Assert.True(State("LastPoll").Contains(publication));
+            Assert.True(State("Delivered").Contains(existing));
+            Assert.True(State("Publications").Contains(publication));
+            File.Delete(existing);
+            File.Delete(publication);
+        }
+        Assert.Equal([pending, warmup], (await selection).Files);
+
+        // Require another poll, rather than depending on a quiet timeout to prove it ran.
+        File.WriteAllText(sentinel, "sentinel");
+        Assert.Equal([pending, sentinel, warmup], (await source.NextAsync(stop.Token)).Files);
+        var staleDelivered = State("Delivered").Contains(existing);
+        var stalePublication = State("Publications").Contains(publication);
+        Assert.False(staleDelivered || stalePublication,
+            $"Deleted metadata remained: Delivered={staleDelivered}; Publications={stalePublication}");
+    }
+
+    private static object FirstWatchFolderState(FolderArrivalSource source) =>
+        ((IList)typeof(FolderArrivalSource).GetField("_folders", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(source)!)[0]!;
+
+    private static async Task WaitForWatchObservation(FolderArrivalSource source, string path, int pollSeconds, CancellationToken token)
+    {
+        // Synchronize with the real observation, not a guess about when the timer or watcher ran.
+        var folder = FirstWatchFolderState(source);
+        var property = folder.GetType().GetProperty(pollSeconds > 0 ? "LastPoll" : "Version")!;
+        while (!(pollSeconds > 0 ? ((IDictionary)property.GetValue(folder)!).Contains(path) : (long)property.GetValue(folder)! > 0))
+            await Task.Delay(5, token);
     }
 
     private static async Task<string[]> NextWatchFiles(FolderArrivalSource source)
@@ -708,8 +921,10 @@ public sealed class WatchWorkflowTests : IDisposable
         Assert.False(Directory.Exists(PathFor("must-not-create")));
     }
 
-    [Fact]
-    public async Task ArrivalWhileStartupWaitsForAnExistingWriterJoinsTheInitialBatch()
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(1)]
+    public async Task ArrivalWhileStartupWaitsForAnExistingWriterJoinsTheInitialBatch(int pollSeconds)
     {
         if (!OperatingSystem.IsWindows())
             return; // Windows share modes let us hold a writer open to other readers, but not to the readiness probe.
@@ -717,7 +932,7 @@ public sealed class WatchWorkflowTests : IDisposable
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var runs = Channel.CreateUnbounded<IReadOnlyDictionary<int, NodeResult>>();
         using var writer = OpenWriter("input/existing.txt");
-        var session = Run(CopyGraph("input", "output"), runs, stop.Token);
+        var session = Run(CopyGraph("input", "output"), runs, stop.Token, pollSeconds: pollSeconds);
         try
         {
             await Task.Delay(650, stop.Token);
@@ -731,7 +946,7 @@ public sealed class WatchWorkflowTests : IDisposable
             Assert.Equal(new[] { "arrived.txt", "existing.txt" }, (await runs.Reader.ReadAsync(stop.Token))[0].Files.Select(Path.GetFileName));
             Assert.Equal("first last", File.ReadAllText(PathFor("output/existing.txt")));
             Assert.Equal("arrival", File.ReadAllText(PathFor("output/arrived.txt")));
-            await Task.Delay(750, stop.Token);
+            await Task.Delay(pollSeconds > 0 ? 1750 : 750, stop.Token);
             Assert.False(runs.Reader.TryRead(out _));
         }
         finally
@@ -1334,8 +1549,8 @@ public sealed class WatchWorkflowTests : IDisposable
     }
 
     private Task Run(GraphData graph, Channel<IReadOnlyDictionary<int, NodeResult>> runs, CancellationToken token,
-        Action? onFolderChanged = null) => WatchWorkflow.RunAsync(graph, _root, _root, () => { },
-        (results, _) => runs.Writer.TryWrite(results), token, onFolderChanged);
+        Action? onFolderChanged = null, int pollSeconds = -1) => WatchWorkflow.RunAsync(graph, _root, _root, () => { },
+        (results, _) => runs.Writer.TryWrite(results), token, onFolderChanged, pollSeconds: pollSeconds);
 
     private static GraphData CopyGraph(string input, string output) =>
         new([Node("watch-folder", input), Node("copy", output)], [new(0, 1, "files", "files")]);

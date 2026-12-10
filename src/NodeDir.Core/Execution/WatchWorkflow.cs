@@ -18,7 +18,7 @@ public static class WatchWorkflow
     public static async Task RunAsync(GraphData graph, string defaultFolder, string pathBase, Action started,
         Action<IReadOnlyDictionary<int, NodeResult>, IReadOnlyList<WorkflowNotice>> onRun, CancellationToken token,
         Action? onFolderChanged = null, DebugFileJournal? journal = null, OpenWithAuthorization? openWith = null,
-        RunToolAuthorization? runTool = null)
+        RunToolAuthorization? runTool = null, int pollSeconds = -1)
     {
         graph.Validate();
         WorkflowRunner.ValidateRunTools(graph, journal, runTool, "starting Watch Folder");
@@ -39,7 +39,7 @@ public static class WatchWorkflow
         if (folders.Select(folder => folder.Key).Distinct(StringComparer.OrdinalIgnoreCase).Count() != folders.Length)
             throw new InvalidDataException("Use only one Watch Folder per physical folder.");
         var watched = folders.Select(folder => folder.Key).ToArray();
-        using var arrivals = new FolderArrivalSource(folders, onFolderChanged);
+        using var arrivals = new FolderArrivalSource(folders, onFolderChanged, pollSeconds);
         using var cancelArrivals = token.Register(arrivals.Dispose);
         token.ThrowIfCancellationRequested();
         started();

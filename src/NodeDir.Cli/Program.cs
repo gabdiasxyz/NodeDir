@@ -1,8 +1,7 @@
-using System.Security;
 using System.Security.Principal;
 using System.Text;
-using System.Text.Json;
 using NodeDir.Core;
+using static StartupCommands;
 
 // Redirected output is UTF-8 independently of the Windows console code page.
 if (Console.IsOutputRedirected)
@@ -15,7 +14,7 @@ static StreamWriter RedirectedWriter(Stream stream) => new(stream, new UTF8Encod
 const string runUsage = "nodedir run <project.ndir|alias>";
 const string debugUsage = "nodedir debug <project.ndir|alias>";
 const string aliasUsage = "nodedir alias <project.ndir> <alias>";
-const string removeAliasUsage = "nodedir remove-alias <project.ndir|alias>";
+const string removeAliasUsage = "nodedir alias-remove <project.ndir|alias>";
 if (args is ["--help"] or ["-h"])
 {
     Console.WriteLine("Usage:");
@@ -27,6 +26,11 @@ if (args is ["--help"] or ["-h"])
     Console.WriteLine("    Set a project's alias (letters A-Z, digits, hyphen, underscore; start with a letter or digit).");
     Console.WriteLine($"  {removeAliasUsage}");
     Console.WriteLine("    Remove a project's alias.");
+    Console.WriteLine("  nodedir alias-clear");
+    Console.WriteLine("    Remove all locally registered aliases from their projects.");
+    Console.WriteLine("  nodedir alias-list");
+    Console.WriteLine("    List registered project aliases and their paths.");
+    StartupCommands.WriteHelp();
     Console.WriteLine();
     Console.WriteLine("Run options:");
     Console.WriteLine("Append --allow-open-with to approve applications resolved during this run or Watch session.");
@@ -40,17 +44,17 @@ if (args.Length == 0)
     Console.Error.WriteLine("No command specified. See 'nodedir --help'.");
     return 2;
 }
-static bool IsProjectReference(string value) => ProjectAliases.IsProjectPath(value) || ProjectAliases.IsAlias(value);
-static bool IsDocumentError(Exception error) => error is JsonException or InvalidDataException or IOException or
-    UnauthorizedAccessException or ArgumentException or NotSupportedException or SecurityException;
+if (StartupCommands.Handles(args[0])) return await StartupCommands.Run(args);
 
-if (args[0] is "alias" or "remove-alias")
+if (args[0] is "alias" or "alias-remove" or "alias-clear" or "alias-list")
 {
     var adding = args[0] == "alias";
-    if (adding ? args.Length != 3 || !ProjectAliases.IsProjectPath(args[1]) || !ProjectAliases.IsAlias(args[2]) :
+    var clearing = args[0] == "alias-clear";
+    var listing = args[0] == "alias-list";
+    if (clearing || listing ? args.Length != 1 : adding ? args.Length != 3 || !ProjectAliases.IsProjectPath(args[1]) || !ProjectAliases.IsAlias(args[2]) :
         args.Length != 2 || !IsProjectReference(args[1]))
     {
-        Console.Error.WriteLine($"Invalid Syntax: {(adding ? aliasUsage : removeAliasUsage)}");
+        Console.Error.WriteLine($"Invalid Syntax: {(clearing || listing ? $"nodedir {args[0]}" : adding ? aliasUsage : removeAliasUsage)}");
         return 2;
     }
     try
@@ -60,13 +64,21 @@ if (args[0] is "alias" or "remove-alias")
             ProjectAliases.Register(args[1], args[2]);
             Console.WriteLine($"Alias '{args[2]}' saved.");
         }
+        else if (listing)
+        {
+            var aliases = ProjectAliases.List();
+            if (aliases.Length == 0) Console.WriteLine("No registered project aliases.");
+            foreach (var (alias, path) in aliases) Console.WriteLine($"{alias}\t{path}");
+        }
+        else if (clearing)
+            Console.WriteLine($"Removed {ProjectAliases.Clear()} alias(es).");
         else
             Console.WriteLine($"Alias '{ProjectAliases.Remove(args[1])}' removed.");
         return 0;
     }
     catch (Exception error) when (IsDocumentError(error))
     {
-        Console.Error.WriteLine($"Could not {(adding ? "set" : "remove")} alias: {error.Message}");
+        Console.Error.WriteLine($"{args[0]}: {error.Message}");
         return 1;
     }
 }
@@ -78,11 +90,7 @@ if (args[0] is not ("run" or "debug"))
 }
 
 var debug = args[0] == "debug";
-var flags = args.Skip(2).ToArray();
-var allowOpenWith = flags.Contains("--allow-open-with");
-var allowRunTool = flags.Contains("--allow-run-tool");
-var allowShell = flags.Contains("--allow-run-tool-shell");
-if (args.Length < 2 || (debug ? flags.Length != 0 : flags.Length != (allowOpenWith ? 1 : 0) + (allowRunTool ? 1 : 0) + (allowShell ? 1 : 0)) ||
+if (args.Length < 2 || (debug && args.Length != 2) || !RunPermissions.TryParse(args.AsSpan(2), out var permissions) ||
     !IsProjectReference(args[1]))
 {
     Console.Error.WriteLine($"Invalid Syntax: {(debug ? debugUsage : runUsage)}");
@@ -106,12 +114,16 @@ if (debug)
 
 GraphData graph;
 string folder;
+string projectPath;
 try
 {
     if (ProjectAliases.IsProjectPath(args[1]))
-        (graph, _, folder) = ProjectFile.Load(args[1]);
+    {
+        projectPath = Path.GetFullPath(args[1]);
+        (graph, _, folder) = ProjectFile.Load(projectPath);
+    }
     else
-        (graph, folder) = ProjectAliases.Load(args[1]);
+        (graph, folder, projectPath) = ProjectAliases.Load(args[1]);
 }
 catch (Exception error) when (IsDocumentError(error))
 {
@@ -126,6 +138,25 @@ if (debug && DebugFileJournal.FindUnsupportedEffect(graph) is { } effect)
 }
 
 using var stop = new CancellationTokenSource();
+ProjectRunSignal? activeRun = null;
+if (OperatingSystem.IsWindows())
+{
+    try
+    {
+        activeRun = ProjectRunSignal.Enter(StartupProjects.ProjectId(projectPath), stop);
+        if (activeRun is null)
+        {
+            Console.Error.WriteLine("This project already has an active CLI run.");
+            return 1;
+        }
+    }
+    catch (Exception error) when (IsDocumentError(error))
+    {
+        Console.Error.WriteLine($"Could not track project run: {error.Message}");
+        return 1;
+    }
+}
+using var active = activeRun;
 var watching = WatchWorkflow.ContainsWatcher(graph);
 using var shutdown = watching || debug ? new ConsoleShutdown(stop) : null;
 var journal = debug ? new DebugFileJournal(256L * 1024 * 1024) : null;
@@ -139,30 +170,15 @@ ConsoleCancelEventHandler cancel = (_, args) =>
 Console.CancelKeyPress += cancel;
 try
 {
-    var hasRunTool = RunToolAuthorization.ContainsRunTool(graph);
-    var hasOpenWith = OpenWithAuthorization.ContainsOpenWith(graph);
-
-    if (hasRunTool && !allowRunTool)
+    if (permissions.Refusal(graph) is { } refusal)
     {
-        Console.Error.WriteLine("Run Tool requires --allow-run-tool to approve the executable paths in this project.");
+        Console.Error.WriteLine(refusal);
         return 1;
     }
-    if (!allowShell && RunToolAuthorization.ContainsRunToolShell(graph))
-    {
-        Console.Error.WriteLine("Run Tool PowerShell mode requires --allow-run-tool-shell to approve the authored commands in this project.");
-        return 1;
-    }
-    if (!allowOpenWith && hasOpenWith)
-    {
-        Console.Error.WriteLine("Open With requires --allow-open-with to approve applications resolved by this project.");
-        return 1;
-    }
-    var openWith = allowOpenWith ? OpenWithAuthorization.ForSession([], (_, _) => true) : null;
+    var openWith = permissions.Applications();
     if (watching)
     {
-        var watchTools = hasRunTool ? new RunToolAuthorization(RunToolAuthorization.ConfiguredExecutables(graph),
-            (text, isError, _) => (isError ? Console.Error : Console.Out).Write(text),
-            approvedPowerShellCommands: allowShell ? RunToolAuthorization.ConfiguredPowerShellCommands(graph) : []) : null;
+        var watchTools = permissions.Tools(graph, (text, isError, _) => (isError ? Console.Error : Console.Out).Write(text));
         await WatchWorkflow.RunAsync(graph, WorkflowRunner.DefaultFolder, folder,
             () =>
             {
@@ -176,12 +192,12 @@ try
         var notices = new List<WorkflowNotice>();
         var stdoutNeedsBreak = false;
         var stderrNeedsBreak = false;
-        var runTool = hasRunTool ? new RunToolAuthorization(RunToolAuthorization.ConfiguredExecutables(graph), (text, isError, _) =>
+        var runTool = permissions.Tools(graph, (text, isError, _) =>
         {
             (isError ? Console.Error : Console.Out).Write(text);
             if (isError) stderrNeedsBreak = !text.EndsWith('\n');
             else stdoutNeedsBreak = !text.EndsWith('\n');
-        }, approvedPowerShellCommands: allowShell ? RunToolAuthorization.ConfiguredPowerShellCommands(graph) : []) : null;
+        });
         IReadOnlyDictionary<int, NodeResult> results;
         try
         {

@@ -48,7 +48,40 @@ internal static class ProjectAliases
         return alias;
     });
 
-    internal static (GraphData Graph, string Folder) Load(string alias) => Access(index =>
+    internal static int Clear() => Access(index =>
+    {
+        var removed = 0;
+        var failures = new List<string>();
+        foreach (var (alias, path) in index.Paths.ToArray())
+        {
+            try
+            {
+                var stored = ProjectFile.ReadAlias(path);
+                if (AliasNames.Equals(alias, stored))
+                {
+                    ProjectFile.SetAlias(path, null, stored);
+                    removed++;
+                }
+                index.Paths.Remove(alias);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+            {
+                failures.Add($"{path}: {error.Message}");
+            }
+        }
+        index.Save();
+        if (failures.Count > 0)
+            throw new IOException($"Removed {removed} alias(es); could not clear: {string.Join(Environment.NewLine, failures)}");
+        return removed;
+    });
+
+    internal static (string Alias, string Path)[] List() => Access(index => index.Paths
+        .Select(entry => (Alias: ProjectFile.ReadAlias(entry.Value), Path: entry.Value, Key: entry.Key))
+        .Where(entry => entry.Alias is not null && AliasNames.Equals(entry.Alias, entry.Key))
+        .OrderBy(entry => entry.Alias, AliasNames)
+        .Select(entry => (entry.Alias!, entry.Path)).ToArray());
+
+    internal static (GraphData Graph, string Folder, string Path) Load(string alias) => Access(index =>
     {
         var path = index.GetPath(alias);
         try
@@ -56,7 +89,7 @@ internal static class ProjectAliases
             var (graph, _, folder, storedAlias) = ProjectFile.LoadWithAlias(path);
             if (!AliasNames.Equals(alias, storedAlias))
                 throw index.Forget(alias);
-            return (graph, folder);
+            return (graph, folder, path);
         }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -64,12 +97,31 @@ internal static class ProjectAliases
         }
     });
 
+    internal static string ResolvePath(string reference) => IsProjectPath(reference)
+        ? Path.GetFullPath(reference) : Load(reference).Path;
+
+    internal static string ResolveForManagement(string reference) => IsProjectPath(reference)
+        ? Path.GetFullPath(reference) : Access(index =>
+        {
+            var path = index.GetPath(reference);
+            if (!AliasNames.Equals(reference, ProjectFile.ReadAlias(path)))
+                throw index.Forget(reference);
+            return path;
+        });
+
+    internal static string StateFolder
+    {
+        get
+        {
+            var folder = Environment.GetEnvironmentVariable("NODEDIR_CLI_HOME");
+            return Path.GetFullPath(string.IsNullOrWhiteSpace(folder)
+                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NodeDir") : folder);
+        }
+    }
+
     private static T Access<T>(Func<Index, T> action)
     {
-        var folder = Environment.GetEnvironmentVariable("NODEDIR_CLI_HOME");
-        if (string.IsNullOrWhiteSpace(folder))
-            folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NodeDir");
-        var path = Path.GetFullPath(Path.Combine(folder, "aliases.json"));
+        var path = Path.Combine(StateFolder, "aliases.json");
         T result = default!;
         ProjectFile.WithWriteLock(path, () => result = action(new Index(path)));
         return result;

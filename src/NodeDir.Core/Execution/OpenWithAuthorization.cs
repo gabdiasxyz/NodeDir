@@ -32,6 +32,13 @@ public sealed class OpenWithAuthorization
     public static OpenWithAuthorization ForSession(IEnumerable<string> approvedApplications,
         Func<string, CancellationToken, bool?> approveResolved) => new(approvedApplications, StartProcess, approveResolved);
 
+    internal static OpenWithAuthorization ForBackgroundSession(Func<string, CancellationToken, bool?> approveResolved) =>
+        new([], start =>
+        {
+            start.CreateNoWindow = true; // Suppress console creation; GUI applications can still show their UI.
+            StartProcess(start);
+        }, approveResolved);
+
     /// <summary>Returns effective executable literals, including promoted subnet inputs, without evaluating providers.</summary>
     public static IReadOnlyList<string> ConfiguredApplications(GraphData graph) =>
         Configurations(graph).Select(ApplicationPath).Distinct(StringComparer.Ordinal).ToArray();
