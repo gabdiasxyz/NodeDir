@@ -71,10 +71,8 @@ public sealed partial class WorkflowGraph
     {
         if (kind is not (GraphPorts.Input or GraphPorts.Output))
             throw new ArgumentException("Expected Input or Output.", nameof(kind));
-        if (Depth == 0 && kind == GraphPorts.Input &&
-            (ProjectInputs.Name(label) is not { Length: > 0 } name || _nodes.Any(node => node.Definition.Id == GraphPorts.Input &&
-                ProjectInputs.Name(node.Boundary!.Label) == name)))
-            throw new InvalidDataException($"Input '{label}' has an empty or duplicate CLI parameter name.");
+        if (Depth == 0 && kind == GraphPorts.Input)
+            ProjectParameterNames.Add(InputNames(), label);
         var port = new BoundaryPort(Depth == 0 ? NewPortId() : parameter?.Id ?? NewPortId(), label, type,
             Depth == 0 ? null : parameter);
         Dictionary<string, string> settings = new();
@@ -109,11 +107,32 @@ public sealed partial class WorkflowGraph
             throw new InvalidDataException("Choose an unconnected, wireable parameter to promote.");
         if (field.Definition.AcceptsAnyValueType)
             throw new InvalidDataException("Cannot promote a polymorphic input to a subnet parameter.");
-        var parameter = field.Definition with { Id = NewPortId(), Label = name ?? field.Definition.Label, DefaultValue = field.Value, TypeSelector = null };
+        var label = child.PromotionLabel(field.Definition.Label, name);
+        var parameter = field.Definition with { Id = NewPortId(), Label = label, DefaultValue = field.Value, TypeSelector = null };
         var input = child.AddBoundary(GraphPorts.Input, parameter.Label, parameter.Type,
             target.Node.Location - new Vector(240, 0), parameter);
         child.Connect(input.Output, target);
         RefreshSubnet(subnet);
+    }
+
+    private HashSet<string> InputNames() => _nodes.Where(node => node.Definition.Id == GraphPorts.Input)
+        .Select(node => ProjectInputs.Name(node.Boundary!.Label)).ToHashSet(StringComparer.Ordinal);
+
+    private string PromotionLabel(string defaultLabel, string? name)
+    {
+        var names = InputNames();
+        var label = name ?? defaultLabel;
+        var normalized = ProjectInputs.Name(label);
+        if (name is null && normalized.Length > 0)
+            for (var suffix = 2; names.Contains(ProjectInputs.Name(label)); suffix++)
+            {
+                label = $"{defaultLabel} {suffix}";
+                // A legacy label can have an unmatched '(' that hides a suffix from the CLI.
+                if (ProjectInputs.Name(label) == normalized)
+                    label = $"{suffix} {defaultLabel}";
+            }
+        ProjectParameterNames.Add(names, label);
+        return label;
     }
 
     internal NodeCard Collapse(IEnumerable<NodeCard> selection)

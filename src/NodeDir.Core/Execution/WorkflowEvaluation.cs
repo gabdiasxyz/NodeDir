@@ -407,8 +407,12 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         ? ParseInputLiteral(node.Port, legacy.DefaultValue)
         : new(new([], $"Input '{node.Port.Label}' requires a value."), 0);
 
-    private Signal ParseInputLiteral(BoundaryPort port, string text) => new(ProjectInputs.Parse(port, text, pathBase,
-        cli: false, deferSelection: _preview is null ? null : InputPreviewDeferral), 0);
+    private Signal ParseInputLiteral(BoundaryPort port, string text)
+    {
+        var epoch = port.Type.IsFileFlow() ? _epoch : 0;
+        return new(ProjectInputs.Parse(port, text, pathBase, cli: false,
+            deferSelection: _preview is null ? null : InputPreviewDeferral, snapshotEpoch: epoch), epoch);
+    }
 
     private string? InputPreviewDeferral(string path)
     {

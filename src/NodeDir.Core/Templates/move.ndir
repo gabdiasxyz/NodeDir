@@ -10,7 +10,7 @@
             { "kind": "input", "x": 0, "y": 0, "parameters": {}, "port": { "id": "source", "label": "Files in", "type": "Files" } },
             { "kind": "input", "x": 0, "y": 120, "parameters": {}, "port": { "id": "destination", "label": "Destination folder", "type": "String",
               "parameter": { "id": "destination", "label": "Destination folder", "type": "String", "defaultValue": "", "isFolder": true } } },
-            { "kind": "copy", "x": 240, "y": 0, "parameters": { "value": "" } },
+            { "kind": "copy", "x": 240, "y": 0, "parameters": { "value": "", "require-writable-source": "true" } },
             { "kind": "remove", "x": 480, "y": 0, "parameters": {} },
             { "kind": "output", "x": 720, "y": 0, "parameters": {}, "port": { "id": "moved", "label": "Moved files", "type": "Files" } },
             { "kind": "input", "x": 0, "y": 240, "parameters": {}, "port": { "id": "rename-on-collision", "label": "Rename on Collision", "type": "Boolean",

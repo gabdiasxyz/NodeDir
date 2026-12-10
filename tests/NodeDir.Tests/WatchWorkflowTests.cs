@@ -253,6 +253,95 @@ public sealed class WatchWorkflowTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void WatchLoopRunsBodyCopyOnlyThroughSelectedDefault(bool enabled)
+    {
+        var inbox = Directory.CreateDirectory(PathFor("inbox")).FullName;
+        Directory.CreateDirectory(PathFor("source"));
+        var arrival = PathFor("inbox/arrival.txt");
+        File.WriteAllText(arrival, "arrived");
+        File.WriteAllText(PathFor("source/static.txt"), "fixture");
+        var loop = Guid.NewGuid();
+        var count = new BoundaryPort("count", "Count", PortType.Number,
+            new("count", "Count", PortType.Number, "17"));
+        var graph = new GraphData([
+            Node("watch-folder", "inbox"),
+            new("for-each-in", 0, 0, new(), LoopId: loop),
+            new("for-each-metadata", 0, 0, new(), LoopId: loop),
+            new("for-each-out", 0, 0, new(), LoopId: loop),
+            Node("copy", "direct"), new("count-files", 0, 0, new()),
+            new("input", 0, 0, new() { ["set-default"] = "true" }, Port: count),
+            new("build-string", 0, 0, new() { ["value"] = "via-default-{InputA}", ["input-a"] = "0", ["input-a-type"] = "Number" }),
+            Node("goto", "source"), Node("copy", "unused"),
+            new("variable", 0, 0, new() { ["value"] = enabled ? "true" : "false" }, PortType.Boolean)],
+            [new(0, 1, "files", "items"), new(1, 3, "item", "result"), new(1, 4, "item", "files"),
+                new(1, 5, "item", "files"), new(5, 6, "value", "default-value"), new(10, 6, "value", "set-default"),
+                new(6, 7, "port", "input-a"), new(7, 9, "value", "value"), new(8, 9, "files", "files")]);
+        graph.Validate();
+
+        var run = EvaluateArrival(graph, 0, arrival, inbox);
+        Assert.Equal(arrival, Assert.Single(run[3].Files));
+        Assert.Equal("arrived", File.ReadAllText(PathFor("direct/arrival.txt")));
+        Assert.False(File.Exists(PathFor("via-default-17/static.txt")),
+            "The loop body copied a static selection through a disabled arrival edge.");
+        Assert.Equal(enabled, run.ContainsKey(9));
+        if (enabled)
+            Assert.Equal("fixture", File.ReadAllText(PathFor("via-default-1/static.txt")));
+    }
+
+    [Theory]
+    [InlineData(false, "")]
+    [InlineData(false, "sample.txt")]
+    [InlineData(true, "")]
+    public void WatchLoopPreviewAndRunAgreeOnTheWinningCopy(bool enabled, string samples)
+    {
+        var inbox = Directory.CreateDirectory(PathFor("inbox")).FullName;
+        Directory.CreateDirectory(PathFor("source"));
+        var arrival = PathFor("inbox/arrival.txt");
+        File.WriteAllText(arrival, "arrived");
+        File.WriteAllText(PathFor("source/arrival.txt"), "fixture");
+        var loop = Guid.NewGuid();
+        var count = new BoundaryPort("count", "Count", PortType.Number,
+            new("count", "Count", PortType.Number, "17"));
+        var folder = enabled ? "shared-1" : "shared-17";
+        var graph = new GraphData([
+            Node("watch-folder", "inbox"),
+            new("for-each-in", 0, 0, new(), LoopId: loop),
+            new("for-each-metadata", 0, 0, new(), LoopId: loop),
+            new("for-each-out", 0, 0, new(), LoopId: loop),
+            Node("copy", "unused"), new("count-files", 0, 0, new()),
+            new("input", 0, 0, new() { ["set-default"] = "true" }, Port: count),
+            new("build-string", 0, 0, new() { ["value"] = "shared-{InputA}", ["input-a"] = "0", ["input-a-type"] = "Number" }),
+            Node("goto", "source"), Node("copy", folder),
+            new("variable", 0, 0, new() { ["value"] = enabled ? "true" : "false" }, PortType.Boolean)],
+            [new(0, 1, "files", "items"), new(1, 3, "item", "result"), new(1, 9, "item", "files"),
+                new(1, 5, "item", "files"), new(5, 6, "value", "default-value"), new(10, 6, "value", "set-default"),
+                new(6, 7, "port", "input-a"), new(7, 4, "value", "value"), new(8, 4, "files", "files")]);
+        var destination = PathFor($"{folder}/arrival.txt");
+        var preview = WorkflowRunner.Preview(graph, _root, _root, watchPlaceholders: samples);
+        Assert.False(Directory.Exists(PathFor(folder)));
+        var run = EvaluateArrival(graph, 0, arrival, inbox);
+
+        Assert.Equal(enabled ? "fixture" : "arrived", File.ReadAllText(destination));
+        var winner = enabled ? 4 : 9;
+        Assert.Equal(destination, Assert.Single(preview[winner].Files));
+        Assert.True(preview[winner].IsFilePlannedAt(0));
+        Assert.Equal(preview[winner].Files, run[winner].Files);
+        foreach (var results in new[] { preview, run })
+            if (enabled)
+                Assert.Empty(results[9].Files);
+            else
+                Assert.False(results.ContainsKey(4));
+        if (samples.Length > 0)
+        {
+            var sampleCopy = preview[3].Iterations[0].Nodes[9];
+            Assert.Equal(PathFor($"{folder}/sample.txt"), Assert.Single(sampleCopy.Files));
+            Assert.True(sampleCopy.IsPlaceholderAt(0));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void WatchDoesNotRunDisconnectedSubnetEffects(bool throughLoop)
     {
         var input = Directory.CreateDirectory(PathFor("input")).FullName;

@@ -200,8 +200,13 @@ public partial class MainWindow
         catch (Exception error) when (IsDocumentError(error)) { ReportError("Save Subnet", error); }
     }
 
-    internal static void ExportSubnet(string path, NodeCard subnet, string pathBase) => Core.ProjectFile.Save(path,
-        new([subnet.CaptureNode() with { X = 0, Y = 0 }], []), new(), pathBase, preserveAlias: false);
+    internal static void ExportSubnet(string path, NodeCard subnet, string pathBase)
+    {
+        var saved = subnet.CaptureNode() with { X = 0, Y = 0 };
+        if (saved.Network is { } child)
+            ProjectParameterNames.ValidateInterface(child);
+        Core.ProjectFile.Save(path, new([saved], []), new(), pathBase, preserveAlias: false);
+    }
 
     private void AddSubnet()
     {

@@ -12,8 +12,10 @@
             {"kind": "read-property", "x": 260, "y": 0, "parameters": {"value": "FileName", "attribute": "SourceName", "type": "String", "raw-path": "true"}},
             {"kind": "build-path", "x": 260, "y": 120, "parameters": {"base": "", "relative": ""}},
             {"kind": "build-string", "x": 530, "y": 120, "parameters": {"value": "{InputA}/{######}-strip-image-metadata-{InputB}", "input-a": "", "input-a-type": "String", "input-b": "", "input-b-type": "String"}},
-            {"kind": "run-tool", "x": 820, "y": 0, "parameters": {"expression": "magick.exe {FilesIn} -delete 1--1 -strip -define filename:literal=true {A}", "use-shell": "false", "output-kind": "file", "output-path": "", "input-a": "", "input-a-type": "String"}},
-            {"kind": "output", "x": 1100, "y": 0, "parameters": {}, "port": {"id": "files", "label": "Output images", "type": "Files"}}
+            {"kind": "run-tool", "x": 1100, "y": 0, "parameters": {"expression": "magick.exe -regard-warnings -limit list-length {A} {FilesIn} -strip {StagedOutput}", "use-shell": "false", "output-kind": "file", "output-path": "", "relative-staged-output": "true", "input-a": "2", "input-a-type": "String"}},
+            {"kind": "output", "x": 1380, "y": 0, "parameters": {}, "port": {"id": "files", "label": "Output images", "type": "Files"}},
+            {"kind": "build-string", "x": 530, "y": 270, "parameters": {"value": "unlimited/2/{InputA}", "input-a": "", "input-a-type": "String"}},
+            {"kind": "regex-replace", "x": 820, "y": 270, "parameters": {"value": "", "pattern": "(?is)\\A(?:(unlimited)/2/.*\\.(?:gif|webp)|unlimited/(2)/.*)\\z", "replacement": "$1$2"}}
           ],
           "links": [
             {"from": 0, "to": 2, "source": "port", "target": "files"},
@@ -22,7 +24,9 @@
             {"from": 2, "to": 4, "source": "attribute", "target": "input-b"},
             {"from": 0, "to": 5, "source": "port", "target": "files"},
             {"from": 4, "to": 5, "source": "value", "target": "output-path"},
-            {"from": 4, "to": 5, "source": "value", "target": "input-a"},
+            {"from": 2, "to": 7, "source": "attribute", "target": "input-a"},
+            {"from": 7, "to": 8, "source": "value", "target": "value"},
+            {"from": 8, "to": 5, "source": "value", "target": "input-a"},
             {"from": 5, "to": 6, "source": "files", "target": "port"}
           ]
         }

@@ -17,8 +17,10 @@
             {"kind": "build-string", "x": 530, "y": 120, "parameters": {"value": "{InputA}/{######}-resize-image-{InputB}", "input-a": "", "input-a-type": "String", "input-b": "", "input-b-type": "String"}},
             {"kind": "build-string", "x": 260, "y": 270, "parameters": {"value": "{InputA}x{InputB}!{InputC}", "input-a": "", "input-a-type": "Number", "input-b": "", "input-b-type": "Number", "input-c": "false", "input-c-type": "Boolean"}},
             {"kind": "regex-replace", "x": 530, "y": 270, "parameters": {"value": "", "pattern": "!true$|false$", "replacement": ""}},
-            {"kind": "run-tool", "x": 820, "y": 0, "parameters": {"expression": "magick.exe {FilesIn} -delete 1--1 -resize {B} -define filename:literal=true {A}", "use-shell": "false", "output-kind": "file", "output-path": "", "input-a": "", "input-a-type": "String", "input-b": "", "input-b-type": "String"}},
-            {"kind": "output", "x": 1100, "y": 0, "parameters": {}, "port": {"id": "files", "label": "Output images", "type": "Files"}}
+            {"kind": "run-tool", "x": 1100, "y": 0, "parameters": {"expression": "magick.exe -regard-warnings -limit list-length {A} {FilesIn} -set option:resize-layer-method1 RemoveDups -set \"option:resize-layer-method%[fx:n>1]\" Coalesce -layers %[option:resize-layer-method1] -resize {B} {StagedOutput}", "use-shell": "false", "output-kind": "file", "output-path": "", "relative-staged-output": "true", "input-a": "2", "input-a-type": "String", "input-b": "", "input-b-type": "String"}},
+            {"kind": "output", "x": 1380, "y": 0, "parameters": {}, "port": {"id": "files", "label": "Output images", "type": "Files"}},
+            {"kind": "build-string", "x": 530, "y": 420, "parameters": {"value": "unlimited/2/{InputA}", "input-a": "", "input-a-type": "String"}},
+            {"kind": "regex-replace", "x": 820, "y": 420, "parameters": {"value": "", "pattern": "(?is)\\A(?:(unlimited)/2/.*\\.(?:gif|webp)|unlimited/(2)/.*)\\z", "replacement": "$1$2"}}
           ],
           "links": [
             {"from": 0, "to": 5, "source": "port", "target": "files"},
@@ -31,7 +33,9 @@
             {"from": 8, "to": 9, "source": "value", "target": "value"},
             {"from": 0, "to": 10, "source": "port", "target": "files"},
             {"from": 7, "to": 10, "source": "value", "target": "output-path"},
-            {"from": 7, "to": 10, "source": "value", "target": "input-a"},
+            {"from": 5, "to": 12, "source": "attribute", "target": "input-a"},
+            {"from": 12, "to": 13, "source": "value", "target": "value"},
+            {"from": 13, "to": 10, "source": "value", "target": "input-a"},
             {"from": 9, "to": 10, "source": "value", "target": "input-b"},
             {"from": 10, "to": 11, "source": "files", "target": "port"}
           ]

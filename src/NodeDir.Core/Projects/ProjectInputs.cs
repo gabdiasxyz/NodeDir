@@ -26,7 +26,7 @@ internal static class ProjectInputs
     }
 
     internal static NodeResult Parse(BoundaryPort port, string text, string folder, bool cli,
-        Func<string, string?>? deferSelection = null)
+        Func<string, string?>? deferSelection = null, int snapshotEpoch = 0)
     {
         try
         {
@@ -71,8 +71,9 @@ internal static class ProjectInputs
                     roots.Add(path);
                 }
             }
-            var selection = new NodeResult(files.ToArray()) { FileRoots = roots.ToArray(), SelectionEpoch = 0 };
-            return port.Type == PortType.Files ? selection : new([]) { Groups = [new(port.Label, selection)] };
+            // CLI selections are captured before evaluation; runtime literals use the read's epoch.
+            var selection = new NodeResult(files.ToArray()) { FileRoots = roots.ToArray(), SelectionEpoch = snapshotEpoch };
+            return port.Type == PortType.Files ? selection : new([]) { Groups = [new(port.Label, selection) { Epoch = snapshotEpoch }] };
         }
         catch (Exception error) when (error is FormatException || FileSafety.IsFileError(error))
         {

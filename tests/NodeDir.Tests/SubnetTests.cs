@@ -50,6 +50,99 @@ public sealed class SubnetTests
         }
         finally { folder.Delete(recursive: true); }
     }
+    [Theory]
+    [InlineData("literal", false)]
+    [InlineData("wired", false)]
+    [InlineData("wired", true)]
+    [InlineData("effectful", false)]
+    [InlineData("supplier", false)]
+    [InlineData("dormant", true)]
+    public async Task WatchArrivalRunsSubnetCopyOnlyThroughSelectedDefault(string toggle, bool enabled)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var inbox = folder.CreateSubdirectory("inbox");
+            var source = folder.CreateSubdirectory("source");
+            File.WriteAllText(Path.Combine(source.FullName, "static.txt"), "static");
+            var wiredToggle = toggle != "literal";
+            var dormantEffect = toggle == "dormant";
+            var effectfulToggle = dormantEffect || toggle is "effectful" or "supplier";
+            var demandedSupplier = toggle == "supplier";
+            var count = new BoundaryPort("count", "Count", PortType.Number,
+                new("count", "Count", PortType.Number, "17"));
+            var choose = new BoundaryPort("choose", "Choose", PortType.Boolean,
+                new("choose", "Choose", PortType.Boolean, "true"));
+            var child = new GraphData([
+                new("input", 0, 0, new(), Port: new("arrival", "Arrival", PortType.Files)),
+                new("count-files", 0, 0, new()),
+                new("input", 0, 0, new() { ["set-default"] = wiredToggle ? "true" : "false" }, Port: count),
+                toggle switch
+                {
+                    "dormant" => new("input", 0, 0, new() { ["set-default"] = "true" }, Port: choose),
+                    "effectful" or "supplier" => new("compare", 0, 0, new() { ["value"] = "0", ["right"] = "0", ["condition"] = "InputA == 0" }),
+                    _ => new("variable", 0, 0, new() { ["value"] = enabled ? "true" : "false" }, PortType.Boolean)
+                },
+                new("build-string", 0, 0, new() { ["value"] = "via-subnet-{InputA}", ["input-a"] = "0", ["input-a-type"] = "Number" }),
+                new("goto", 0, 0, new() { ["value"] = "source" }),
+                new("copy", 0, 0, new() { ["value"] = "unused" }),
+                new("output", 0, 0, new(), Port: new("result", "Result", PortType.Files)),
+                .. (effectfulToggle ? new SavedNode[] { new("copy", 0, 0, new() { ["value"] = "toggle-effect" }),
+                    new("count-files", 0, 0, new()) } : []),
+                .. (dormantEffect ? new SavedNode[] {
+                    new("compare", 0, 0, new() { ["value"] = "0", ["right"] = "0", ["condition"] = "InputA == 0" }),
+                    new("variable", 0, 0, new() { ["value"] = "false" }, PortType.Boolean) } : []),
+                .. (demandedSupplier ? new SavedNode[] { new("copy", 0, 0, new() { ["value"] = "unused" }) } : [])],
+                [new(0, 1, "port", "files"), new(1, 2, "value", "default-value"), new(2, 4, "port", "input-a"),
+                    new(4, 6, "value", "value"), new(5, 6, "files", "files"), new(0, 7, "port", "port"),
+                    .. (effectfulToggle ? new SavedLink[] { new(5, 8, "files", "files"), new(8, 9, "files", "files"),
+                        new(9, dormantEffect ? 10 : 3, "value", "value") } : []),
+                    .. (dormantEffect ? new SavedLink[] { new(10, 3, "value", "default-value"), new(11, 3, "value", "set-default") } : []),
+                    .. (demandedSupplier ? new SavedLink[] { new(0, 10, "port", "files"), new(4, 10, "value", "value") } : []),
+                    .. (wiredToggle ? new SavedLink[] { new(3, 2, dormantEffect ? "port" : "value", "set-default") } : [])]);
+            var bindings = new Dictionary<string, string> { ["count"] = "17" };
+            if (dormantEffect)
+                bindings["choose"] = "true";
+            var graph = new GraphData([
+                new("watch-folder", 0, 0, new() { ["value"] = "inbox" }),
+                new("subnet", 0, 0, bindings, Name: "Copy Files", Network: child),
+                new("copy", 0, 0, new() { ["value"] = "direct" })],
+                [new(0, 1, "files", "arrival"), new(0, 2, "files", "files")]);
+            graph.Validate();
+            var batch = new TaskCompletionSource<IReadOnlyDictionary<int, NodeResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var session = WatchWorkflow.RunAsync(graph, folder.FullName, folder.FullName,
+                () => File.WriteAllText(Path.Combine(inbox.FullName, "arrived.txt"), "arrival"), (results, _) =>
+                {
+                    if (results.TryGetValue(2, out var direct) && direct.Files.Count > 0)
+                        batch.TrySetResult(results);
+                }, stop.Token);
+            try
+            {
+                var results = await batch.Task.WaitAsync(stop.Token);
+                Assert.Equal("arrival", File.ReadAllText(Path.Combine(folder.FullName, "direct", "arrived.txt")));
+                Assert.Equal(demandedSupplier, Directory.Exists(Path.Combine(folder.FullName, "toggle-effect")));
+                Assert.False(File.Exists(Path.Combine(folder.FullName, "via-subnet-17", "static.txt")));
+                if (demandedSupplier)
+                    Assert.Equal("arrival", File.ReadAllText(Path.Combine(folder.FullName, "via-subnet-17", "arrived.txt")));
+                if (enabled)
+                {
+                    Assert.True(File.Exists(Path.Combine(folder.FullName, "via-subnet-1", "static.txt")),
+                        "The selected default should make the subnet copy run on arrival.");
+                    Assert.Equal("static", File.ReadAllText(Path.Combine(folder.FullName, "via-subnet-1", "static.txt")));
+                }
+                else
+                    Assert.False(results[1].Children!.ContainsKey(6));
+            }
+            finally
+            {
+                await stop.CancelAsync();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => session);
+            }
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
     [Fact]
     public void WatchPreviewUsesWiredSetDefaultOnAnIndependentBranch()
     {
@@ -132,6 +225,63 @@ public sealed class SubnetTests
             {
                 Assert.Equal(copied, Assert.Single(WorkflowRunner.Run(graph, folder.FullName, folder.FullName)[3].Files));
                 Assert.Equal("fixture", File.ReadAllText(copied));
+            }
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(PortType.Files, false, false)]
+    [InlineData(PortType.Files, true, false)]
+    [InlineData(PortType.FileGroups, true, false)]
+    [InlineData(PortType.Files, false, true)]
+    [InlineData(PortType.FileGroups, false, true)]
+    public void InputFileSnapshotKeepsItsReadEpoch(PortType type, bool wiredToggle, bool cliSnapshot)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var source = folder.CreateSubdirectory("source");
+            var replacement = Path.Combine(source.FullName, "after.txt");
+
+            File.WriteAllText(Path.Combine(source.FullName, "before.txt"), "fresh");
+            File.WriteAllText(replacement, "old");
+            var port = new BoundaryPort("source", "Source", type);
+            var input = new SavedNode("input", 0, 0, new() { ["set-default"] = "true", ["default-value"] = "source" }, Port: port);
+            if (cliSnapshot)
+            {
+                var snapshot = ProjectInputs.Parse(port, "source/after.txt", folder.FullName, cli: true);
+                Assert.Null(snapshot.Error);
+                input = input with { CliInput = snapshot };
+            }
+            var group = type == PortType.FileGroups;
+            var graph = new GraphData([
+                new("goto", 0, 0, new() { ["value"] = "source" }),
+                new("rename", 0, 0, new() { ["value"] = "^after$", ["replacement"] = "retired" }),
+                new("goto", 0, 0, new() { ["value"] = "source" }),
+                new("rename", 0, 0, new() { ["value"] = "^before$", ["replacement"] = "after" }),
+                input,
+                new("copy", 0, 0, new() { ["value"] = "out" }),
+                .. (group ? new SavedNode[] { new("select-group", 0, 0, new() { ["value"] = "Source" }) } : []),
+                .. (wiredToggle ? new SavedNode[] { new("variable", 0, 0, new() { ["value"] = "true" }, PortType.Boolean) } : [])],
+                [new(0, 1, "files", "files"), new(2, 3, "files", "files"),
+                    .. (group ? new SavedLink[] { new(4, 6, "port", "groups"), new(6, 5, "files", "files") }
+                        : [new(4, 5, "port", "files")]),
+                    .. (wiredToggle ? new SavedLink[] { new(group ? 7 : 6, 4, "value", "set-default") } : [])]);
+            var result = WorkflowRunner.Run(graph, folder.FullName, folder.FullName)[5];
+            Assert.Null(result.Error);
+            Assert.Equal("old", File.ReadAllText(Path.Combine(source.FullName, "retired.txt")));
+            Assert.Equal("fresh", File.ReadAllText(replacement));
+            var copied = Path.Combine(folder.FullName, "out", "after.txt");
+            if (cliSnapshot)
+            {
+                Assert.Empty(result.Files);
+                Assert.False(File.Exists(copied));
+            }
+            else
+            {
+                Assert.Contains(copied, result.Files);
+                Assert.Equal("fresh", File.ReadAllText(copied));
             }
         }
         finally { folder.Delete(recursive: true); }
@@ -814,8 +964,10 @@ public sealed class SubnetTests
         finally { folder.Delete(recursive: true); }
     }
 
-    [Fact]
-    public void MoveOnlyOutputsDestinationsWhoseOriginalWasRemoved()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MoveRetriesDoNotCopyReadOnlySources(bool renameOnCollision)
     {
         var folder = Directory.CreateTempSubdirectory("ndir-move-");
         try
@@ -832,27 +984,50 @@ public sealed class SubnetTests
             File.WriteAllText(Path.Combine(destination.FullName, "collision.txt"), "do not overwrite");
             var move = SubnetTemplate.Move();
             move.Parameters["destination"] = "out";
+            move.Parameters["rename-on-collision"] = renameOnCollision ? "true" : "false";
             var graph = new GraphData([new("goto", 0, 0, new() { ["value"] = "in" }), move],
                 [new(0, 1, "files", "source")]);
+            var project = Path.Combine(folder.FullName, "move.ndir");
+            ProjectFile.Save(project, graph, new(), folder.FullName);
+            var (saved, _, pathBase) = ProjectFile.Load(project);
             var output = Path.Combine(destination.FullName, "good.txt");
-            foreach (var preview in new[] { true, false })
+            var renamed = Path.Combine(destination.FullName, "collision - Copy.txt");
+            foreach (var (preview, retry) in new[] { (true, false), (false, false), (false, true) })
             {
-                var result = preview ? WorkflowRunner.Preview(graph, folder.FullName, folder.FullName)[1]
-                    : WorkflowRunner.Run(graph, folder.FullName, folder.FullName)[1];
-                Assert.Equal(output, Assert.Single(result.Files));
+                var result = preview ? WorkflowRunner.Preview(saved, folder.FullName, pathBase)[1]
+                    : WorkflowRunner.Run(saved, folder.FullName, pathBase)[1];
+                var expected = retry ? Array.Empty<string>() : renameOnCollision ? new[] { renamed, output } : new[] { output };
+                Assert.Equal(expected, result.Files.Order(StringComparer.Ordinal));
                 Assert.Equal(preview, File.Exists(good));
                 Assert.Equal(!preview, File.Exists(output));
-                Assert.True(File.Exists(readOnly));
-                Assert.Equal("keep me", File.ReadAllText(collision));
+                Assert.Equal("cannot remove", File.ReadAllText(readOnly));
+                Assert.True(File.GetAttributes(readOnly).HasFlag(FileAttributes.ReadOnly));
+                Assert.Equal(preview || !renameOnCollision, File.Exists(collision));
                 Assert.Equal("do not overwrite", File.ReadAllText(Path.Combine(destination.FullName, "collision.txt")));
+                var copy = result.Children![2];
+                Assert.Contains(copy.Effect!.Diagnostics, diagnostic => diagnostic.Reason.Contains("read-only"));
+                Assert.Equal(expected, copy.Files.Order(StringComparer.Ordinal));
+                if (preview)
+                    Assert.Equal(new[] { "collision.txt" }, Directory.EnumerateFileSystemEntries(destination.FullName).Select(Path.GetFileName));
+                else
+                {
+                    var expectedNames = renameOnCollision ? new[] { "collision - Copy.txt", "collision.txt", "good.txt" }
+                        : new[] { "collision.txt", "good.txt" };
+                    Assert.Equal(expectedNames, Directory.EnumerateFileSystemEntries(destination.FullName)
+                        .Select(Path.GetFileName).Order(StringComparer.Ordinal));
+                    Assert.Equal("move me", File.ReadAllText(output));
+                    Assert.Equal("keep me", File.ReadAllText(renameOnCollision ? renamed : collision));
+                }
             }
         }
         finally
         {
             var file = Path.Combine(folder.FullName, "in", "readonly.txt");
             if (File.Exists(file)) File.SetAttributes(file, FileAttributes.Normal);
-            var copy = Path.Combine(folder.FullName, "out", "readonly.txt");
-            if (File.Exists(copy)) File.SetAttributes(copy, FileAttributes.Normal);
+            var outputFolder = Path.Combine(folder.FullName, "out");
+            if (Directory.Exists(outputFolder))
+                foreach (var copy in Directory.EnumerateFiles(outputFolder, "readonly*.txt"))
+                    File.SetAttributes(copy, FileAttributes.Normal);
             folder.Delete(recursive: true);
         }
     }
@@ -907,10 +1082,16 @@ public sealed class SubnetTests
             var run = WorkflowRunner.Run(graph, folder.FullName, folder.FullName)[2];
             Assert.Equal(preview.Files, run.Files);
             Assert.Equal(readOnly, File.Exists(intermediate));
-            Assert.Equal("original", File.ReadAllText(destination));
             Assert.Equal("original", File.ReadAllText(source));
             if (readOnly)
-                Assert.Contains("writable ordinary file", Assert.Single(preview.Children![3].Effect!.Diagnostics).Reason);
+            {
+                Assert.Equal("original", File.ReadAllText(intermediate));
+                Assert.True(File.GetAttributes(intermediate).HasFlag(FileAttributes.ReadOnly));
+                Assert.False(Directory.Exists(Path.GetDirectoryName(destination)));
+                Assert.Contains("read-only", Assert.Single(preview.Children![2].Effect!.Diagnostics).Reason);
+            }
+            else
+                Assert.Equal("original", File.ReadAllText(destination));
         }
         finally
         {

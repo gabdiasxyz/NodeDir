@@ -12,6 +12,7 @@ internal static class RunToolNode
     private const string Original = "original", FileOutput = "file", FolderOutput = "folder";
     private const string StagedOutput = "StagedOutput";
     private const string StagedOutputFolder = "StagedOutputFolder";
+    private const string RelativeStagedOutput = "relative-staged-output";
     private const string InputPrefix = "Input";
 
     internal static NodeDefinition Definition { get; } = new(Id, Name,
@@ -19,13 +20,15 @@ internal static class RunToolNode
         "Direct commands can return files from a new file or folder at an absolute Output Path. Pass that path to the command separately, " +
         "or use a standalone {StagedOutput} for File or {StagedOutputFolder} for Folder. The tool writes to a temporary location; " +
         "on success NodeDir publishes to a new Output Path without overwriting or retriggering the same Watch session. This does not sandbox the tool. " +
+        "Relative Staged Output runs in the private staging directory and passes only the staged filename for {StagedOutput}. " +
         "Batch runs a direct command once, expanding each standalone {FilesIn} to one argument per current file in selection order. Other arguments and Output Path use scalar values or the first eligible row. " +
         "If a tool starts but needs administrator privileges for its work, use Open with Administrator Privileges before running the project.",
         PortType.Files, PortType.Files, [new(Expression, "Expression", PortType.String, "", Connectable: false, Multiline: true),
             new(UseShell, "Use Shell", PortType.Boolean, "false", Connectable: false, Optional: true),
             new(OutputKind, "Output Kind", PortType.String, Original, Connectable: false, Choices: [Original, FileOutput, FolderOutput], Optional: true),
             new(OutputPath, "Output Path", PortType.String, "", AcceptsSeries: true, Optional: true),
-            new(Batch, "Batch", PortType.Boolean, "false", Optional: true)],
+            new(Batch, "Batch", PortType.Boolean, "false", Optional: true),
+            new(RelativeStagedOutput, "Relative Staged Output", PortType.Boolean, "false", Connectable: false, Optional: true)],
         Evaluate, HasEffects: true, FileInputLabel: "Files In", PrimaryOutput: new(NodeDefinition.FilesPort, "Files", PortType.Files))
     {
         AdditionalParameters = BuildStringNode.DynamicParameters,
@@ -73,6 +76,7 @@ internal static class RunToolNode
         var permission = context.RunTool ?? throw new IOException("Run Tool requires explicit approval before Run.");
         var batch = context.Value(Batch) == "true";
         var useShell = context.Value(UseShell) == "true";
+        var relativeStagedOutput = context.Value(RelativeStagedOutput) == "true";
         if ((!returnsOriginals || batch) && useShell)
             return new([], "Run Tool requires a direct command for Batch or new outputs; disable Use Shell.");
         var shell = useShell ? ReadShell(expression, context.ValueTypes.ContainsKey) : null;
@@ -101,6 +105,9 @@ internal static class RunToolNode
             if (batch && (!command.Arguments.Any(IsFilesArgument) || command.Arguments.Any(argument => !IsFilesArgument(argument) && argument.Any(IsFilesReference))))
                 return new([], "Run Tool Batch requires standalone {FilesIn} arguments; do not embed {FilesIn} in an argument.");
         }
+        if (relativeStagedOutput && (!stageOutput || outputKind != FileOutput))
+            return new([], "Relative Staged Output requires {StagedOutput} with Output Kind set to file.");
+
         var selected = new List<int>();
         var outputs = new List<(string Path, string Root)>();
         var diagnostics = new List<NodeDiagnostic>();
@@ -166,7 +173,7 @@ internal static class RunToolNode
                 var exitCode = shell is not null
                     ? permission.RunShell(shell, path, Value, context.PathBase, context.ToolExecution, context.CancellationToken)
                     : permission.Run(DirectStart(executable!, command!, path, ordinal, Value,
-                        batchRows?.Select(index => input.Files[index]), staging?.OutputPath),
+                        batchRows?.Select(index => input.Files[index]), staging?.OutputPath, relativeStagedOutput),
                         context.ToolExecution, context.CancellationToken);
                 if (exitCode != 0)
                     throw new IOException($"Tool exited with exit code {exitCode}.");
@@ -321,15 +328,15 @@ internal static class RunToolNode
         parts is [var part] && IsReference(part, reference);
 
     private static ProcessStartInfo DirectStart(string executable, Command command, string path, int ordinal, Func<string, string?> value,
-        IEnumerable<string>? batchPaths, string? stagedPath)
+        IEnumerable<string>? batchPaths, string? stagedPath, bool relativeStagedOutput)
     {
-        var start = StartInfo(executable, Path.GetDirectoryName(executable)!);
+        var start = StartInfo(executable, Path.GetDirectoryName(relativeStagedOutput ? stagedPath : executable)!);
         var remaining = 30_000;
         foreach (var argument in command.Arguments)
         {
             if (stagedPath is not null && (IsStandaloneReference(argument, StagedOutput) || IsStandaloneReference(argument, StagedOutputFolder)))
             {
-                AddArgument(stagedPath);
+                AddArgument(relativeStagedOutput ? Path.GetFileName(stagedPath) : stagedPath);
                 continue;
             }
             if (batchPaths is not null && IsFilesArgument(argument))

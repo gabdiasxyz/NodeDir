@@ -7,11 +7,119 @@ internal sealed partial class WorkflowEvaluation
     private Dictionary<int, NodeResult> RunConditional(Scope network, Predicate<int>? includeRoot = null)
     {
         foreach (var terminal in network.Terminals)
-            if ((network.EventNodes is null || network.EventNodes.Contains(terminal)) && includeRoot?.Invoke(terminal) != false)
+            if ((network.EventNodes is null || network.EventNodes.Contains(terminal)) && includeRoot?.Invoke(terminal) != false &&
+                CanDemandArrivalTerminal(network, terminal))
                 Resolve(new(network, terminal));
         Finish(network);
         return network.Results;
     }
+
+    private bool CanDemandArrivalTerminal(Scope scope, int terminal) => scope.EventNodes is null ||
+        HasArrivalSource(new(scope, terminal));
+
+    private bool HasArrivalSource(Request terminal)
+    {
+        // EventNodes is an over-approximation. In particular it cannot know which
+        // binding a wired Set Default selects. Trace event ownership separately
+        // from activation: a static Input may still be needed by another terminal.
+        var pending = new Stack<(Request Source, Request? CheckToggle)>();
+        var seen = new HashSet<Request>();
+        Push(terminal);
+        while (pending.TryPop(out var frame))
+        {
+            token.ThrowIfCancellationRequested();
+            var (source, checkToggle) = frame;
+            var (scope, index, port, _) = source;
+            var data = scope.Plan.Nodes[index];
+            if (checkToggle is { } toggle)
+            {
+                var gate = toggle with { Kind = RequestKind.Gate };
+                // A static effect is not authorized just to discover whether a
+                // fallback is watched. A previously demanded value may be reused.
+                if (MayExecuteEffect(gate, probeArrival: true))
+                    continue;
+                Resolve(gate);
+                if (gate.Active && !gate.Uncertain)
+                {
+                    if (MayExecuteEffect(toggle, probeArrival: true))
+                        continue;
+                    Resolve(toggle);
+                }
+                if (ArrivalToggleIsUncertain(toggle))
+                {
+                    // Keep possible arrival routes so the normal Preview gate can
+                    // defer, rather than treating an inspection-only value as a choice.
+                    PushInputBinding(scope, index, false);
+                    PushInputBinding(scope, index, true);
+                }
+                else if (TryReadArrivalToggle(toggle, out var enabled))
+                    PushInputBinding(scope, index, enabled);
+                continue;
+            }
+            if (scope.EventNodes?.Contains(index) != true || !seen.Add(source) ||
+                scope.KnownInactive(index, port ?? NodeGate))
+                continue;
+            if (scope.WatchTrigger == index)
+                return true;
+
+            if (data.Node.Kind == GraphPorts.Input)
+            {
+                if (data.Node.CliInput is not null)
+                    continue;
+                if (scope.ParentSource(data.Node.Port!.Id) is { } incoming)
+                    Push(incoming);
+                else if (scope.Source(index, InputNode.SetDefault) is { } wired)
+                {
+                    pending.Push((source, wired));
+                    Push(wired); // The toggle can itself depend on the arrival.
+                }
+                else
+                    PushInputBinding(scope, index, data.Node.Parameters.GetValueOrDefault(InputNode.SetDefault) == "true");
+            }
+            else if (port is not null && data.Child is not null)
+            {
+                var child = scope.Child(index);
+                Push(new(child, child.OutputNodes[port]));
+            }
+            else if (scope.IsIterationSeed(index))
+                return true; // This event-reachable iteration has already been entered and seeded.
+            else
+            {
+                if (scope.OwnsLoopOut(index) is { } loop)
+                    foreach (var member in loop.Members)
+                        Push(new(scope, member));
+                foreach (var input in data.Inputs)
+                    if (scope.Source(index, input.Id) is { } upstream)
+                        Push(upstream);
+            }
+        }
+        return false;
+
+        void Push(Request source) => pending.Push((source, null));
+
+        void PushInputBinding(Scope scope, int index, bool enabled)
+        {
+            if (enabled)
+            {
+                if (scope.Source(index, InputNode.DefaultValue) is { } fallback)
+                    Push(fallback);
+            }
+            else
+                foreach (var (_, binding) in scope.ParentParameterSources(scope.Plan.Nodes[index].Node.Port!.Id))
+                    Push(binding);
+        }
+    }
+
+    private static bool TryReadArrivalToggle(Request toggle, out bool enabled)
+    {
+        enabled = false;
+        return !toggle.Active || toggle.Signal.Result is { Error: null, Series: null, IsInactive: false, Scalar: { } scalar } &&
+            bool.TryParse(scalar, out enabled);
+    }
+
+    private static bool ArrivalToggleIsUncertain(Request toggle) =>
+        (toggle with { Kind = RequestKind.Gate }).Uncertain || toggle.Active &&
+        toggle.Signal.Result is { HasLocalPreviewValues: true } or { PreviewDeferred: true };
 
     private IReadOnlyDictionary<int, NodeResult> PreviewWatchEvents(GraphData graph, Plan plan, int[] triggers, bool hasRouting, Plan watchPaths)
     {
@@ -409,7 +517,8 @@ internal sealed partial class WorkflowEvaluation
                     var right = selections[1].Source.Activation;
                     if ((left == false || right == false) && scope.EventNodes?.Contains(index) == true &&
                         !selections.Any(input => input.Source.Activation != false &&
-                            input.Source.Scope.EventNodes?.Contains(input.Source.Node) == true))
+                            input.Source.Scope.EventNodes?.Contains(input.Source.Node) == true &&
+                            (probeOnly || HasArrivalSource(input.Source with { Kind = RequestKind.Value }))))
                     {
                         // Forwarding one selection ignores Operation. A trigger wired only
                         // to that unused parameter cannot activate a static selection.
@@ -460,30 +569,42 @@ internal sealed partial class WorkflowEvaluation
         !(source.Scope.ProbeGates.TryGetValue((source.Node, source.Port!), out var known) && known.HasValue) &&
         MayExecuteEffect(source);
 
-    private bool MayExecuteEffect(Request request, bool unresolvedOnly = false)
+    private bool MayExecuteEffect(Request request, bool unresolvedOnly = false, bool probeArrival = false)
     {
-        Dictionary<Request, bool>? unresolved = unresolvedOnly ? [] : null;
+        Dictionary<Request, bool>? unresolved = unresolvedOnly || probeArrival ? [] : null;
         Dictionary<Request, bool> Cache(Request entry) => unresolved ?? entry.Scope.EffectDependencies;
-        // Walk without evaluating operators. Memoize by scope, node and request kind
-        // so this also works for deep or heavily shared graphs.
-        var pending = new Stack<(Request Request, Request[]? Dependencies)>();
-        pending.Push((request, null));
+        // Memoize by scope, node and kind. For an arrival probe, check dependencies
+        // in order so a checked, effect-free selector can narrow the remaining walk.
+        var pending = new Stack<(Request Request, IEnumerator<Request>? Dependencies, Request? Awaiting)>();
+        pending.Push((request, null, null));
         while (pending.TryPop(out var frame))
         {
             token.ThrowIfCancellationRequested();
             var current = frame.Request;
             var cache = Cache(current);
+            if (frame.Dependencies is { } dependencies)
+            {
+                var hasEffect = frame.Awaiting is { } checkedDependency && Cache(checkedDependency)[checkedDependency];
+                if (hasEffect || !dependencies.MoveNext())
+                {
+                    dependencies.Dispose();
+                    cache.Add(current, hasEffect);
+                }
+                else
+                {
+                    var next = dependencies.Current;
+                    pending.Push((current, dependencies, next));
+                    if (!Cache(next).ContainsKey(next))
+                        pending.Push((next, null, null));
+                }
+                continue;
+            }
             if (cache.ContainsKey(current))
                 continue;
-            if (unresolvedOnly && (current.Kind == RequestKind.Value ? current.Scope.HasValue(current.Node, current.Port)
+            if (unresolved is not null && (current.Kind == RequestKind.Value ? current.Scope.HasValue(current.Node, current.Port)
                 : current.Scope.IsGateResolved(current.Node, current.Port!, current.Kind == RequestKind.Probe)))
             {
                 cache.Add(current, false);
-                continue;
-            }
-            if (frame.Dependencies is { } dependencies)
-            {
-                cache.Add(current, dependencies.Any(dependency => Cache(dependency)[dependency]));
                 continue;
             }
             var data = current.Scope.Plan.Nodes[current.Node];
@@ -493,16 +614,12 @@ internal sealed partial class WorkflowEvaluation
                 cache.Add(current, true);
                 continue;
             }
-            var next = EffectDependencies(current).ToArray();
-            pending.Push((current, next));
-            foreach (var dependency in next)
-                if (!Cache(dependency).ContainsKey(dependency))
-                    pending.Push((dependency, null));
+            pending.Push((current, EffectDependencies(current, probeArrival).GetEnumerator(), null));
         }
         return Cache(request)[request];
     }
 
-    private IEnumerable<Request> EffectDependencies(Request request)
+    private IEnumerable<Request> EffectDependencies(Request request, bool probeArrival = false)
     {
         if (request.StartupExport is { } export)
         {
@@ -540,6 +657,33 @@ internal sealed partial class WorkflowEvaluation
         if (data.Node.Kind == GraphPorts.Input)
         {
             if (data.Node.CliInput is not null) yield break;
+            if (probeArrival && scope.ParentSource(data.Node.Port!.Id) is null)
+            {
+                var enabled = data.Node.Parameters.GetValueOrDefault(InputNode.SetDefault) == "true";
+                if (scope.Source(index, InputNode.SetDefault) is { } selector)
+                {
+                    // Advance only after the yielded request is proven safe or already resolved.
+                    var gate = selector with { Kind = RequestKind.Gate };
+                    yield return gate;
+                    Resolve(gate);
+                    if (gate.Active && !gate.Uncertain)
+                    {
+                        yield return selector;
+                        Resolve(selector);
+                    }
+                    if (ArrivalToggleIsUncertain(selector) || !TryReadArrivalToggle(selector, out enabled))
+                        yield break;
+                }
+                if (enabled)
+                {
+                    if (scope.Source(index, InputNode.DefaultValue) is { } selectedFallback)
+                        yield return selectedFallback with { Kind = kind };
+                }
+                else
+                    foreach (var (_, binding) in scope.ParentParameterSources(data.Node.Port.Id))
+                        yield return binding with { Kind = kind };
+                yield break;
+            }
             foreach (var (_, external) in scope.ParentParameterSources(data.Node.Port!.Id))
                 yield return external with { Kind = kind };
             if (scope.ParentSource(data.Node.Port.Id) is null)
@@ -692,7 +836,9 @@ internal sealed partial class WorkflowEvaluation
                 yield return new(child, child.OutputNodes[output]);
             else
                 foreach (var terminal in child.DemandedTerminals(output))
-                    yield return new(child, terminal);
+                    if ((output is not null && child.Plan.Nodes[terminal].Node.Kind == GraphPorts.Output) ||
+                        CanDemandArrivalTerminal(child, terminal))
+                        yield return new(child, terminal);
             if (output is not null)
                 scope.Values.Add((index, output), child.Exports[output]);
             scope.OpenSubnets.Add(index);
@@ -951,6 +1097,7 @@ internal sealed partial class WorkflowEvaluation
 
         public Plan Plan { get; } = plan;
         public Scope? Parent { get; } = parent;
+        public Scope? Outer { get; } = outer;
         public int ParentIndex { get; } = parentIndex;
         public string ReportPrefix { get; } = parent is null ? reportPrefix
             : parent.ReportPrefix + RunReport.NodeLabel(parent.Plan.Nodes[parentIndex].Definition.Name, parentIndex) + " / ";
@@ -995,7 +1142,7 @@ internal sealed partial class WorkflowEvaluation
         public Scope Child(int index) => Children.TryGetValue(index, out var child) ? child
             : Children[index] = new(Plan.Nodes[index].Child!, this, index, basis: basis?.Children.GetValueOrDefault(index));
         public Request? Source(int index, string port) => Plan.Links.TryGetValue((index, port), out var link)
-            ? new(Iteration is null || Iteration.Members.Contains(link.From) ? this : outer!, link.From, link.Source) : null;
+            ? new(Iteration is null || Iteration.Members.Contains(link.From) ? this : Outer!, link.From, link.Source) : null;
         public Request? ParentSource(string port) => Parent?.Source(ParentIndex, port);
         public IEnumerable<(string Id, Request Source)> ParentParameterSources(string port) => Parent is { } enclosing
             ? ParameterSources(enclosing, ParentIndex, port) : [];

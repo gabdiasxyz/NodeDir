@@ -38,6 +38,134 @@ public sealed class ImageTemplateTests
         finally { folder.Delete(recursive: true); }
     }
 
+    [MagickTheory]
+    [InlineData("strip-image-metadata", "8x6", "gif", 7, 19)]
+    [InlineData("compress-image", "8x6", "gif", 7, 19)]
+    [InlineData("resize-image", "4x3", "gif", 7, 19)]
+    [InlineData("resize-image", "4x3", "webp", 70, 190)]
+    public void SameFormatImageTemplatesPreserveAnimation(string id, string dimensions, string extension,
+        int firstDelay, int secondDelay)
+    {
+        var magick = RunToolNode.ResolveExecutable("magick.exe");
+        var folder = Directory.CreateTempSubdirectory("ndir-animation-");
+        try
+        {
+            var input = folder.CreateSubdirectory("input").FullName;
+            var output = folder.CreateSubdirectory("output %d %[name]").FullName;
+            var source = Path.Combine(input, $"anim %02d.{extension}");
+            var fixture = Path.Combine(folder.FullName, "fixture.gif");
+            // The second frame covers only the bottom-right quarter of the logical canvas.
+            Magick(magick, "-size", "8x6", "-delay", "7", "xc:red", "-delay", "19",
+                "(", "+page", "-size", "4x3", "xc:blue", "-set", "page", "+4+3", ")",
+                "-loop", "3", "-set", "comment", "fixture metadata", fixture);
+            var unsupported = Path.Combine(input, "multiframe.jpg");
+            File.Copy(fixture, unsupported);
+            var unsupportedOriginal = File.ReadAllBytes(unsupported);
+            if (extension == "gif")
+                File.Move(fixture, source);
+            else
+            {
+                var webpFixture = Path.ChangeExtension(fixture, ".webp");
+                Magick(magick, fixture, "-coalesce", webpFixture);
+                File.Move(webpFixture, source);
+            }
+            var original = File.ReadAllBytes(source);
+            var template = SubnetTemplate.Instantiate("template:" + id);
+            template.Parameters["output-folder"] = output;
+            if (id == "resize-image")
+            {
+                template.Parameters["width"] = "4";
+                template.Parameters["height"] = "4";
+            }
+            var graph = new GraphData([new("goto", 0, 0, new() { ["value"] = input }), template],
+                [new(0, 1, "files", "files")]);
+            var projectPath = Path.Combine(folder.FullName, "animation.ndir");
+            ProjectFile.Save(projectPath, graph, new(), folder.FullName);
+            var project = ProjectFile.Load(projectPath);
+            var launches = 0;
+            var authorization = new RunToolAuthorization([magick], (_, _, _) => { },
+                start => { launches++; return Process.Start(start); });
+
+            var existingFiles = Directory.GetFiles(folder.FullName, "*", SearchOption.AllDirectories);
+            var derivatives = Run().Ports["files"].Files;
+            var derivative = Assert.Single(derivatives,
+                path => path.EndsWith($"-{id}-anim %02d.{extension}", StringComparison.Ordinal));
+            Assert.Equal($"0:{firstDelay}:{dimensions}:1,0;1:{secondDelay}:{dimensions}:1,1;",
+                Magick(magick, derivative, "-coalesce", "-format",
+                    "%s:%T:%wx%h:%[fx:round(p{0,0}.r)],%[fx:round(p{w-1,h-1}.b)];", "info:"));
+            if (extension == "gif")
+                Assert.Contains("Iterations: 3", Magick(magick, "identify", "-verbose", derivative), StringComparison.Ordinal);
+            if (id == "strip-image-metadata")
+                Assert.Empty(Magick(magick, "identify", "-format", "%c", derivative));
+            Assert.Equal([derivative], derivatives);
+            Assert.Equal([derivative], Directory.GetFileSystemEntries(output));
+            Assert.Equal(existingFiles.Append(derivative).Order(),
+                Directory.GetFiles(folder.FullName, "*", SearchOption.AllDirectories).Order());
+
+            byte[] sentinel = [0x31, 0x75, 0xCD];
+            File.WriteAllBytes(derivative, sentinel);
+            Assert.Empty(Run().Ports["files"].Files);
+            Assert.Equal(3, launches);
+            Assert.Equal(sentinel, File.ReadAllBytes(derivative));
+            Assert.Equal([derivative], Directory.GetFileSystemEntries(output));
+            Assert.Equal(original, File.ReadAllBytes(source));
+            Assert.Equal(unsupportedOriginal, File.ReadAllBytes(unsupported));
+
+            NodeResult Run() => WorkflowRunner.Run(project.Graph, project.Folder, project.Folder,
+                runTool: authorization)[1];
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [MagickTheory]
+    [InlineData("compress-image")]
+    [InlineData("resize-image")]
+    [InlineData("strip-image-metadata")]
+    public void FailedImageWriteLeavesDestinationFreeForRetry(string id)
+    {
+        var magick = RunToolNode.ResolveExecutable("magick.exe");
+        var folder = Directory.CreateTempSubdirectory("ndir-failed-image-");
+        try
+        {
+            var input = folder.CreateSubdirectory("input").FullName;
+            var output = folder.CreateSubdirectory("output %d %[name]").FullName;
+            var source = Path.Combine(input, "still %02d.png");
+            var fixture = Path.Combine(folder.FullName, "fixture.png");
+            Magick(magick, "-size", "8x6", "xc:red", fixture);
+            File.Move(fixture, source);
+            var template = SubnetTemplate.Instantiate("template:" + id);
+            template.Parameters["output-folder"] = output;
+            var graph = new GraphData([new("goto", 0, 0, new() { ["value"] = input }), template],
+                [new(0, 1, "files", "files")]);
+            var messages = new List<string>();
+            var failAfterWrite = new RunToolAuthorization([magick], (text, _, _) => { lock (messages) messages.Add(text); },
+                start =>
+                {
+                    // Turn the final operand into a real ImageMagick write, followed by a forced failure.
+                    start.ArgumentList.Insert(start.ArgumentList.Count - 1, "-write");
+                    start.ArgumentList.Add("-print");
+                    start.ArgumentList.Add("fixture reached end of write\n");
+                    start.ArgumentList.Add("-not-a-real-option");
+                    start.ArgumentList.Add("null:");
+                    return Process.Start(start);
+                });
+
+            Assert.Empty(Run(failAfterWrite).Ports["files"].Files);
+            Assert.Contains(messages, text => text.Contains("fixture reached end of write", StringComparison.Ordinal));
+            Assert.Contains(messages, text => text.Contains("-not-a-real-option", StringComparison.Ordinal));
+            Assert.Empty(Directory.GetFileSystemEntries(output));
+
+            var derivative = Assert.Single(Run(new RunToolAuthorization([magick])).Ports["files"].Files);
+            Assert.EndsWith($"-{id}-still %02d.png", derivative, StringComparison.Ordinal);
+            Assert.Equal([derivative], Directory.GetFileSystemEntries(output));
+            Assert.Equal("PNG", Magick(magick, "identify", "-format", "%m", derivative));
+
+            NodeResult Run(RunToolAuthorization authorization) =>
+                WorkflowRunner.Run(graph, folder.FullName, folder.FullName, runTool: authorization)[1];
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
     private static string Magick(string executable, params string[] arguments)
     {
         var start = new ProcessStartInfo(executable)
@@ -74,6 +202,9 @@ public sealed class ImageTemplateTests
 
     [MagickTheory]
     [InlineData("resize-image", "PNG:4x3", "width=4", "height=4")]
+    [InlineData("resize-image", "GIF:4x3", "width=4", "height=4")]
+    [InlineData("compress-image", "JPEG:8x6", "quality=38")]
+    [InlineData("strip-image-metadata", "PNG:8x6")]
     public void ManualRunWritesDistinctImagesWithoutChangingSources(string id, string expected, params string[] settings)
     {
         var magick = RunToolNode.ResolveExecutable("magick.exe");
@@ -82,14 +213,17 @@ public sealed class ImageTemplateTests
         {
             var input = folder.CreateSubdirectory("input").FullName;
             var output = folder.CreateSubdirectory("output %d café").FullName;
-            var extension = id == "compress-image" ? ".jpg" : ".png";
+            var extension = expected.Split(':')[0] switch { "JPEG" => ".jpg", "GIF" => ".gif", _ => ".png" };
             var filenames = new[] { "a café “image”" + extension, "b—image" + extension };
             var originals = filenames.Select(name => Path.Combine(input, name)).ToArray();
+            string[] page = id == "resize-image" ? ["-set", "page", "16x8+4+2"] : [];
             foreach (var path in originals)
-                Magick(magick, "-size", "8x6", "xc:blue", "-fill", "red", "-draw", "rectangle 0,0 1,5",
+                Magick(magick, ["-size", "8x6", "xc:blue", "-fill", "red", "-draw", "rectangle 0,0 1,5",
                     "-fill", "lime", "-draw", "rectangle 2,1 6,1", "-fill", "yellow", "-draw", "point 0,0",
                     "-fill", "#4080c0", "-draw", "point 7,1",
-                    "-set", "comment", "private fixture comment", "-quality", "95", path);
+                    "-set", "comment", "private fixture comment", "-quality", "95", .. page, path]);
+            if (extension == ".gif")
+                Assert.Equal("1:8x6:16x8+4+2", Magick(magick, "identify", "-format", "%n:%wx%h:%g", originals[0]));
             var sourceBytes = originals.Select(File.ReadAllBytes).ToArray();
             var template = SubnetTemplate.Instantiate("template:" + id);
             template.Parameters["output-folder"] = output;
@@ -126,8 +260,7 @@ public sealed class ImageTemplateTests
             };
             for (var i = 0; i < originals.Length; i++)
             {
-                Assert.Equal(originals[i], started[i][0]);
-                Assert.Equal(derivatives[i], Path.GetFullPath(started[i][^1]));
+                Assert.Contains(originals[i], started[i]);
                 Assert.EndsWith("-" + id + "-" + Path.GetFileNameWithoutExtension(filenames[i]) + derivativeExtension,
                     Path.GetFileName(derivatives[i]), StringComparison.Ordinal);
                 Assert.Equal(sourceBytes[i], File.ReadAllBytes(originals[i]));

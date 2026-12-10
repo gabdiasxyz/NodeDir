@@ -26,17 +26,7 @@ internal static class ProjectArguments
     private static GraphData? ExportedSubnet(GraphData graph) =>
         graph is { Nodes: [{ Kind: GraphPorts.Subnet, Network: { } child }], Links.Length: 0 } ? child : null;
 
-    internal static void ValidateNames(GraphData graph)
-    {
-        var interfaceGraph = ExportedSubnet(graph) ?? graph;
-        var names = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var node in interfaceGraph.Nodes.Where(node => node.Kind == GraphPorts.Input))
-        {
-            var label = node.Port!.Label;
-            if (ProjectInputs.Name(label) is not { Length: > 0 } name || !names.Add(name))
-                throw new InvalidDataException($"Input '{label}' has an empty or duplicate CLI parameter name.");
-        }
-    }
+    internal static void ValidateNames(GraphData graph) => ProjectParameterNames.ValidateInterface(ExportedSubnet(graph) ?? graph);
 
     internal static GraphData Bind(GraphData graph, string folder, IReadOnlyDictionary<string, string> values)
     {

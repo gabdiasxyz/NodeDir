@@ -27,7 +27,8 @@ public static class FileCopy
         Predicate<string>? isCurrent, string pathBase, bool captureProvenance = false, IReadOnlySet<string>? plannedSources = null,
         bool preserveRelativePaths = false, IReadOnlyList<string?>? sourceRoots = null,
         Action<string>? checkWatchDestination = null, IReadOnlyList<PlaceholderFile?>? placeholders = null, Func<int, string, bool>? isCurrentRow = null,
-        bool renameOnCollision = false, DebugFileJournal? journal = null, Func<int, string>? rowFolder = null)
+        bool renameOnCollision = false, DebugFileJournal? journal = null, Func<int, string>? rowFolder = null,
+        bool requireWritableSource = false)
     {
         token.ThrowIfCancellationRequested();
         var syntheticOnly = reservations is not null && files.Count > 0 && placeholders?.All(sample => sample is not null) == true;
@@ -77,7 +78,7 @@ public static class FileCopy
                 }
                 FileIdentity.CopyWitness? witness = null;
                 FileAttributes? attributes = null;
-                if ((reservations is not null && captureProvenance) || preserveRelativePaths)
+                if ((reservations is not null && captureProvenance) || preserveRelativePaths || requireWritableSource)
                 {
                     var key = verifiedSource ?? VerifiedSource(source);
                     if (reservations is not null && plannedSources?.Contains(source) == true)
@@ -88,6 +89,14 @@ public static class FileCopy
                         if (attributes is null || (attributes.Value & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
                             throw new IOException("The source is not an ordinary file.");
                     }
+                }
+                // Move cannot remove a read-only source. Reject it before claiming a collision name or publishing a copy.
+                if (requireWritableSource)
+                {
+                    var sourceAttributes = attributes ?? throw new PreviewDeferredException(
+                        "The planned file's attributes are unknown. Use Run to see whether it can be moved.");
+                    if (sourceAttributes.HasFlag(FileAttributes.ReadOnly))
+                        throw new IOException("Move cannot remove a read-only source. The file was not copied.");
                 }
                 // With preserved paths, use the verified spelling for physical I/O but retain the user's root in outputs.
                 var physicalFolder = preserveRelativePaths || checkWatchDestination is not null ? targetKey : targetFolder;
@@ -101,7 +110,8 @@ public static class FileCopy
                     copied = reservations is not null
                         ? reservations.TryReserveUnoccupied(destination, targetFolder, targetKey, attributes)
                         : FileSafety.ReadAttributes(target) is null &&
-                          TryCopyWithoutOverwrite(verifiedSource ?? source, target, physicalFolder, token, capturesWitnesses, out witness, journal);
+                          TryCopyWithoutOverwrite(verifiedSource ?? source, target, physicalFolder, token, capturesWitnesses,
+                              out witness, journal, requireWritableSource);
                     if (copied || !renameOnCollision)
                         break;
                     witness = null;
@@ -201,7 +211,7 @@ public static class FileCopy
     }
 
     private static bool TryCopyWithoutOverwrite(string source, string destination, string folder, CancellationToken token,
-        bool captureWitness, out FileIdentity.CopyWitness? witness, DebugFileJournal? journal)
+        bool captureWitness, out FileIdentity.CopyWitness? witness, DebugFileJournal? journal, bool requireWritableSource)
     {
         witness = null;
         if (captureWitness)
@@ -209,7 +219,7 @@ public static class FileCopy
         using var sourceParent = journal?.VerifyParent(source);
         journal?.VerifyCopySource(source);
         using var stable = captureWitness ? FileIdentity.OpenStable(source) : null;
-        var sourceWitness = stable is not null ? FileIdentity.Read(stable) : default;
+        var sourceWitness = stable is not null ? FileIdentity.Read(stable, allowReadOnly: !requireWritableSource) : default;
         if (journal is null) Directory.CreateDirectory(folder);
         else journal.CreateFolders(folder, journal.CopyCost(destination));
         using var targetParent = journal?.VerifyParent(destination);
@@ -254,9 +264,11 @@ internal static class CopyNode
     private const string CopiedSources = "copied-sources";
     private static readonly NodeParameter PreserveRelativePaths = new("preserve-relative-paths", "Preserve Relative Paths", PortType.Boolean, "false", Optional: true);
     private static readonly NodeParameter RenameOnCollision = new("rename-on-collision", "Rename on Collision", PortType.Boolean, "false", Optional: true);
+    private static readonly NodeParameter RequireWritableSource = new("require-writable-source", "Require Writable Source",
+        PortType.Boolean, "false", Connectable: false, Optional: true);
     public static NodeDefinition Definition { get; } = new("copy", "Copy", "Copy selected files on Run, optionally keeping paths relative to their source folders",
         PortType.Files, PortType.Files, [new("value", "DESTINATION FOLDER", PortType.String, "", IsFolder: true),
-            PreserveRelativePaths, RenameOnCollision], Evaluate, HasEffects: true,
+            PreserveRelativePaths, RenameOnCollision, RequireWritableSource], Evaluate, HasEffects: true,
         ExtraOutputs: [new(CopiedSources, "Copied sources", PortType.Files)]);
 
     private static NodeResult Evaluate(NodeContext context)
@@ -271,7 +283,8 @@ internal static class CopyNode
             preserveRelativePaths: context.Value(PreserveRelativePaths) == "true", sourceRoots: input.FileRoots,
             checkWatchDestination: context.CheckWatchDestination, placeholders: input.Placeholders, isCurrentRow: (row, path) => context.IsCurrentFile(row, path),
             renameOnCollision: context.Value(RenameOnCollision) == "true", journal: context.Journal,
-            rowFolder: context.HasSequence("value") ? number => FileEntryKeys.TrimFolderOperand(context.Value("value", number)) : null);
+            rowFolder: context.HasSequence("value") ? number => FileEntryKeys.TrimFolderOperand(context.Value("value", number)) : null,
+            requireWritableSource: context.Value(RequireWritableSource) == "true");
         var preview = context.Preview is not null;
         var destinations = batch.Occurrences.Select(copy => (Copy: copy,
             Preview: preview ? new PreviewFileOccurrence() : null,
