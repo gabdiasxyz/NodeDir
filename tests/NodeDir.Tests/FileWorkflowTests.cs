@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading.Channels;
 using NodeDir.Core;
 
@@ -1275,6 +1277,102 @@ public class FileWorkflowTests
         Assert.False(File.Exists(original));
         Assert.Equal("notes.txt", File.ReadAllText(backup));
     }
+
+    [Fact]
+    public void RenameThenCopyPreviewsTheSameLiteralTildeNameAsRun()
+    {
+        using var fixture = new FolderFixture();
+        var source = fixture.File("source", "draft.txt");
+        var renamed = Path.Combine(fixture.Root, "source", "draft~final.txt");
+        var copy = Path.Combine(fixture.Root, "out", "draft~final.txt");
+        var graph = new GraphData([Node("goto", "source"),
+            new("rename", 0, 0, new() { ["value"] = "^draft$", ["replacement"] = "draft~final" }),
+            Node("copy", "out")], [new(0, 1, "files", "files"), new(1, 2, "files", "files")]);
+
+        Verify(WorkflowRunner.Preview(graph, fixture.Root, fixture.Root));
+        Assert.Equal(source, Assert.Single(Directory.GetFiles(Path.GetDirectoryName(source)!)));
+        Assert.Equal("draft.txt", File.ReadAllText(source));
+        Assert.False(Directory.Exists(Path.GetDirectoryName(copy)!));
+
+        Verify(WorkflowRunner.Run(graph, fixture.Root, fixture.Root));
+        Assert.Equal(renamed, Assert.Single(Directory.GetFiles(Path.GetDirectoryName(source)!)));
+        Assert.Equal(copy, Assert.Single(Directory.GetFiles(Path.GetDirectoryName(copy)!)));
+        Assert.Equal("draft.txt", File.ReadAllText(renamed));
+        Assert.Equal("draft.txt", File.ReadAllText(copy));
+
+        void Verify(IReadOnlyDictionary<int, NodeResult> results)
+        {
+            foreach (var (node, path) in new[] { (1, renamed), (2, copy) })
+            {
+                Assert.False(results[node].PreviewDeferred, results[node].Error);
+                Assert.Equal(path, Assert.Single(results[node].Files));
+                Assert.Equal(1, results[node].Effect!.Succeeded);
+                Assert.Empty(results[node].Effect!.Diagnostics);
+            }
+        }
+    }
+
+    [Fact]
+    public void RenameKeepsLiteralTildeCollisionChecks()
+    {
+        using var fixture = new FolderFixture();
+        var first = fixture.File("source", "a.txt");
+        var second = fixture.File("source", "b.txt");
+        var reservations = new PathReservations();
+        var destination = Path.Combine(fixture.Root, "source", "draft~final.txt");
+
+        Assert.Equal(destination, Assert.Single(FileRename.Plan([first], "^a$", "draft~final", reservations, default).Files));
+        AssertSkipped(FileRename.Plan([second], "^b$", "draft~final", reservations, default));
+        Assert.False(File.Exists(destination));
+
+        File.WriteAllText(destination, "keep");
+        AssertSkipped(FileRename.Plan([second], "^b$", "draft~final", new PathReservations(), default));
+        AssertSkipped(FileRename.Execute([second], "^b$", "draft~final", default));
+        Assert.Equal("keep", File.ReadAllText(destination));
+        Assert.Equal("b.txt", File.ReadAllText(second));
+
+        static void AssertSkipped(FileRename.Batch batch)
+        {
+            Assert.Empty(batch.Files);
+            Assert.True(Assert.Single(batch.Notices).Skipped);
+        }
+    }
+
+    [Fact]
+    public void RenameDoesNotTreatDosAliasesAsLiteralNames()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        using var fixture = new FolderFixture();
+        var source = fixture.File("source", "draft.txt");
+        var sentinel = fixture.File("source", "Long Ordinary Filename.txt");
+        var shortPath = new StringBuilder(32768);
+        Assert.NotEqual(0u, GetShortPathName(sentinel, shortPath, (uint)shortPath.Capacity));
+        var aliasName = Path.GetFileName(shortPath.ToString());
+        if (aliasName.Equals(Path.GetFileName(sentinel), StringComparison.OrdinalIgnoreCase))
+            return; // The volume may not generate 8.3 names.
+        var alias = Path.Combine(Path.GetDirectoryName(sentinel)!, aliasName);
+        Assert.Equal("Long Ordinary Filename.txt", File.ReadAllText(alias));
+
+        foreach (var (file, replacement) in new[] { (source, Path.GetFileNameWithoutExtension(aliasName)), (alias, "other") })
+        {
+            AssertRejected(FileRename.Plan([file], "^.+$", replacement, new PathReservations(), default));
+            AssertRejected(FileRename.Execute([file], "^.+$", replacement, default));
+        }
+        Assert.Equal(new[] { sentinel, source }.Order(StringComparer.Ordinal),
+            Directory.GetFiles(Path.GetDirectoryName(source)!).Order(StringComparer.Ordinal));
+        Assert.Equal("Long Ordinary Filename.txt", File.ReadAllText(sentinel));
+        Assert.Equal("draft.txt", File.ReadAllText(source));
+
+        static void AssertRejected(FileRename.Batch batch)
+        {
+            Assert.Empty(batch.Files);
+            Assert.Contains("short-name alias", Assert.Single(batch.Notices).Reason);
+        }
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "GetShortPathNameW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern uint GetShortPathName(string path, StringBuilder shortPath, uint capacity);
 
     [Fact]
     public void CopyReservesDistinctCollisionNamesInPreviewAndRun()

@@ -6,10 +6,11 @@ internal sealed partial class WorkflowEvaluation
     // need the value of a Branch condition. Both use the same cache, schedule and mutation epoch.
     private Dictionary<int, NodeResult> RunConditional(Scope network, Predicate<int>? includeRoot = null)
     {
-        foreach (var terminal in network.Terminals)
-            if ((network.EventNodes is null || network.EventNodes.Contains(terminal)) && includeRoot?.Invoke(terminal) != false &&
-                CanDemandArrivalTerminal(network, terminal))
-                Resolve(new(network, terminal));
+        var terminals = network.Terminals.Where(terminal =>
+            (network.EventNodes is null || network.EventNodes.Contains(terminal)) && includeRoot?.Invoke(terminal) != false);
+        foreach (var request in network.ScheduleTerminals(terminals))
+            if (CanDemandArrivalTerminal(network, request.Node))
+                Resolve(request);
         Finish(network);
         return network.Results;
     }
@@ -247,6 +248,7 @@ internal sealed partial class WorkflowEvaluation
     private void Resolve(Request initial)
     {
         var work = new Stack<IEnumerator<Request>>();
+        Stack<(Scope Scope, int Priority, int Depth)>? prefixes = null;
         Push(initial);
         while (work.TryPeek(out var step))
         {
@@ -254,7 +256,14 @@ internal sealed partial class WorkflowEvaluation
             if (step.MoveNext())
                 Push(step.Current);
             else
-                work.Pop().Dispose();
+                Pop();
+        }
+
+        void Pop()
+        {
+            if (prefixes is not null && prefixes.TryPeek(out var prefix) && prefix.Depth == work.Count)
+                prefixes.Pop();
+            work.Pop().Dispose();
         }
 
         void Push(Request request)
@@ -265,7 +274,21 @@ internal sealed partial class WorkflowEvaluation
                     work.Push(ResolveGate(request).GetEnumerator());
             }
             else if (!request.Scope.HasValue(request.Node, request.Port))
+            {
+                if (prefixes is { Count: > 0 } && request.Priority is { } priority)
+                    foreach (var prefix in prefixes)
+                        if (prefix.Scope == request.Scope && priority > prefix.Priority)
+                        {
+                            // A gate or a nested supplier can ask for later work too. Leave
+                            // it for normal demand; resolved prerequisites stay cached.
+                            while (work.Count >= prefix.Depth)
+                                Pop();
+                            return;
+                        }
                 work.Push(ResolveValue(request).GetEnumerator());
+                if (request.ArrivalPrefix is { } cutoff)
+                    (prefixes ??= new()).Push((request.Scope, cutoff, work.Count));
+            }
         }
     }
 
@@ -747,11 +770,14 @@ internal sealed partial class WorkflowEvaluation
         var gateAncestry = scope.GateAncestry.GetValueOrDefault((index, NodeGate));
         if (!scope.IsActive(index, NodeGate))
         {
-            Complete(new(NodeResult.Inactive, _epoch));
+            if (request.ArrivalPrefix is null)
+                Complete(new(NodeResult.Inactive, _epoch));
             yield break;
         }
         if (scope.UncertainGates.Contains((index, NodeGate)))
         {
+            if (request.ArrivalPrefix is not null)
+                yield break;
             // Preserve a diagnostic but do not execute other suppliers whose demand is unknown.
             _deferredMutation |= MayExecuteEffect(request, unresolvedOnly: true);
             var deferred = Defer(data, LocalPreviewOnly);
@@ -761,7 +787,8 @@ internal sealed partial class WorkflowEvaluation
         }
         if (_inspectingPreviewParameter && data.Definition.HasEffects && !scope.IsPreviewSupplier(index))
         {
-            Complete(new(Defer(data, UncertainPreviewParameter), _epoch));
+            if (request.ArrivalPrefix is null)
+                Complete(new(Defer(data, UncertainPreviewParameter), _epoch));
             yield break;
         }
 
@@ -838,10 +865,10 @@ internal sealed partial class WorkflowEvaluation
             if (output is not null && scope.OpenSubnets.Contains(index))
                 yield return new(child, child.OutputNodes[output]);
             else
-                foreach (var terminal in child.DemandedTerminals(output))
-                    if ((output is not null && child.Plan.Nodes[terminal].Node.Kind == GraphPorts.Output) ||
-                        CanDemandArrivalTerminal(child, terminal))
-                        yield return new(child, terminal);
+                foreach (var terminal in child.ScheduleTerminals(child.DemandedTerminals(output)))
+                    if ((output is not null && child.Plan.Nodes[terminal.Node].Node.Kind == GraphPorts.Output) ||
+                        CanDemandArrivalTerminal(child, terminal.Node))
+                        yield return terminal;
             if (output is not null)
                 scope.Values.Add((index, output), child.Exports[output]);
             scope.OpenSubnets.Add(index);
@@ -866,14 +893,13 @@ internal sealed partial class WorkflowEvaluation
         if (data.Node.Kind == BranchNode.Id)
             orderedInputs = data.Inputs.OrderBy(port => port.Id != BranchNode.Condition);
         else if (scope.QueuePriorities is not null && data.Inputs.Length > 1 &&
-            (hasSelectionPair && !merge || data.Inputs.All(port => !port.Type.IsFileFlow())))
+            (!data.Definition.MergeInactiveSelections || hasSelectionPair && !merge))
         {
             // Demand the earlier supplier first, keeping each value bound to its original
             // input ID. At a set join, only the selection suppliers compete for priority.
             orderedInputs = data.Inputs.OrderBy(port =>
             {
-                var priority = (!hasSelectionPair || port.Type.IsFileFlow()) && scope.Source(index, port.Id) is { } source
-                    ? source.Scope.QueuePriorities?[source.Node] : null;
+                var priority = !hasSelectionPair || port.Type.IsFileFlow() ? scope.Source(index, port.Id)?.Priority : null;
                 return (!priority.HasValue, priority);
             });
         }
@@ -881,10 +907,14 @@ internal sealed partial class WorkflowEvaluation
         {
             if ((merge && !port.Type.IsFileFlow()) || scope.Source(index, port.Id) is not { } source || !source.Active)
                 continue;
+            if (request.ArrivalPrefix is { } cutoff && (source.Priority is not { } priority || priority > cutoff))
+                yield break;
             yield return source;
             var signal = source.Signal;
             if (signal.Result.Error is { } error && data.ShortCircuitsInputs && !data.UsesRowSequence(port.Id, signal))
             {
+                if (request.ArrivalPrefix is not null)
+                    yield break;
                 var name = scope.Plan.Nodes[source.Node].Definition.Name;
                 Complete(new(signal.Result.PreviewDeferred ? Defer(data, $"{name}: {error}")
                     : new([], $"Fix the upstream node: {name}. {error}"), _epoch));
@@ -902,6 +932,8 @@ internal sealed partial class WorkflowEvaluation
             }
             inputs.Add(port.Id, signal);
         }
+        if (request.ArrivalPrefix is not null)
+            yield break;
         var hasDisplayOverride = false;
         foreach (var port in data.Inputs)
             if (scope.Plan.PreviewLinks.TryGetValue((index, port.Id), out var previewLink))
@@ -1029,6 +1061,8 @@ internal sealed partial class WorkflowEvaluation
 
     private readonly record struct Request(Scope Scope, int Node, string? Port = null, RequestKind Kind = RequestKind.Value)
     {
+        public int? ArrivalPrefix { get; init; }
+        public int? Priority => Scope.QueuePriorities?[Node];
         // A named startup request follows the export boundary, not the subnet's
         // aggregate activation or its sibling terminals.
         public Request? StartupExport
@@ -1121,6 +1155,33 @@ internal sealed partial class WorkflowEvaluation
             ? ProbeGates.ContainsKey((node, port)) : Gates.ContainsKey((node, port));
         public Dictionary<string, int> OutputNodes => Plan.OutputNodes;
         public int[] Terminals => Plan.Terminals(Iteration);
+
+        public IEnumerable<Request> ScheduleTerminals(IEnumerable<int> terminals)
+        {
+            if (EventNodes is null || Iteration is not null || QueuePriorities is null)
+                return terminals.Select(index => new Request(this, index));
+
+            return terminals.SelectMany(ArrivalSteps).OrderBy(request =>
+            {
+                var priority = request.ArrivalPrefix ?? request.Priority;
+                return (!priority.HasValue, priority);
+            });
+
+            IEnumerable<Request> ArrivalSteps(int index)
+            {
+                var request = new Request(this, index);
+                var data = Plan.Nodes[index];
+                // Watch may visit the Files producer as an independent root. Give earlier
+                // scalar suppliers their own slots, without advancing the consumer itself.
+                if (request.Priority is { } priority && data.Child is null && data.Node.Kind != BranchNode.Id &&
+                    !data.Definition.MergeInactiveSelections &&
+                    data.Inputs.Any(port => port.Type.IsFileFlow() && Source(index, port.Id) is not null))
+                    foreach (var earlier in data.Inputs.Where(port => !port.Type.IsFileFlow())
+                        .Select(port => Source(index, port.Id)?.Priority).OfType<int>().Where(order => order < priority).Distinct())
+                        yield return request with { ArrivalPrefix = earlier };
+                yield return request;
+            }
+        }
         public int?[]? QueuePriorities => Iteration is null ? Plan.Queue?.OuterPriorities : Plan.Queue?.Priorities;
         public LoopScope? Iteration { get; } = iteration;
         public bool IsIterationSeed(int node) => Iteration is { } loop && (node == loop.In || node == loop.Metadata);

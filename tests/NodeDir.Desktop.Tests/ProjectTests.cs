@@ -511,6 +511,54 @@ public sealed class ProjectTests
     });
 
     [Fact]
+    public Task LegacySplitExpressionWireIsReportedWithoutOpeningOrImportingAPartialGraph() => RunOnSta(() =>
+    {
+        var fixture = Directory.CreateTempSubdirectory("nodedir-legacy-split-wire-");
+        var window = new MainWindow();
+        try
+        {
+            var incompatible = Path.Combine(fixture.FullName, "Legacy Wire.ndir");
+            var supported = Path.Combine(fixture.FullName, "Legacy Literal.ndir");
+            const string expression = "Tag == keep";
+            var split = new Core.SavedNode("split", 0, 0, new() { ["value"] = expression });
+            var subnet = new Core.SavedNode("subnet", 0, 0, new(), Name: "Legacy Split", Network: new([
+                new("variable", 0, 0, new() { ["value"] = expression }), split
+            ], [new(0, 1, "value", "value")]));
+            WriteLegacy(incompatible, 4, new([subnet], []));
+            WriteLegacy(supported, 3, new([split], []));
+
+            Assert.Single(Core.ProjectFile.Load(incompatible).Graph.Nodes[0].Network!.Links);
+            window.OpenProjects([incompatible, supported]);
+
+            Assert.Equal(2, Assert.IsType<ListBox>(window.FindName("ProjectTabs")).Items.Count);
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var literal = Assert.Single(graph.Nodes);
+            Assert.Equal(expression, literal.Value);
+            Assert.Null(literal.InputPort("value"));
+            var message = Assert.IsType<Run>(window.FindName("ErrorBannerMessage")).Text;
+            Assert.Contains("Could not open Legacy Wire.ndir", message);
+            Assert.Contains("Split", message);
+            Assert.Contains("String", message);
+
+            var error = Assert.Throws<InvalidDataException>(() => MainWindow.ImportSubnet(incompatible, graph, default, fixture.FullName));
+            Assert.Contains("Split", error.Message);
+            Assert.Same(literal, Assert.Single(graph.Nodes));
+            Assert.Empty(graph.Links);
+        }
+        finally { window.Close(); fixture.Delete(recursive: true); }
+
+        static void WriteLegacy(string path, int version, Core.GraphData graph)
+        {
+            var json = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
+            json.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
+            File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(new
+            {
+                Version = version, Options = new Core.ProjectOptions(AutomaticPreview: false), Graph = graph
+            }, json));
+        }
+    });
+
+    [Fact]
     public Task OpeningMultipleProjectsReportsEachFailureAndOpensValidFiles() => RunOnSta(() =>
     {
         var fixture = Directory.CreateTempSubdirectory("nodedir-open-batch-");
@@ -544,6 +592,50 @@ public sealed class ProjectTests
             window.Close();
             fixture.Delete(recursive: true);
         }
+    });
+
+    [Fact]
+    public Task CollapsingAForwardedNumberPreservesItsWireThroughSaveAndHistory() => RunOnSta(() =>
+    {
+        var fixture = Directory.CreateTempSubdirectory("nodedir-collapse-number-");
+        var window = new MainWindow();
+        try
+        {
+            var path = Path.Combine(fixture.FullName, "Number.ndir");
+            var graph = new WorkflowGraph();
+            var variable = graph.Add("variable");
+            variable.VariableType = Core.PortType.Number;
+            variable.Value = "42";
+            var forwarder = graph.Add("null");
+            var add = graph.Add("add");
+            Assert.True(graph.Connect(variable.Output, forwarder.Input));
+            Assert.True(graph.Connect(forwarder.Output, add.Fields[0].Port));
+            ProjectFile.Save(path, graph, new(AutomaticPreview: false));
+            window.OpenProject(path);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            editor.SelectedItems!.Add(Current().Nodes[0]);
+            var downstream = Current().Links.Single(link => link.From.Node == Current().Nodes[1]);
+
+            ClickMenu(window, "Collapse");
+            ClickMenu(window, "Save");
+            AssertChain(ProjectFile.Load(path).Graph, "subnet");
+            Assert.Contains(downstream, Current().Links);
+            Assert.Equal(Core.PortType.Number, downstream.From.Type);
+            ClickMenu(window, "Undo");
+            AssertChain(Current(), "variable");
+            ClickMenu(window, "Redo");
+            AssertChain(Current(), "subnet");
+
+            WorkflowGraph Current() => Assert.IsType<WorkflowGraph>(window.DataContext);
+            void AssertChain(WorkflowGraph canvas, string supplier)
+            {
+                Assert.Equal(supplier, canvas.Nodes[0].Definition.Id);
+                var result = canvas.CaptureRun(fixture.FullName, default, fixture.FullName)();
+                Assert.Equal("42", result[canvas.Nodes[2]].Scalar);
+                Assert.Contains(canvas.Links, link => link.From == canvas.Nodes[1].Output && link.To == canvas.Nodes[2].Fields[0].Port);
+            }
+        }
+        finally { window.Close(); fixture.Delete(recursive: true); }
     });
 
     [Fact]

@@ -1214,6 +1214,29 @@ class ProjectRunTests(unittest.TestCase):
                 self.assertIn('Repeat for multiple inputs.', result.stdout)
                 self.assertNotIn('Project aliases:', result.stdout)
 
+    def test_execution_help_explains_literal_commas_in_files_parameters(self):
+        for command in ((), ('run',), ('debug',)):
+            with self.subTest(command=command):
+                result = self.run_cli(*command, '--help')
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertIn('inside the value', result.stdout)
+                self.assertIn(r'CMD example: nodedir run delivery --param "files=\"report,final.txt\",notes.txt"',
+                              result.stdout)
+
+    def test_files_parameter_quotes_preserve_literal_comma_inside_list(self):
+        for name in ('report,final.txt', 'report', 'final.txt', 'notes.txt'):
+            (self.folder / name).write_text(name, encoding='utf-8')
+        source = {'kind': 'input', 'parameters': {},
+                  'port': {'id': 'files', 'label': 'Files', 'type': 'Files'}}
+        saved = self.save([source, node('copy', 'output')], [link(0, 1, 'port')], version=4)
+
+        result = self.run_cli('run', self.project, '--param', 'files="report,final.txt",notes.txt')
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual({'report,final.txt': b'report,final.txt', 'notes.txt': b'notes.txt'},
+                         {p.name: p.read_bytes() for p in self.output.iterdir()})
+        self.assertEqual(saved, self.project.read_bytes())
+
     def test_run_parameter_diagnostics_precede_effects(self):
         nodes, links = self.copy_graph()
         for name in ('first', 'second'):

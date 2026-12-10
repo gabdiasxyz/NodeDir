@@ -27,7 +27,10 @@ static void WriteExecutionOptions(bool launchPermissions)
         Console.WriteLine("  --allow-run-tool         Allow Run Tool to launch external tools.");
         Console.WriteLine("  --allow-run-tool-shell   Also allow PowerShell; requires --allow-run-tool.");
     }
-    Console.WriteLine("\n  Use commas between file or folder paths. Quote name=value if it contains spaces.");
+    Console.WriteLine("\n  For Files inputs, separate file or folder paths with commas.");
+    Console.WriteLine("  If a path contains a comma, put literal double quotes around that path inside the value.");
+    Console.WriteLine("  Quote name=value for spaces, but these shell quotes alone do not protect commas.");
+    Console.WriteLine("  CMD example: nodedir run delivery --param \"files=\\\"report,final.txt\\\",notes.txt\"");
 }
 
 if (args is ["--help"] or ["-h"])

@@ -652,6 +652,49 @@ public sealed class ProjectTests
     }
 
     [Fact]
+    public void BuildPathKeepsItsBaseSpellingWhenTheRelativeSuffixReferencesIt()
+    {
+        using var fixture = new ProjectDirectory();
+        var root = fixture.Folder.FullName;
+        var project = fixture.Folder.CreateSubdirectory("project").FullName;
+        var expected = Path.Combine(project, "reports", "reports");
+        var path = Path.Combine(project, "flow.ndir");
+        var graph = new GraphData([
+            new("build-path", 0, 0, new() { ["base"] = "reports", ["relative"] = "{BaseFolder}" }),
+            new("create-folder", 0, 0, new() { ["value"] = "unused" })
+        ], [new(0, 1, "value", "value")]);
+
+        CheckPreview(graph);
+        CheckPreview(ProjectFile.Save(path, graph, new(), project));
+        var (loaded, options, folder) = ProjectFile.Load(path);
+        CheckPreview(loaded);
+        Assert.Equal("reports", loaded.Nodes[0].Parameters["base"]);
+
+        var savedBytes = File.ReadAllBytes(path);
+        var otherPath = Path.Combine(root, "other.ndir");
+        File.WriteAllText(otherPath, "keep this destination");
+        Assert.Throws<InvalidDataException>(() => ProjectFile.Save(otherPath, loaded, options, folder));
+        Assert.Equal("keep this destination", File.ReadAllText(otherPath));
+        ProjectFile.Save(path, loaded, options, folder);
+        Assert.Equal(savedBytes, File.ReadAllBytes(path));
+
+        var result = WorkflowRunner.Run(loaded, root, folder);
+        Assert.Null(result[1].Error);
+        Assert.Equal(expected, result[1].Scalar);
+        Assert.True(Directory.Exists(expected));
+        Assert.False(Directory.Exists(Path.Combine(root, "reports")));
+
+        void CheckPreview(GraphData candidate)
+        {
+            var preview = WorkflowRunner.Preview(candidate, root, project);
+            Assert.Null(preview[0].Error);
+            Assert.Equal(expected, preview[0].Scalar);
+            Assert.Equal(expected, preview[1].Scalar);
+            Assert.False(Directory.Exists(expected));
+        }
+    }
+
+    [Fact]
     public void SaveAsRebasesBuildPathBaseButNotTheRelativeSuffix()
     {
         using var fixture = new ProjectDirectory();

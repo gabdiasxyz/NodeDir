@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.IO;
 using System.Windows;
 using NodeDir.Core;
 
@@ -25,6 +26,8 @@ public sealed class NodeCard : INotifyPropertyChanged
 
     internal NodeCard(SavedNode node, WorkflowGraph? network)
     {
+        if (node.LegacySplitExpressionInput)
+            throw new InvalidDataException("NodeDir Desktop does not support legacy String wires into Split's Expression (value) field.");
         Definition = GraphPorts.Describe(node);
         if (node.Width is double width && double.IsFinite(width))
             _committedWidth = Math.Clamp(width, DefaultWidth, MaxWidth);
@@ -32,7 +35,6 @@ public sealed class NodeCard : INotifyPropertyChanged
         TemplateId = network is null ? null : node.TemplateId;
         Boundary = node.Port;
         LoopId = node.LoopId;
-        LegacySplitExpressionInput = node.LegacySplitExpressionInput;
         _variableType = node.VariableType;
         _hasConfigurablePorts = HasDynamicInputs || Definition.Parameters.Any(p => p.TypeSelector is not null) ||
             Definition.PrimaryInput?.ResolveType is not null || Definition.PrimaryOutput?.ResolveType is not null || Definition.ExtraOutputs?.Any(p => p.ResolveType is not null) == true;
@@ -78,7 +80,6 @@ public sealed class NodeCard : INotifyPropertyChanged
     public string IconId => SubnetTemplate.PaletteIconId(TemplateId) ?? Definition.Id;
     public BoundaryPort? Boundary { get; }
     internal Guid? LoopId { get; }
-    private bool LegacySplitExpressionInput { get; }
     internal bool EncodedFolderPath { get; set; }
     public bool IsVariable => Definition.HasVariableOutput;
     internal bool HasDynamicInputs => BuildStringNode.HasDynamicInputs(Definition.Id);
@@ -203,7 +204,7 @@ public sealed class NodeCard : INotifyPropertyChanged
 
     internal SavedNode CaptureNode() => new(Definition.Id, Location.X, Location.Y, CaptureParameters(), VariableType, EncodedFolderPath,
         Network is null ? null : Definition.Name, Network?.CaptureData(), Boundary, TemplateId, LoopId)
-        { LegacySplitExpressionInput = LegacySplitExpressionInput, Width = _committedWidth == DefaultWidth ? null : _committedWidth,
+        { Width = _committedWidth == DefaultWidth ? null : _committedWidth,
             BuildStringInputOrder = HasDynamicInputs ? BuildStringNode.ExplicitOrder(BuildStringInputIndices().ToArray()) : null };
     internal Dictionary<string, string> CaptureParameters() => Fields.ToDictionary(field => field.Definition.Id, field => field.Value);
     internal void SetParameters(IReadOnlyDictionary<string, string> values)

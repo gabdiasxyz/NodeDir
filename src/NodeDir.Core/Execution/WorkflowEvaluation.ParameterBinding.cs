@@ -66,7 +66,8 @@ internal sealed partial class WorkflowEvaluation
             var data = _data;
             var inputs = _inputs;
             var values = data.ParameterValues;
-            bool IsPromotedLiteral(string id) => (data.Node.Kind == "rename" || (data.Node.Kind, id) == ("copy", "value")) &&
+            bool IsPromotedLiteral(string id) => (data.Node.Kind == "rename" ||
+                (data.Node.Kind, id) is ("copy", "value") or (ReplaceTextNode.Id, "attribute")) &&
                 inputs.TryGetValue(id, out var signal) && signal.AuthoredInputDefault;
             if (data.Definition.Parameters.Any(parameter => IsPromotedLiteral(parameter.Id)))
             {

@@ -298,6 +298,66 @@ public sealed class RunQueueTests
         finally { folder.Delete(recursive: true); }
     }
 
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public void MixedFanInUsesQueuePriorityInALoopJustLikeEagerEvaluation(bool loop, bool queued)
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-mixed-queue-");
+        try
+        {
+            var graph = MixedFanInFixture(folder.FullName, watch: false, loop, queued);
+            var destination = Path.Combine(folder.FullName, "out", "same.txt");
+            var preview = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName);
+            Assert.False(File.Exists(destination));
+            var run = WorkflowRunner.Run(graph, folder.FullName, folder.FullName);
+            Assert.Equal(queued ? "early"u8.ToArray() : "late"u8.ToArray(), File.ReadAllBytes(destination));
+            foreach (var results in new[] { preview, run })
+                AssertMixedFanIn(loop ? Assert.Single(results[10].Iterations).Nodes : results, queued);
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    internal static GraphData MixedFanInFixture(string root, bool watch, bool loop = false, bool queued = true)
+    {
+        foreach (var name in new[] { "late", "early" })
+            File.WriteAllBytes(Path.Combine(Directory.CreateDirectory(Path.Combine(root, name)).FullName, "same.txt"),
+                name == "late" ? "late"u8.ToArray() : "early"u8.ToArray());
+        var nodes = new List<SavedNode> {
+            Node(watch ? "watch-folder" : "goto", "late"), Marker("+10"), Node("copy", "out"),
+            Node("goto", "early"), Marker("-10"), Node("copy", "out"),
+            new("count-files", 0, 0, new()),
+            new("set-attribute", 0, 0, new() { ["attribute"] = "Count", ["type"] = "Number", ["value"] = "0" })
+        };
+        var links = new List<SavedLink> {
+            new(0, 1, "files", queued ? "files" : "input"), new(1, 2, queued ? "files" : "result", "files"),
+            new(3, 4, "files", queued ? "files" : "input"), new(4, 5, queued ? "files" : "result", "files"),
+            Files(5, 6), Files(2, 7), new(6, 7, "value", "value")
+        };
+        if (loop)
+        {
+            var id = Guid.NewGuid();
+            nodes.Add(new("for-loop-in", 0, 0, new() { ["iterations"] = "1", ["value"] = "out" }, LoopId: id));
+            nodes.Add(new("for-loop-metadata", 0, 0, new(), LoopId: id));
+            nodes.Add(new("for-loop-out", 0, 0, new(), LoopId: id));
+            links.Add(new(8, 2, "item", "value"));
+            links.Add(new(8, 5, "item", "value"));
+        }
+        return new([.. nodes], [.. links]);
+
+        SavedNode Marker(string order) => queued ? Node("run-queue", order) : new("null", 0, 0, new());
+    }
+
+    internal static void AssertMixedFanIn(IReadOnlyDictionary<int, NodeResult> results, bool earlyWins = true)
+    {
+        Assert.Equal(earlyWins ? 0 : 1, results[2].Effect!.Succeeded);
+        Assert.Equal(earlyWins ? 1 : 0, results[5].Effect!.Succeeded);
+        Assert.Equal(earlyWins ? "1" : "0", results[6].Scalar);
+        Assert.Null(results[7].Error);
+        Assert.Equal(earlyWins ? 0 : 1, results[7].Files.Count);
+    }
+
     [Fact]
     public void BranchQueuePriorityReachesATerminalThroughScalarOutputs()
     {

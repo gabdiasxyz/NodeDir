@@ -478,6 +478,31 @@ public sealed class SequenceTests : IDisposable
     }
 
     [Fact]
+    public void RenameTreatsALeadingDotAsPartOfTheStemWithoutAnotherDot()
+    {
+        var names = new[] { ".env", "draft.v2.txt", "keep.txt" };
+        var files = names.Select(name => Path.Combine(Folder, name)).ToArray();
+        for (var i = 0; i < files.Length; i++)
+            File.WriteAllText(files[i], names[i]);
+        var expected = new[] { "old-.env", "old-draft.v2.txt", "keep.txt" }
+            .Select(name => Path.Combine(Folder, name)).ToArray();
+        const string pattern = @"^(\.env|draft\.v2)$";
+
+        var preview = FileRename.Plan(files, pattern, "old-$0", new PathReservations(), default);
+        Assert.Empty(preview.Notices);
+        Assert.Equal(expected, preview.Files);
+        Assert.Equal(expected[..2], preview.ChangedPaths.Order(StringComparer.Ordinal));
+        Assert.Equal(files, Directory.GetFiles(Folder).Order(StringComparer.Ordinal));
+
+        var run = FileRename.Execute(files, pattern, "old-$0", default);
+        Assert.Empty(run.Notices);
+        Assert.Equal(expected, run.Files);
+        Assert.Equal(expected[..2], run.ChangedPaths.Order(StringComparer.Ordinal));
+        Assert.Equal(expected.Order(StringComparer.Ordinal), Directory.GetFiles(Folder).Order(StringComparer.Ordinal));
+        Assert.Equal(names, expected.Select(File.ReadAllText));
+    }
+
+    [Fact]
     public void RenameNumberMasksGrowPastTheirMinimumWidth()
     {
         var files = Enumerable.Range(0, 101).Select(i => Path.Combine(Folder, $"source-{i}.txt")).ToArray();

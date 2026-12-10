@@ -9,6 +9,94 @@ public sealed class WatchWorkflowTests : IDisposable
 {
     private readonly string _root = Directory.CreateTempSubdirectory("nodedir-watch-").FullName;
 
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(1)]
+    public async Task WatchMixedFanInRespectsQueuePriority(int pollSeconds)
+    {
+        var graph = RunQueueTests.MixedFanInFixture(_root, watch: true);
+        graph.Nodes[0].Parameters["new-files-only"] = "true"; // No startup batch; use the selected arrival transport.
+        var destination = PathFor("out/same.txt");
+        var preview = WorkflowRunner.Preview(graph, _root, _root, watchPlaceholders: "");
+        Assert.False(File.Exists(destination));
+
+        var arrival = PathFor("late/same.txt");
+        var staged = PathFor("staged.txt");
+        File.Move(arrival, staged);
+        var batches = Channel.CreateUnbounded<IReadOnlyDictionary<int, NodeResult>>();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var watch = WatchWorkflow.RunAsync(graph, _root, _root, () => File.Move(staged, arrival),
+            (results, _) => batches.Writer.TryWrite(results), stop.Token, pollSeconds: pollSeconds);
+        try
+        {
+            var batch = await batches.Reader.ReadAsync(stop.Token);
+            Assert.Equal(arrival, Assert.Single(batch[0].Files));
+            Assert.Equal("early"u8.ToArray(), File.ReadAllBytes(destination));
+            Assert.Equal("late"u8.ToArray(), File.ReadAllBytes(arrival));
+            Assert.Equal(destination, Assert.Single(Directory.GetFiles(PathFor("out"))));
+            RunQueueTests.AssertMixedFanIn(preview);
+            RunQueueTests.AssertMixedFanIn(batch);
+        }
+        finally { await Stop(stop, watch); }
+    }
+
+    [Theory]
+    [InlineData(null)] // Eager Preview and Run are the ordering control.
+    [InlineData(-1)]
+    [InlineData(1)]
+    public async Task EarlyValueSupplierDoesNotAdvanceLaterFilesAtWatchFanIn(int? pollSeconds)
+    {
+        foreach (var folder in new[] { "inbox", "static", "count-source" })
+            Directory.CreateDirectory(PathFor(folder));
+        var arrival = PathFor("inbox/same.txt");
+        var staged = PathFor("staged.txt");
+        var destination = PathFor("out/same.txt");
+        File.WriteAllText(arrival, "late");
+        File.WriteAllText(PathFor("static/same.txt"), "medium");
+        File.WriteAllText(PathFor("count-source/counted.txt"), "early");
+        var graph = new GraphData([
+            Node(pollSeconds is null ? "goto" : "watch-folder", "inbox"), Node("run-queue", "+10"), Node("copy", "out"),
+            Node("goto", "count-source"), Node("run-queue", "-10"), Node("copy", "count-out"), new("count-files", 0, 0, new()),
+            CountAttribute(), Node("run-queue", "0"), Node("copy", "out"), Node("goto", "static"),
+            new("count-files", 0, 0, new()), CountAttribute()
+        ], [Files(0, 1), Files(1, 2), Files(3, 4), Files(4, 5), Files(5, 6), Files(2, 7), new(6, 7, "value", "value"),
+            Files(10, 8), Files(8, 9), Files(0, 11), Files(9, 12), new(11, 12, "value", "value") ]);
+        if (pollSeconds is not null)
+            graph.Nodes[0].Parameters["new-files-only"] = "true";
+
+        var preview = WorkflowRunner.Preview(graph, _root, _root, watchPlaceholders: "");
+        Assert.False(File.Exists(destination));
+        Assert.False(Directory.Exists(PathFor("count-out")));
+        IReadOnlyDictionary<int, NodeResult> run;
+        if (pollSeconds is null)
+            run = WorkflowRunner.Run(graph, _root, _root);
+        else
+        {
+            File.Move(arrival, staged);
+            var batches = Channel.CreateUnbounded<IReadOnlyDictionary<int, NodeResult>>();
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var watch = WatchWorkflow.RunAsync(graph, _root, _root, () => File.Move(staged, arrival),
+                (results, _) => batches.Writer.TryWrite(results), stop.Token, pollSeconds: pollSeconds.Value);
+            try { run = await batches.Reader.ReadAsync(stop.Token); }
+            finally { await Stop(stop, watch); }
+        }
+
+        Assert.Equal(arrival, Assert.Single(run[0].Files));
+        Assert.Equal("medium"u8.ToArray(), File.ReadAllBytes(destination));
+        Assert.Equal("early"u8.ToArray(), File.ReadAllBytes(PathFor("count-out/counted.txt")));
+        Assert.Equal("late"u8.ToArray(), File.ReadAllBytes(arrival));
+        foreach (var results in new[] { preview, run })
+        {
+            Assert.Equal(0, results[2].Effect?.Succeeded);
+            Assert.Equal(1, results[5].Effect?.Succeeded);
+            Assert.Equal("1", results[6].Scalar);
+            Assert.Equal(1, results[9].Effect?.Succeeded);
+        }
+
+        static SavedLink Files(int from, int to) => new(from, to, "files", "files");
+        static SavedNode CountAttribute() => new("set-attribute", 0, 0, new() { ["attribute"] = "Count", ["type"] = "Number", ["value"] = "0" });
+    }
+
     [Fact]
     public async Task SavedWatchResolvesItsFolderThroughAPromotedTemplateAndStartupWire()
     {

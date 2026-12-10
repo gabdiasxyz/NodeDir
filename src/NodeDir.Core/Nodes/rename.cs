@@ -33,18 +33,20 @@ public static class FileRename
         var parts = replacementParts ?? ParameterReferences.Scan(replacement, ParameterReferences.Grammar.RenameReplacement);
         // Compute names before moving anything. A malformed native regex still aborts
         // the batch, while an expression error can leave just that row without a name.
-        var names = new string?[files.Count];
+        var names = new (string Stem, string Extension)?[files.Count];
         var nameErrors = new string?[files.Count];
         var sequence = new ParameterReferences.Ordinals();
         for (var i = 0; i < files.Count; i++)
         {
             token.ThrowIfCancellationRequested();
             var number = sequence.Next(placeholders?[i] is not null);
-            var stem = Path.GetFileNameWithoutExtension(files[i]);
+            var leaf = Path.GetFileName(files[i]);
+            var dotfile = leaf.LastIndexOf('.') == 0;
+            var stem = dotfile ? leaf : Path.GetFileNameWithoutExtension(leaf);
             try
             {
                 var effective = regex ?? Compile(rowPattern!(number));
-                names[i] = ParameterReferences.Replace(effective, stem, parts, number);
+                names[i] = (ParameterReferences.Replace(effective, stem, parts, number), dotfile ? "" : Path.GetExtension(leaf));
             }
             catch (FormatException error) { nameErrors[i] = error.Message; }
         }
@@ -66,13 +68,14 @@ public static class FileRename
         {
             token.ThrowIfCancellationRequested();
             var source = files[i];
-            if (names[i] is not { } stem)
+            if (names[i] is not { } name)
             {
                 if (placeholders?[i]?.Visible != false)
                     notices.Add(new(source, nameErrors[i]!, Skipped: false));
                 continue;
             }
-            var filename = stem + Path.GetExtension(source);
+            var (stem, extension) = name;
+            var filename = stem + extension;
             try
             {
                 if (placeholders?[i] is { } placeholder)
@@ -101,9 +104,20 @@ public static class FileRename
                 }
                 if ((isCurrentRow?.Invoke(i, source) ?? isCurrent?.Invoke(source)) == false || reservations?.IsVacated(source) == true)
                     throw new IOException("The selected file was already renamed by an earlier node.");
-                if (reservations is null && (FileSafety.ReadAttributes(source) is not { } attributes || attributes.HasFlag(FileAttributes.Directory)))
-                    throw new FileNotFoundException("The selected file no longer exists as a file.", source);
-                if (filename == Path.GetFileName(source))
+                var sourceName = Path.GetFileName(source);
+                var folder = Path.GetDirectoryName(source)!;
+                var planned = reservations is not null && isPlanned?.Invoke(i) == true;
+                string? verifiedFolder = null;
+                if (NeedsLiteralCheck(sourceName))
+                {
+                    verifiedFolder = reservations is null ? VerifyRunFolder(folder) : FileEntryKeys.GetPreviewFolderKey(folder);
+                    var literalSource = Path.Combine(verifiedFolder, sourceName);
+                    if (reservations is null || (!planned && !reservations.ContainsResolvedFile(literalSource)))
+                        RequireSourceFile(source, FileEntryKeys.ReadLiteralFileAttributes(literalSource));
+                }
+                else if (reservations is null)
+                    RequireSourceFile(source, FileSafety.ReadAttributes(source));
+                if (filename == sourceName)
                 {
                     output.Add(source);
                     sourceRows.Add(i);
@@ -114,21 +128,20 @@ public static class FileRename
                     throw new ArgumentException("The replacement must produce a valid file name without a directory.");
                 if (hasRelatedCopy?.Invoke(source) == true)
                     throw new IOException("Rename cannot change this source name without losing copy verification.");
-                var folder = Path.GetDirectoryName(source)!;
                 var destination = Path.Combine(folder, filename);
-                var physicalFolder = folder;
+                var physicalFolder = verifiedFolder ?? folder;
                 if (checkWatchDestination is not null)
                 {
                     physicalFolder = FileEntryKeys.GetLocalDestination(folder, folder, reservations is not null, "Rename").FolderKey;
                     checkWatchDestination(physicalFolder);
                 }
-                var physicalSource = Path.Combine(physicalFolder, Path.GetFileName(source));
-                var physicalDestination = Path.Combine(physicalFolder, filename);
+                else if (reservations is null && verifiedFolder is null && NeedsLiteralCheck(filename))
+                    physicalFolder = VerifyRunFolder(folder);
                 var destinationKey = entryKeys.GetKey(destination);
                 var caseOnly = OperatingSystem.IsWindows() && string.Equals(source, destination, StringComparison.OrdinalIgnoreCase);
                 var success = reservations is null
-                    ? (caseOnly || FileSafety.ReadAttributes(physicalDestination) is null) && (journal?.Rename(physicalSource, physicalDestination) ?? FileSafety.TryMoveWithoutOverwrite(physicalSource, physicalDestination))
-                    : TryPlanRename(reservations, source, destination, folder, caseOnly, isPlanned?.Invoke(i) == true);
+                    ? TryRunRename(physicalFolder, sourceName, filename, caseOnly, journal)
+                    : TryPlanRename(reservations, sourceName, destination, folder, verifiedFolder ?? FileEntryKeys.GetPreviewFolderKey(folder), caseOnly, planned);
                 if (!success)
                 {
                     notices.Add(new(source, $"Destination already exists or is already planned: {filename}", Skipped: true));
@@ -152,15 +165,35 @@ public static class FileRename
     }
 
 
-    private static bool TryPlanRename(PathReservations reservations, string source, string destination, string folder, bool caseOnly, bool planned)
+    private static bool NeedsLiteralCheck(string name) => OperatingSystem.IsWindows() && name.Contains('~');
+
+    private static string VerifyRunFolder(string folder) =>
+        FileEntryKeys.GetLocalDestination(folder, Environment.CurrentDirectory, preview: false, "Rename").FolderKey;
+
+    private static void RequireSourceFile(string path, FileAttributes? attributes)
     {
-        var folderKey = FileEntryKeys.GetPreviewFolderKey(folder);
-        var sourceKey = Path.Combine(folderKey, Path.GetFileName(source));
+        if (attributes is null || attributes.Value.HasFlag(FileAttributes.Directory))
+            throw new FileNotFoundException("The selected file no longer exists as a file.", path);
+    }
+
+    private static bool TryRunRename(string folder, string sourceName, string filename, bool caseOnly, DebugFileJournal? journal)
+    {
+        var source = Path.Combine(folder, sourceName);
+        var destination = Path.Combine(folder, filename);
+        if (!caseOnly && (NeedsLiteralCheck(filename) ? FileEntryKeys.ReadLiteralFileAttributes(destination) : FileSafety.ReadAttributes(destination)) is not null)
+            return false;
+        return journal?.Rename(source, destination) ?? FileSafety.TryMoveWithoutOverwrite(source, destination);
+    }
+
+    private static bool TryPlanRename(PathReservations reservations, string sourceName, string destination, string folder, string folderKey,
+        bool caseOnly, bool planned)
+    {
+        var sourceKey = Path.Combine(folderKey, sourceName);
         Action? checkSharing = OperatingSystem.IsWindows() && !planned && !reservations.ContainsResolvedFile(sourceKey)
             ? () => FileIdentity.CheckPreviewDeleteSharing(sourceKey) : null;
         if (caseOnly)
             checkSharing?.Invoke();
-        else if (!reservations.TryReserveUnoccupied(destination, folder, folderKey, beforeReserve: checkSharing))
+        else if (!reservations.TryReserveUnoccupied(destination, folder, folderKey, allowLiteralTildes: true, beforeReserve: checkSharing))
             return false;
         if (!caseOnly)
             reservations.VacateResolvedFile(sourceKey);

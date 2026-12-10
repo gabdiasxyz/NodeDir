@@ -218,11 +218,16 @@ public sealed partial class WorkflowGraph
         if (!conditional)
             WorkflowEvaluation.ValidateCollapseOrder(original, candidate, indexes);
         var subnet = CreateCard(saved, default);
-        foreach (var node in picked)
-            Remove(node);
+        // The replacement has already been validated. Do not re-infer types while
+        // its boundary wires are temporarily absent, or surviving wires may be pruned.
+        foreach (var link in _links.Where(link => picked.Contains(link.From.Node) || picked.Contains(link.To.Node)).ToArray())
+            RemoveLink(link);
+        foreach (var node in selectedCards)
+            RemoveCard(node);
         Attach(subnet, position);
         foreach (var link in boundaryLinks)
             AddLink(new(_nodes[link.From].OutputPort(link.Source)!, _nodes[link.To].InputPort(link.Target)!));
+        ApplyInferredPortTypes(candidate);
         return subnet;
     }
 

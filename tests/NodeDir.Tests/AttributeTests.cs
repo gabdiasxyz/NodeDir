@@ -463,6 +463,74 @@ public sealed class AttributeTests : IDisposable
     }
 
     [Theory]
+    [InlineData("field")]
+    [InlineData("promoted")]
+    [InlineData("wired-default")]
+    [InlineData("cli-override")]
+    public void SavedReplaceTextAttributeNameUsesRowMasksOnlyInAuthoredText(string source)
+    {
+        const string mask = "Tag{#}";
+        var first = FileIn("input", "a.txt");
+        var second = FileIn("input", "b.txt");
+        var original = new[] { File.ReadAllBytes(first), File.ReadAllBytes(second) };
+        var graph = new GraphData([
+            Source("input"), Node("sort", ("value", "System.FileName"), ("descending", "false")),
+            Set("Tag0", literal: "zero"), Set("Tag1", literal: "one"),
+            Node("replace-text", ("attribute", source == "field" ? mask : "dormant")),
+            .. (source != "field" ? new SavedNode[] { new("input", 0, 0,
+                new() { ["set-default"] = "true", ["default-value"] = mask }, Port: new("tag", "Attribute Name", PortType.String)) } : []),
+            .. (source == "wired-default" ? new[] { Node("build-string", ("value", "Tag{{#}}")) } : [])],
+            [FileLink(0, 1), FileLink(1, 2), FileLink(2, 3), FileLink(3, 4),
+            .. (source != "field" ? new SavedLink[] { new(5, 4, "port", "attribute") } : []),
+            .. (source == "wired-default" ? new SavedLink[] { new(6, 5, "value", "default-value") } : [])]);
+        var path = Path.Combine(Folder, "replace.ndir");
+        ProjectFile.Save(path, graph, new(), Folder);
+        graph = ProjectFile.Load(path).Graph;
+        if (source == "cli-override")
+            graph.Nodes[5] = graph.Nodes[5] with { CliInput = new([], Scalar: mask) };
+
+        bool authored = source is "field" or "promoted";
+        CheckResult(WorkflowRunner.Preview(graph, Folder, Folder)[4]);
+        CheckBytes(original);
+        CheckResult(WorkflowRunner.Run(graph, Folder, Folder)[4]);
+        var expected = authored ? new[] { "zero"u8.ToArray(), "one"u8.ToArray() } : original;
+        CheckBytes(expected);
+
+        File.WriteAllBytes(first, original[0]);
+        File.WriteAllBytes(second, original[1]);
+        var journal = new DebugFileJournal(1024 * 1024);
+        try
+        {
+            CheckResult(WorkflowRunner.Run(graph, Folder, Folder, journal: journal)[4]);
+            CheckBytes(expected);
+            Assert.Equal(authored, journal.HasChanges);
+            Assert.Null(journal.Failure);
+        }
+        finally { journal.Revert(); }
+        CheckBytes(original);
+        Assert.Equal(new[] { first, second }, Directory.GetFileSystemEntries(Path.GetDirectoryName(first)!).Order());
+
+        void CheckResult(NodeResult result)
+        {
+            Assert.Null(result.Error);
+            Assert.Equal(authored ? 2 : 0, result.Effect!.Succeeded);
+            if (authored)
+                Assert.Empty(result.Effect.Diagnostics);
+            else
+            {
+                Assert.Equal(2, result.Effect.Diagnostics.Count);
+                Assert.All(result.Effect.Diagnostics, diagnostic => Assert.Contains(mask, diagnostic.Reason));
+            }
+        }
+
+        void CheckBytes(byte[][] bytes)
+        {
+            Assert.Equal(bytes[0], File.ReadAllBytes(first));
+            Assert.Equal(bytes[1], File.ReadAllBytes(second));
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void ReplaceTextWritesEachOwnFileOnlyOnRun(bool rename)
