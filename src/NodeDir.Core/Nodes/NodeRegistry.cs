@@ -4,7 +4,7 @@ public static class NodeRegistry
 {
     public static IReadOnlyList<NodeDefinition> All { get; } =
     [GoToNode.Definition, WatchFolderNode.Definition, CompareFoldersNode.Definition, FilterByExtensionNode.Definition, SortNode.Definition, SelectRangeNode.Definition, CountFilesNode.Definition, DistinctFilesNode.Definition,
-        VariableNode.Definition, BuildPathNode.Definition, CreateFolderNode.Definition, CopyNode.Definition, ZipNode.Definition, UnzipNode.Definition, RenameNode.Definition, RunQueueNode.Definition, RemoveNode.Definition,
+        VariableNode.Definition, BuildPathNode.Definition, CreateFolderNode.Definition, SelectFilesNode.Definition, WriteTextFileNode.Definition, CopyNode.Definition, ZipNode.Definition, UnzipNode.Definition, RenameNode.Definition, RunQueueNode.Definition, RemoveNode.Definition,
         InputNode.Definition, OutputNode.Definition, SplitNode.Definition, FileSetOperationsNode.Definition, JoinByAttributeNode.Definition, ReadPropertyNode.Definition, ReadTextNode.Definition, EditJsonNode.Definition, ExtractJsonFieldNode.Definition, ValidateJsonNode.Definition, AddNode.Definition, AggregateNode.Definition,
         ReadAttributeNode.Definition, HasAttributeNode.Definition, AttributeToValueNode.Definition, RenameAttributeNode.Definition, SetAttributeNode.Definition, DefaultAttributeNode.Definition, SetPlaceholderAttributeNode.Definition, RemoveAttributeNode.Definition, PlaceholderVisibilityNode.Definition, HashFilesNode.Definition, ConcatNode.Definition,
         ReplaceTextNode.Definition, OpenWithNode.Definition, RunToolNode.Definition, CheckApplicationNode.Definition, ReplaceMatchNode.Definition, RegexReplaceNode.Definition,

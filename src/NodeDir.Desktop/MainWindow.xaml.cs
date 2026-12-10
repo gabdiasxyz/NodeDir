@@ -31,6 +31,7 @@ public partial class MainWindow : Window
     private string? _runSummary;
     private bool _switching;
     private readonly Action<string> _copyParameterName;
+    private readonly Func<SaveFileDialog, bool?> _showDestinationFileDialog;
 
     public ICommand ConnectCommand { get; }
     public ICommand DisconnectCommand { get; }
@@ -41,7 +42,7 @@ public partial class MainWindow : Window
     internal MainWindow(WatchFolderPlaceholderPreferences preferences, string? shortcutPath = null,
         Action<ProcessStartInfo>? openWithStart = null, Action<string>? copyParameterName = null,
         RunElevation? runElevation = null, string[]? startupArguments = null, Func<ProcessStartInfo, Process?>? runToolStart = null,
-        string? preferencesPath = null)
+        string? preferencesPath = null, Func<SaveFileDialog, bool?>? showDestinationFileDialog = null)
     {
         _watchFolderPlaceholderPreferences = preferences;
         _preferencesPath = preferencesPath;
@@ -49,6 +50,7 @@ public partial class MainWindow : Window
         _runToolStart = runToolStart;
         _runElevation = runElevation ?? RunElevation.ForCurrentProcess();
         _copyParameterName = copyParameterName ?? Clipboard.SetText;
+        _showDestinationFileDialog = showDestinationFileDialog ?? (dialog => dialog.ShowDialog(this));
         _shortcutPath = shortcutPath ?? DefaultShortcutPath;
         _shortcuts = LoadShortcuts(_shortcutPath);
         ConnectCommand = new EditorCommand(ConnectPorts, parameter =>
@@ -181,6 +183,14 @@ public partial class MainWindow : Window
             if (dialog.ShowDialog(this) != true)
                 return;
             value = dialog.FileName;
+        }
+        else if (field.Definition.IsFilePath)
+        {
+            var dialog = new SaveFileDialog { Title = "Choose a destination file", Filter = "All files (*.*)|*.*", OverwritePrompt = false };
+            if (_showDestinationFileDialog(dialog) != true)
+                return;
+            // The destination editor accepts templates; a path from the picker is literal.
+            value = dialog.FileName.Replace("{", "{{").Replace("}", "}}");
         }
         else if (field.Definition.IsFolder)
         {

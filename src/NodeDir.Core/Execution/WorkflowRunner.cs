@@ -22,6 +22,11 @@ public static class WorkflowRunner
     {
         if (WatchWorkflow.ContainsWatcher(graph))
             throw new InvalidOperationException("Start Watch Folder with WatchWorkflow.RunAsync.");
+        if (journal is not null)
+        {
+            graph.Validate();
+            journal.ValidateTextWriter(graph);
+        }
         ValidateRunTools(graph, journal, runTool, "Run");
         return new WorkflowEvaluation(defaultFolder, pathBase, execute: true, cancellationToken, reportNotice,
             journal: journal, openWith: openWith, runTool: runTool).Evaluate(graph);

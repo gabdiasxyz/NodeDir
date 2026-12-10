@@ -6,6 +6,14 @@ internal static class WindowsPropertySuggestions
         WindowsPropertySort.GetPropertyCatalog().Where(property => property.SortType is not null &&
             FilePropertyGuide.IsFileProperty(property.CanonicalName)).ToArray()));
 
+    public static async Task<IReadOnlyList<string>> FindReadableAsync(string text)
+    {
+        var properties = await FindAsync(text).ConfigureAwait(false);
+        var query = text.Trim();
+        return query.Length > 0 && ReadPropertyNode.RelativePath.Contains(query, StringComparison.OrdinalIgnoreCase)
+            ? [ReadPropertyNode.RelativePath, .. properties.Take(11)] : properties;
+    }
+
     public static async Task<IReadOnlyList<string>> FindAsync(string text)
     {
         var catalog = await Catalog.Value.ConfigureAwait(false);

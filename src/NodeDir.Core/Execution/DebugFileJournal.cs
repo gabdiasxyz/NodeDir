@@ -28,6 +28,17 @@ public sealed class DebugFileJournal(long maximumBytes)
 
     internal static bool SupportsEffect(string node) => node is "copy" or "remove" or "rename" or "create-folder" or "replace-text";
 
+    internal void ValidateTextWriter(GraphData graph)
+    {
+        if (ContainsTextWriter(graph))
+            throw Refuse(TextWriterRefusal);
+    }
+
+    internal const string TextWriterRefusal = "Write Text File cannot run in Debug Mode because its effects are not reversible.";
+
+    internal static bool ContainsTextWriter(GraphData graph) => graph.Nodes.Any(node =>
+        node.Kind == WriteTextFileNode.Id || node.Network is { } child && ContainsTextWriter(child));
+
     // The CLI rejects unsupported effects before arming Watch or publishing any temporary results.
     internal static string? FindUnsupportedEffect(GraphData graph)
     {

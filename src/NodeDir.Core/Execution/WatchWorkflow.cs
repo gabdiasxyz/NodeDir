@@ -21,6 +21,7 @@ public static class WatchWorkflow
         RunToolAuthorization? runTool = null, int pollSeconds = -1)
     {
         graph.Validate();
+        journal?.ValidateTextWriter(graph);
         WorkflowRunner.ValidateRunTools(graph, journal, runTool, "starting Watch Folder");
         if (journal is not null && OpenWithAuthorization.ContainsOpenWith(graph))
             throw journal.Refuse("Open With cannot run in Debug Mode because its effects are not reversible.");

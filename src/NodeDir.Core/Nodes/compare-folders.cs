@@ -8,11 +8,13 @@ internal static class CompareFoldersNode
     private static readonly NodeParameter MaxDepth = new("max-depth", "Max Depth (-1 = Unlimited)", PortType.Number, "-1", Optional: true);
     private static readonly NodeParameter UseDefaultFolder = new("use-default-folder", "Use Default Folder When Both Blank",
         PortType.Boolean, "false", Connectable: false, Optional: true);
+    private static readonly NodeParameter SeparateDestination = new("separate-destination", "B Is a Separate Destination (May Not Exist Yet)",
+        PortType.Boolean, "false", Connectable: false, Optional: true);
     private static readonly StringComparer RelativePathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
     public static NodeDefinition Definition { get; } = new(Id, "Compare Folders",
         "Recursively compare local folders by relative file path, not contents; skip links inside the trees",
         null, PortType.Files, [new(FolderA, "FOLDER A", PortType.String, "", IsFolder: true),
-            new(FolderB, "FOLDER B", PortType.String, "", IsFolder: true), MaxDepth, UseDefaultFolder], Evaluate,
+            new(FolderB, "FOLDER B", PortType.String, "", IsFolder: true), MaxDepth, UseDefaultFolder, SeparateDestination], Evaluate,
         PrimaryOutput: new("only-a", "Only A", PortType.Files),
         ExtraOutputs: [new(OnlyB, "Only B", PortType.Files), new(CommonA, "Common A", PortType.Files), new(CommonB, "Common B", PortType.Files)]);
 
@@ -33,8 +35,14 @@ internal static class CompareFoldersNode
         if (a.Length == 0 || b.Length == 0)
             return new([], "Enter paths for Folder A and Folder B.");
 
-        var (aRoot, aKey) = FileEntryKeys.GetLocalSourceFolder(a, pathBase, context.Preview is not null);
-        var (bRoot, bKey) = a == b ? (aRoot, aKey) : FileEntryKeys.GetLocalSourceFolder(b, pathBase, context.Preview is not null);
+        var preview = context.Preview is not null;
+        var separate = context.Value(SeparateDestination) == "true";
+        var (aRoot, aKey) = FileEntryKeys.GetLocalSourceFolder(a, pathBase, preview);
+        var (bRoot, bKey) = separate
+            ? FileEntryKeys.GetLocalDestination(b, pathBase, preview, "Compare Folders", requireOrdinaryFolders: true, allowMissingFolders: true)
+            : a == b ? (aRoot, aKey) : FileEntryKeys.GetLocalSourceFolder(b, pathBase, preview);
+        if (separate && (FileSelectionPaths.IsSameOrWithin(aKey, bKey) || FileSelectionPaths.IsSameOrWithin(bKey, aKey)))
+            return new([], "The source and destination folders must be separate, not nested.");
         // The Go Recursive recipe opts into the default folder and supplies one
         // operand to both sides. At depth zero, match Go To's ordinal order.
         var aOrder = useDefaultFolder && a == b && maxDepth == 0 ? StringComparer.Ordinal : RelativePathComparer;
@@ -53,9 +61,17 @@ internal static class CompareFoldersNode
                 }
             };
 
-        var bPaths = RelativeFiles(bKey, maxDepth, RelativePathComparer, context);
+        var bPaths = separate && ArchiveFiles.CheckFolder(bKey, context.Preview) != bKey
+            ? ReadMissingDestination() : RelativeFiles(bKey, maxDepth, RelativePathComparer, context);
         var aSet = aPaths.ToHashSet(RelativePathComparer);
         var bSet = bPaths.ToHashSet(RelativePathComparer);
+
+        string[] ReadMissingDestination()
+        {
+            // An absent directory can still have files planned by an earlier effect.
+            _ = context.IsPreviewTreeEmpty?.Invoke(bKey, maxDepth);
+            return [];
+        }
 
         NodeResult Select(string root, string[] files, HashSet<string>? other = null, bool common = false)
         {

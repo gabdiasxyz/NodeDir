@@ -16,6 +16,8 @@
     <EmbeddedResource Include="Templates/split-by-attribute-presence.ndir" LogicalName="NodeDir.split-by-attribute-presence.ndir" />
     <EmbeddedResource Include="Templates/find-duplicates.ndir" LogicalName="NodeDir.find-duplicates.ndir" />
     <EmbeddedResource Include="Templates/go-recursive.ndir" LogicalName="NodeDir.go-recursive.ndir" />
+    <EmbeddedResource Include="Templates/copy-missing-files.ndir" LogicalName="NodeDir.copy-missing-files.ndir" />
+    <EmbeddedResource Include="Templates/prepare-handoff.ndir" LogicalName="NodeDir.prepare-handoff.ndir" />
 
     <EmbeddedResource Include="Templates/is-blank.ndir" LogicalName="NodeDir.is-blank.ndir" />
     <EmbeddedResource Include="Templates/all-true.ndir" LogicalName="NodeDir.all-true.ndir" />

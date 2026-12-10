@@ -749,6 +749,39 @@ public sealed class EditorTests
         }
     });
 
+    [Fact]
+    public Task DebugRefusesTextWriterAtDesktopRunEntry() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-debug-writer-");
+        var project = Path.Combine(folder.FullName, "debug.ndir");
+        var earlier = Path.Combine(folder.FullName, "earlier");
+        var graph = new WorkflowGraph();
+        graph.Add("create-folder").Value = earlier;
+        graph.Add("write-text-file").Value = Path.Combine(folder.FullName, "message.txt");
+        ProjectFile.Save(project, graph, new(AutomaticPreview: false), folder.FullName);
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences("sample.txt"),
+            runElevation: new(false, () => throw new InvalidOperationException(), _ => throw new InvalidOperationException()));
+        try
+        {
+            window.OpenProject(project);
+            ClickDebugMode(window);
+            var status = Assert.IsType<TextBlock>(window.FindName("PreviewDebugStatus"));
+            Assert.Equal("Debug Mode is active", status.Text);
+            var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
+            run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+            Assert.Contains("Write Text File cannot run in Debug Mode", status.Text);
+            var options = Assert.IsType<Button>(window.FindName("RunOptionsButton"));
+            Assert.True(Assert.IsType<MenuItem>(Assert.Single(options.ContextMenu.Items)).IsChecked);
+            Assert.False(Directory.Exists(earlier));
+        }
+        finally
+        {
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
     private static ToggleButton EnableAutoPreview(MainWindow window)
     {
         var auto = Assert.IsType<ToggleButton>(window.FindName("AutomaticPreviewToggle"));
@@ -1486,7 +1519,8 @@ public sealed class EditorTests
                 !node.Id.StartsWith("for-loop-", StringComparison.Ordinal))
             .Concat(NodePaletteCatalog.LoopEntries).Select(node => node.Id)
             .Concat([SubnetTemplate.MovePaletteId, SubnetTemplate.HasFilesPaletteId, SubnetTemplate.FindDuplicatesPaletteId,
-                SubnetTemplate.GoRecursivePaletteId, "template:split-by-attribute-presence", "template:is-blank", "template:all-true", "template:append-text",
+                SubnetTemplate.GoRecursivePaletteId, SubnetTemplate.CopyMissingFilesPaletteId, SubnetTemplate.PrepareHandoffPaletteId,
+                "template:split-by-attribute-presence", "template:is-blank", "template:all-true", "template:append-text",
                 "template:prepend-text", "template:trim-whitespace", "template:edit-json-file", "template:check-json-syntax",
                 SubnetTemplate.OpenFilesByExtensionPaletteId, SubnetTemplate.OpenFirstFilePaletteId,
                 "template:filter-by-name", "template:filter-by-size", "template:filter-by-text",
@@ -1503,6 +1537,25 @@ public sealed class EditorTests
         Assert.Contains(SubnetTemplate.GoRecursivePaletteEntry, Assert.Single(folders, folder => folder.Name == "Files").Nodes);
         Assert.Equal(new[] { GraphPorts.Input, GraphPorts.Output }, Assert.Single(folders, folder => folder.Name == "Subnet").Nodes.Select(node => node.Id));
     }
+
+    [Theory]
+    [InlineData("Copy Missing Files", "copy-missing-files", "compare-folders")]
+    [InlineData("Prepare Handoff", "prepare-handoff", "zip")]
+    public Task HandoffRecipesInsertAsEditableSubnets(string label, string template, string primitive) => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            window.OpenNodePalette(new Point(80, 100));
+            Assert.IsType<TextBox>(window.FindName("NodeSearch")).Text = label;
+            ClickPaletteRow(Assert.IsType<ListBox>(window.FindName("NodeMatches")), label);
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var subnet = Assert.Single(graph.Nodes);
+            Assert.Equal(template, subnet.TemplateId);
+            Assert.Contains(Assert.IsType<WorkflowGraph>(subnet.Network).Nodes, node => node.Definition.Id == primitive);
+        }
+        finally { window.Close(); }
+    });
 
     [Theory]
     [InlineData(true)]
@@ -1647,6 +1700,45 @@ public sealed class EditorTests
             Assert.Empty(Assert.IsType<WorkflowGraph>(window.DataContext).Nodes);
         }
         finally { window.Close(); }
+    });
+
+    [Fact]
+    public Task WriteTextFileBrowseKeepsLiteralPathAcrossSaveAndLoad() => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-writer-picker-");
+        var project = Path.Combine(folder.FullName, "writer.ndir");
+        var literal = Path.Combine(folder.FullName, "report{##}.txt");
+        var authored = Path.Combine(folder.FullName, "authored{##}.txt");
+        var window = new MainWindow(new WatchFolderPlaceholderPreferences("sample.txt"),
+            showDestinationFileDialog: dialog => { dialog.FileName = literal; return true; });
+        try
+        {
+            ProjectFile.Save(project, new WorkflowGraph(), new(AutomaticPreview: false), folder.FullName);
+            window.OpenProject(project);
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var writer = graph.Add("write-text-file");
+            graph.Add("write-text-file").Value = authored;
+            var card = new ContentPresenter { Content = writer, ContentTemplate = Assert.IsType<DataTemplate>(window.FindResource("GraphNode")) };
+            _ = FindParameterField(card, "DESTINATION PATH");
+            var browse = Assert.Single(VisualDescendants(card).OfType<Button>(), button =>
+                button.Visibility == Visibility.Visible && Equals(button.Content, "Browse…"));
+            browse.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ClickAction(window, "Save");
+
+            var loaded = NodeDir.Core.ProjectFile.Load(project);
+            var preview = WorkflowRunner.Preview(loaded.Graph, folder.FullName, folder.FullName);
+            Assert.Equal(literal, Assert.Single(preview[0].Files));
+            var run = WorkflowRunner.Run(loaded.Graph, folder.FullName, folder.FullName);
+            Assert.Equal(literal, Assert.Single(run[0].Files));
+            Assert.Equal(Path.Combine(folder.FullName, "authored00.txt"), Assert.Single(run[1].Files));
+            Assert.True(File.Exists(literal));
+            Assert.False(File.Exists(Path.Combine(folder.FullName, "report00.txt")));
+        }
+        finally
+        {
+            window.Close();
+            folder.Delete(recursive: true);
+        }
     });
 
     [Fact]

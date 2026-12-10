@@ -80,6 +80,12 @@ public partial class MainWindow
         {
             CommitFocusedFieldEdit();
             snapshot = tab.Graph.CaptureData();
+            if (tab.Journal is not null && DebugFileJournal.ContainsTextWriter(snapshot))
+            {
+                ReportDebugFailure(tab, DebugFileJournal.TextWriterRefusal);
+                ShowPreview();
+                return;
+            }
             projectFolder = ProjectFolder(tab);
             watching = WatchWorkflow.ContainsWatcher(snapshot);
             var hasOpenWith = OpenWithAuthorization.ContainsOpenWith(snapshot);
@@ -87,10 +93,9 @@ public partial class MainWindow
             var project = tab.Path ?? tab.Name;
             if (RunToolAuthorization.ContainsRunTool(snapshot))
             {
-                var blocked = tab.Journal is not null ? "in Debug Mode" : null;
-                if (blocked is not null)
+                if (tab.Journal is not null)
                 {
-                    var reason = $"Run Tool cannot run {blocked}. No workflow was started.";
+                    const string reason = "Run Tool cannot run in Debug Mode. No workflow was started.";
                     ReportErrors("Run", [reason]);
                     AppendTerminalLine(tab, reason);
                     return;

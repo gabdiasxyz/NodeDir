@@ -1,0 +1,32 @@
+{
+  "version": 4,
+  "options": {},
+  "graph": {
+    "nodes": [
+      {
+        "kind": "subnet", "name": "Copy Missing Files", "templateId": "copy-missing-files", "parameters": { "source": "", "destination": "" },
+        "network": {
+          "nodes": [
+            { "kind": "input", "x": 0, "y": 0, "parameters": {}, "port": { "id": "source", "label": "Source Folder", "type": "String",
+              "parameter": { "id": "source", "label": "Source Folder", "type": "String", "defaultValue": "", "isFolder": true, "literalPath": true } } },
+            { "kind": "input", "x": 0, "y": 150, "parameters": {}, "port": { "id": "destination", "label": "Separate Destination Folder", "type": "String",
+              "parameter": { "id": "destination", "label": "Separate Destination Folder", "type": "String", "defaultValue": "", "isFolder": true, "literalPath": true } } },
+            { "kind": "compare-folders", "x": 620, "y": 0, "parameters": { "folder-a": "", "folder-b": "", "separate-destination": "true" } },
+            { "kind": "copy", "x": 930, "y": 0, "parameters": { "value": "", "preserve-relative-paths": "true" } },
+            { "kind": "output", "x": 1240, "y": 0, "parameters": {}, "port": { "id": "result", "label": "Copied Files", "type": "Files" } },
+            { "kind": "build-path", "x": 310, "y": 150, "parameters": { "base": "", "relative": "" } }
+          ],
+          "links": [
+            { "from": 0, "to": 2, "source": "port", "target": "folder-a" },
+            { "from": 1, "to": 5, "source": "port", "target": "base" },
+            { "from": 5, "to": 2, "source": "value", "target": "folder-b" },
+            { "from": 2, "to": 3, "source": "only-a", "target": "files" },
+            { "from": 5, "to": 3, "source": "value", "target": "value" },
+            { "from": 3, "to": 4, "source": "files", "target": "port" }
+          ]
+        }
+      }
+    ],
+    "links": []
+  }
+}

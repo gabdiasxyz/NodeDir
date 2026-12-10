@@ -29,10 +29,10 @@ internal static class NodePaletteCatalog
 
     public static IReadOnlyList<PaletteFolder> Folders { get; } =
     [
-        Folder("Files", "goto", NodeKind.WatchFolder, "placeholder-visibility", SubnetTemplate.GoRecursivePaletteId, "filter-by-extension",
+        Folder("Files", "goto", SelectFilesNode.Id, NodeKind.WatchFolder, "placeholder-visibility", SubnetTemplate.GoRecursivePaletteId, "filter-by-extension",
             SubnetTemplate.FilterByNamePaletteId, SubnetTemplate.FilterBySizePaletteId, SubnetTemplate.FilterByTextPaletteId,
-            "sort", "select-range", "count-files", "distinct-files", "file-set-operations", JoinByAttributeNode.Id, "compare-folders", SubnetTemplate.FindDuplicatesPaletteId, "zip", "unzip"),
-        Folder("File Operations", "build-path", "create-folder", "copy", "rename", "replace-text", "open-with", "run-tool", SubnetTemplate.OpenFilesByExtensionPaletteId, SubnetTemplate.OpenFirstFilePaletteId, "remove", SubnetTemplate.MovePaletteId),
+            "sort", "select-range", "count-files", "distinct-files", "file-set-operations", JoinByAttributeNode.Id, "compare-folders", SubnetTemplate.FindDuplicatesPaletteId, "zip", "unzip", SubnetTemplate.PrepareHandoffPaletteId),
+        Folder("File Operations", "build-path", "create-folder", WriteTextFileNode.Id, "copy", SubnetTemplate.CopyMissingFilesPaletteId, "rename", "replace-text", "open-with", "run-tool", SubnetTemplate.OpenFilesByExtensionPaletteId, SubnetTemplate.OpenFirstFilePaletteId, "remove", SubnetTemplate.MovePaletteId),
         MediaFolder("Archives", "rar", "unrar"),
         MediaFolder("Images", "compress-image", "resize-image", "crop-image", "convert-image", "rotate-image", "flip-image", "change-colorspace-image", "strip-image-metadata"),
         MediaFolder("PDF", "image-to-pdf", "docs-to-pdf", "extract-pdf-page", "combine-pdf", "extract-pdf-text", "ocr-pdf", "rotate-pdf", "compress-pdf"),

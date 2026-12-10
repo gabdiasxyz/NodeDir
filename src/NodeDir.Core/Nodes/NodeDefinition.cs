@@ -19,8 +19,14 @@ public sealed record NodeParameter(string Id, string Label, PortType Type, strin
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     bool IsExecutable = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    bool IsZipPath = false)
+    bool IsZipPath = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    bool IsFilePath = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    bool LiteralPath = false)
 {
+    internal bool IsProjectPath => IsFolder || IsZipPath || IsFilePath;
+
     public bool AcceptsChoiceValue(string value) => Choices is null || ChoiceIndex(value) >= 0;
 
     public int ChoiceIndex(string value)

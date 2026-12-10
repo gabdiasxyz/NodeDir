@@ -78,10 +78,22 @@ internal static class ArchiveFiles
         FileEntryKeys.GetLocalDestination(folder, context.PathBase, context.Preview is not null, operation,
             requireOrdinaryFolders: true, allowMissingFolders: true).FolderKey;
 
+    public static (string Path, string Parent) FileDestination(NodeContext context, string operand, string operation, bool zip = false)
+    {
+        operand = FileEntryKeys.TrimFolderOperand(operand);
+        var name = Path.GetFileName(operand);
+        if (!IsSafeName(name) || zip && !IsZip(name) || Path.IsPathRooted(operand) && !Path.IsPathFullyQualified(operand))
+            throw new IOException(zip ? "Enter an ordinary file path ending in .zip." : "Enter an ordinary destination file path.");
+        var parent = Destination(context, Path.GetDirectoryName(operand) is { Length: > 0 } folder ? folder : ".", operation);
+        return (Path.Combine(parent, name), parent);
+    }
+
     public static bool IsZip(string path) => Path.GetExtension(path).Equals(".zip", StringComparison.OrdinalIgnoreCase);
 
-    public static bool IsSafeName(string name) => name.Length is > 0 and <= 255 && FileSafety.IsValidFilename(name) &&
-        name.IndexOfAny(['/', '\\', ':']) < 0 && (!OperatingSystem.IsWindows() || !name.Contains('~'));
+    public static bool IsSafeEntryComponent(string name) => name.Length is > 0 and <= 255 && FileSafety.IsValidFilename(name) &&
+        name.IndexOfAny(['/', '\\', ':']) < 0;
+
+    public static bool IsSafeName(string name) => IsSafeEntryComponent(name) && (!OperatingSystem.IsWindows() || !name.Contains('~'));
 
     public static void RequireVacantFile(string path, PathReservations? preview)
     {
@@ -323,18 +335,22 @@ internal static class ArchiveFiles
         private static extern int CreateUnixDirectory([MarshalAs(UnmanagedType.LPUTF8Str)] string path, uint mode);
     }
 
-    public static FileStream OpenSource(NodeContext context, NodeResult input, int row, string name)
+    public static FileStream OpenSource(NodeContext context, NodeResult input, int row, string name, bool allowLiteralTildes = false)
     {
         var path = input.Files[row];
         // Planned files may have a parent directory that does not exist yet.
         if (context.Preview is not null && input.IsFilePlannedAt(row))
             throw new PreviewDeferredException($"{name} needs the planned files to exist. Use Run to read their contents.");
-        if (!context.IsCurrentFile(row) || !IsSafeName(Path.GetFileName(path)))
+        var leaf = Path.GetFileName(path);
+        if (!context.IsCurrentFile(row) || !(allowLiteralTildes ? IsSafeEntryComponent(leaf) : IsSafeName(leaf)))
             throw new IOException($"Expected an ordinary current file: {path}");
         var (_, key) = FileEntryKeys.GetLocalDestination(Path.GetDirectoryName(path)!, context.PathBase,
             context.Preview is not null, name, requireOrdinaryFolders: true);
         using var parent = new DirectoryScope(key, create: false);
-        if (FileSafety.ReadAttributes(Path.Combine(key, Path.GetFileName(path))) is not { } attributes ||
+        var physical = Path.Combine(key, leaf);
+        // A ZIP entry is a literal name, but the source must not be a DOS alias.
+        if ((allowLiteralTildes && !FileEntryKeys.HasLiteralTildeEntry(physical)) ||
+            FileSafety.ReadAttributes(physical) is not { } attributes ||
             (attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0)
             throw new IOException($"Expected an ordinary file: {path}");
         return FileContentReader.Open(context, input, row, name, "read", verifyLocalTextPath: true);

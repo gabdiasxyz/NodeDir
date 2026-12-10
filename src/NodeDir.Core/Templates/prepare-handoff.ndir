@@ -1,0 +1,29 @@
+{
+  "version": 4,
+  "options": {},
+  "graph": {
+    "nodes": [
+      {
+        "kind": "subnet", "name": "Prepare Handoff", "templateId": "prepare-handoff", "parameters": { "working": "", "archive": "" },
+        "network": {
+          "nodes": [
+            { "kind": "input", "x": 0, "y": 0, "parameters": {}, "port": { "id": "source", "label": "Rooted Files", "type": "Files" } },
+            { "kind": "input", "x": 0, "y": 130, "parameters": {}, "port": { "id": "working", "label": "Existing Working Folder", "type": "String",
+              "parameter": { "id": "working", "label": "Existing Working Folder", "type": "String", "defaultValue": "", "isFolder": true } } },
+            { "kind": "input", "x": 0, "y": 260, "parameters": {}, "port": { "id": "archive", "label": "New ZIP Path", "type": "String",
+              "parameter": { "id": "archive", "label": "New ZIP Path", "type": "String", "defaultValue": "", "isZipPath": true } } },
+            { "kind": "zip", "x": 330, "y": 0, "parameters": { "value": "", "preserve-relative-paths": "true", "manifest": "manifest.json" } },
+            { "kind": "output", "x": 660, "y": 0, "parameters": {}, "port": { "id": "result", "label": "Handoff ZIP", "type": "Files" } }
+          ],
+          "links": [
+            { "from": 0, "to": 3, "source": "port", "target": "files" },
+            { "from": 1, "to": 3, "source": "port", "target": "working" },
+            { "from": 2, "to": 3, "source": "port", "target": "value" },
+            { "from": 3, "to": 4, "source": "archive", "target": "port" }
+          ]
+        }
+      }
+    ],
+    "links": []
+  }
+}

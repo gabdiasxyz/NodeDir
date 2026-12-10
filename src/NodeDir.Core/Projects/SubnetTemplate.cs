@@ -11,6 +11,8 @@ public static class SubnetTemplate
     public const string FindDuplicatesPaletteId = "template:" + FindDuplicatesTemplateId;
     public const string GoRecursiveTemplateId = "go-recursive";
     public const string GoRecursivePaletteId = "template:" + GoRecursiveTemplateId;
+    public const string CopyMissingFilesPaletteId = "template:copy-missing-files";
+    public const string PrepareHandoffPaletteId = "template:prepare-handoff";
 
     public const string OpenFilesByExtensionPaletteId = "template:open-files-by-extension";
     public const string OpenFirstFilePaletteId = "template:open-first-file";
@@ -44,6 +46,11 @@ public static class SubnetTemplate
             PortType.Files, PortType.Files, [], _ => throw new InvalidOperationException("Insert the subnet template first.")), "split-by-attribute-presence"),
         new Template(FindDuplicatesPaletteEntry, "find-duplicates"),
         new Template(GoRecursivePaletteEntry, "go-recursive"),
+        new Template(new(CopyMissingFilesPaletteId, "Copy Missing Files",
+            "Copy paths missing from a separate destination; create needed folders, never update or delete existing files",
+            null, PortType.Files, [], _ => throw new InvalidOperationException("Insert the subnet template first.")), "copy-missing-files"),
+        FileFilter(PrepareHandoffPaletteId, "Prepare Handoff",
+            "Manually archive a rooted file selection with a JSON manifest. Use an existing working folder and a new ZIP path outside the source roots."),
         FileFilter(FilterByNamePaletteId, "Filter by Name", "Match a literal substring in the normalized filename (including extension), ignoring case"),
         FileFilter(FilterBySizePaletteId, "Filter by Size", "Match files at or above the minimum size in bytes; missing sizes go to Unmatched"),
         FileFilter(FilterByTextPaletteId, "Filter by Text", "Match a literal substring in file contents, ignoring case; unreadable files go to Unmatched"),

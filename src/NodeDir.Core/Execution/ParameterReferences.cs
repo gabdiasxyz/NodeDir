@@ -25,7 +25,7 @@ public static class ParameterReferences
         return name.ToString();
     }
 
-    internal enum Grammar { Text, Condition, RegexPattern, RegexReplacement, RenameReplacement }
+    internal enum Grammar { Text, Condition, RegexPattern, RegexReplacement, RenameReplacement, Literal }
     internal enum PartKind { Syntax, Literal, Reference, Sequence, Row, Expression }
     internal readonly record struct Part(PartKind Kind, string Text, ValueSeries? Series = null,
         StringExpression.Program? Expression = null);
@@ -452,7 +452,7 @@ public static class ParameterReferences
 
         private string Raw(NodeParameter parameter) => node.Parameters.GetValueOrDefault(parameter.Id, parameter.DefaultValue);
         internal bool Formats(NodeParameter parameter) => parameter.Type == PortType.String && parameter.Choices is null &&
-            Syntax(parameter.Id) != Grammar.Condition &&
+            Syntax(parameter.Id) is not (Grammar.Condition or Grammar.Literal) &&
             (node.Kind != "variable" || node.VariableType == PortType.String);
         internal Grammar Syntax(string id) => _grammars.TryGetValue(id, out var grammar) ? grammar :
             _grammars[id] = FindSyntax(node, id);
@@ -462,6 +462,8 @@ public static class ParameterReferences
             if (node.Network is { } graph)
             {
                 var index = Array.FindIndex(graph.Nodes, child => child.Kind == GraphPorts.Input && child.Port?.Id == id);
+                if (index >= 0 && graph.Nodes[index].Port?.Parameter?.LiteralPath == true)
+                    return Grammar.Literal;
                 var uses = graph.Links.Where(link => link.From == index && link.Source == GraphPorts.Boundary)
                     .Select(link => FindSyntax(graph.Nodes[link.To], link.Target)).Distinct().ToArray();
                 if (uses is [var single])
@@ -477,6 +479,7 @@ public static class ParameterReferences
                 ("rename", "replacement") => Grammar.RenameReplacement,
                 ("regex-replace", "replacement") => Grammar.RegexReplacement,
                 ("rename", "value") or ("regex-replace" or "regex-match" or "regex", "pattern") => Grammar.RegexPattern,
+                (WriteTextFileNode.Id, "contents") or (SelectFilesNode.Id, "value") => Grammar.Literal,
                 _ => Grammar.Text
             };
         }
@@ -490,7 +493,7 @@ public static class ParameterReferences
         {
             // Paths may come from native pickers or existing projects. A promoted literal
             // must keep the same spelling if any direct target consumes it as a path.
-            if (field.IsFolder || field.IsZipPath || field.IsExecutable || owner.EncodedFolderPath ||
+            if (field.IsProjectPath || field.IsExecutable || owner.EncodedFolderPath ||
                 (owner.Kind, field.Id) == ("build-path", "relative"))
                 return true;
             if (owner.Network is not { } graph) return false;

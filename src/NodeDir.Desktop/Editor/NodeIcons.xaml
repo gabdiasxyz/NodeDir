@@ -145,6 +145,16 @@
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,2 H15 M2,6 H11 M2,10 H11 M2,14 H15" />
         </DrawingImage.Drawing>
     </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.select-files">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,3 L2.5,4.5 L5,1.5 M7,3 H15 M1,8 L2.5,9.5 L5,6.5 M7,8 H15 M1,13 L2.5,14.5 L5,11.5 M7,13 H15" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.write-text-file">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M8,15 H2 V1 H10 L14,5 V7 M10,1 V5 H14 M4.5,7 H8 M4.5,10 H7 M9,13 L13,9 L15,11 L11,15 H9 Z" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
     <DrawingImage x:Key="NodeIcon.variable">
         <DrawingImage.Drawing>
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,12 L5,2 L9,12 M2.5,8 H7.5 M8,15 L11.5,7 L15,15 M9.4,12 H13.6" />
@@ -183,6 +193,16 @@
     <DrawingImage x:Key="NodeIcon.zip">
         <DrawingImage.Drawing>
             <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,2 H14 V14 H2 Z M5,5 L8,8 L11,5 M8,8 V11 M6,11 H10" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.copy-missing-files">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M1,11 V2 H7 L9,4 H13 M4,7 H10 L12,9 H15 V15 H4 Z M7,12 H12 M9.5,10 V14" />
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="NodeIcon.prepare-handoff">
+        <DrawingImage.Drawing>
+            <GeometryDrawing Pen="{StaticResource NodeIconStroke}" Geometry="M2,6 H14 V15 H2 Z M4,6 V2 H12 V6 M6,2 V1 H10 V2 M2,10 H14 M7,9 H9 V11 H7 Z" />
         </DrawingImage.Drawing>
     </DrawingImage>
     <DrawingImage x:Key="NodeIcon.unzip">
@@ -701,6 +721,10 @@
             <Trigger Property="Tag" Value="compare-folders"><Setter Property="Source" Value="{StaticResource NodeIcon.compare-folders}" /></Trigger>
             <Trigger Property="Tag" Value="create-folder"><Setter Property="Source" Value="{StaticResource NodeIcon.create-folder}" /></Trigger>
             <Trigger Property="Tag" Value="zip"><Setter Property="Source" Value="{StaticResource NodeIcon.zip}" /></Trigger>
+            <Trigger Property="Tag" Value="select-files"><Setter Property="Source" Value="{StaticResource NodeIcon.select-files}" /></Trigger>
+            <Trigger Property="Tag" Value="write-text-file"><Setter Property="Source" Value="{StaticResource NodeIcon.write-text-file}" /></Trigger>
+            <Trigger Property="Tag" Value="{x:Static core:SubnetTemplate.CopyMissingFilesPaletteId}"><Setter Property="Source" Value="{StaticResource NodeIcon.copy-missing-files}" /></Trigger>
+            <Trigger Property="Tag" Value="{x:Static core:SubnetTemplate.PrepareHandoffPaletteId}"><Setter Property="Source" Value="{StaticResource NodeIcon.prepare-handoff}" /></Trigger>
             <Trigger Property="Tag" Value="unzip"><Setter Property="Source" Value="{StaticResource NodeIcon.unzip}" /></Trigger>
             <Trigger Property="Tag" Value="distinct-files"><Setter Property="Source" Value="{StaticResource NodeIcon.distinct-files}" /></Trigger>
             <Trigger Property="Tag" Value="aggregate"><Setter Property="Source" Value="{StaticResource NodeIcon.aggregate}" /></Trigger>
