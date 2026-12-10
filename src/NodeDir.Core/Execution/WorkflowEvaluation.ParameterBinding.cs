@@ -66,8 +66,8 @@ internal sealed partial class WorkflowEvaluation
             var data = _data;
             var inputs = _inputs;
             var values = data.ParameterValues;
-            bool IsPromotedLiteral(string id) => data.Node.Kind == "rename" && inputs.TryGetValue(id, out var signal) &&
-                signal.AuthoredInputDefault;
+            bool IsPromotedLiteral(string id) => (data.Node.Kind == "rename" || (data.Node.Kind, id) == ("copy", "value")) &&
+                inputs.TryGetValue(id, out var signal) && signal.AuthoredInputDefault;
             if (data.Definition.Parameters.Any(parameter => IsPromotedLiteral(parameter.Id)))
             {
                 // Root promotion moves a saved field's text to Input. Resolve it in the

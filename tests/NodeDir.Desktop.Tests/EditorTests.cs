@@ -507,6 +507,78 @@ public sealed class EditorTests
     });
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task ExplicitPreviewUsesTheFocusedPropertyDraft(bool shortcut) => RunOnSta(() =>
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-focused-preview-");
+        var window = new MainWindow(new(AutoPreviewDelayMilliseconds: 100), shortcutPath: Path.Combine(folder.FullName, "hotkeys.json"))
+            { ShowInTaskbar = false };
+        try
+        {
+            var input = folder.CreateSubdirectory("input");
+            File.WriteAllText(Path.Combine(input.FullName, "evidence.txt"), "abc");
+            var graph = new WorkflowGraph();
+            var source = graph.Add("goto", new Point(70, 70));
+            source.Value = input.FullName;
+            var property = graph.Add("read-property", new Point(300, 70));
+            property.Value = "System.FileName";
+            property.Fields.Single(field => field.Definition.Id == "attribute").Value = "Observed";
+            Assert.True(graph.Connect(source.Output, property.Input));
+            var path = Path.Combine(folder.FullName, "preview.ndir");
+            ProjectFile.Save(path, graph, new(AutomaticPreview: false));
+            window.Show();
+            window.OpenProject(path);
+            var loaded = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var reader = loaded.Nodes[1];
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            editor.SelectedItem = reader;
+            window.UpdateLayout();
+            var container = Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(reader));
+            var value = reader.Fields.Single(field => field.Definition.Id == "value");
+            var text = Assert.Single(VisualDescendants(container).OfType<TextBox>(),
+                box => box.IsVisible && ReferenceEquals(box.DataContext, value));
+            Assert.True(text.Focus());
+            var binding = text.GetBindingExpression(TextBox.TextProperty)!;
+
+            text.SetCurrentValue(TextBox.TextProperty, "System.SizeX");
+            text.Select(text.Text.Length - 1, 1);
+            WithUnmodifiedInput(() => PressNativeKey(0x2E /* VK_DELETE */, 0x153));
+            Assert.Equal("System.Size", text.Text);
+            Assert.Equal(2, loaded.Nodes.Count);
+            Assert.True(binding.IsDirty);
+            Assert.Equal("System.FileName", value.Value);
+            Assert.Same(text, Keyboard.FocusedElement);
+
+            var preview = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+            if (shortcut)
+            {
+                EnableAutoPreview(window);
+                PumpUntil(window.Dispatcher, () => preview.Items.OfType<PreviewRow>().Any(row => row.Suffix.Contains("Observed = evidence.txt")));
+                Assert.True(binding.IsDirty);
+                Assert.Equal("System.FileName", value.Value);
+                Assert.Same(text, Keyboard.FocusedElement);
+                WithUnmodifiedInput(() => PressNativeKey(0x74 /* VK_F5 */, 0x3F));
+            }
+            else
+                Assert.IsType<MenuItem>(window.FindName("RunButton")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+
+            Assert.Equal("System.Size", value.Value);
+            Assert.False(binding.IsDirty);
+            Assert.Same(text, Keyboard.FocusedElement);
+            PumpUntil(window.Dispatcher, () => preview.Items.OfType<PreviewRow>().Any(row => row.Suffix.Contains("Observed = 3")));
+            Assert.Equal(shortcut, Assert.IsType<ToggleButton>(window.FindName("AutomaticPreviewToggle")).IsChecked);
+        }
+        finally
+        {
+            Keyboard.ClearFocus();
+            ClickAction(window, "Save");
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    });
+
+    [Theory]
     [InlineData("Run")]
     [InlineData("Kill")]
     [InlineData("Close")]
@@ -2016,6 +2088,34 @@ public sealed class EditorTests
         }
     });
 
+    [Fact]
+    public Task RunRefusedByDebugInAnotherTabAppendsToTheExistingTerminal() => RunOnSta(() =>
+    {
+        using var fixture = new AdministratorRunFixture();
+        var window = new MainWindow(new(), runElevation: new(false, () => throw new NotSupportedException(),
+            _ => throw new NotSupportedException()));
+        try
+        {
+            var tabs = Assert.IsType<ListBox>(window.FindName("ProjectTabs"));
+            var otherTab = Assert.Single(tabs.Items);
+            window.OpenProject(fixture.Path);
+            var runTab = tabs.SelectedItem;
+            AdministratorRunFixture.Run(window);
+            PumpUntil(window.Dispatcher, () => fixture.Terminal(window).Contains("Run finished."));
+            var report = fixture.Terminal(window);
+
+            tabs.SelectedItem = otherTab;
+            ClickDebugMode(window);
+            tabs.SelectedItem = runTab;
+            AdministratorRunFixture.Run(window);
+
+            const string refusal = "Disable Debug Mode in the other project before running this one.";
+            Assert.Equal(report + refusal + Environment.NewLine, fixture.Terminal(window));
+            Assert.Contains(refusal, Assert.IsType<Run>(window.FindName("ErrorBannerMessage")).Text);
+        }
+        finally { window.Close(); }
+    });
+
     [Theory]
     [InlineData("switched tab")]
     [InlineData("changed source")]
@@ -2660,7 +2760,18 @@ public sealed class EditorTests
                 PumpUntil(window.Dispatcher, () => label.Text == "Run");
             }
 
-            void Decide(bool allow)
+            if (!changeSettingsDuringConsent)
+            {
+                var terminal = Assert.IsType<RichTextBox>(window.FindName("TerminalOutput"));
+                PumpUntil(window.Dispatcher, () => TerminalText(terminal).Contains("Run finished."));
+                var report = TerminalText(terminal);
+                Decide(allow: false, previousRun: true);
+                Assert.Equal(report + "Run canceled: Open With was not approved." + Environment.NewLine, TerminalText(terminal));
+                Assert.Equal("Run", label.Text);
+                Assert.Single(launches);
+            }
+
+            void Decide(bool allow, bool previousRun = false)
             {
                 // The click enters the real ShowDialog dispatcher loop only for upfront consent.
                 var inspect = window.Dispatcher.InvokeAsync(() =>
@@ -2672,8 +2783,8 @@ public sealed class EditorTests
                         Assert.Equal("Run", label.Text);
                         Assert.DoesNotContain("Watching", title.Text);
                         Assert.Contains(application, Assert.IsType<TextBlock>(dialog.FindName("MessageText")).Text);
-                        Assert.False(File.Exists(copied));
-                        Assert.Empty(launches);
+                        Assert.Equal(previousRun, File.Exists(copied));
+                        Assert.Equal(previousRun ? 1 : 0, launches.Count);
                         if (allow && changeSettingsDuringConsent)
                         {
                             // Model changes during the modal dispatcher loop must not replace the consented snapshot.

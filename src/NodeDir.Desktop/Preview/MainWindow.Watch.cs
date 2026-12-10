@@ -61,8 +61,6 @@ public partial class MainWindow
         }
         if (_openingAdministratorProject)
             return;
-        if (tab.Options.AutomaticallyClearTerminal)
-            ClearTerminal(tab);
         if (_projects.Any(other => other != tab && other.Journal is not null))
         {
             const string error = "Disable Debug Mode in the other project before running this one.";
@@ -212,6 +210,7 @@ public partial class MainWindow
         tab.Watcher = session;
         tab.WatchError = null;
         tab.WatchSummary = null;
+        PrepareRunTerminal(tab);
         ShowPreview();
         try
         {

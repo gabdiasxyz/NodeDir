@@ -64,11 +64,13 @@ internal static class StartupCommands
             var acceptsPermissions = TakesPermissions(args[0]);
             RunPermissions permissions = default;
             Dictionary<string, string> values = new(StringComparer.Ordinal);
-            if ((acceptsPermissions ? args.Length < 2 || !ProjectArguments.TryParse(args.AsSpan(2), out permissions, out values)
+            string? parameterError = null;
+            if ((acceptsPermissions ? args.Length < 2 || !ProjectArguments.TryParse(args.AsSpan(2), out permissions, out values, out parameterError)
                     : args.Length != (noProject ? 1 : delay ? 3 : 2)) || (!noProject && !IsProjectReference(args[1])) ||
                 (delay && (!int.TryParse(args[2], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out seconds) || seconds is 0 or < -1)))
             {
-                Console.Error.WriteLine($"Invalid Syntax: nodedir {args[0]}{command.Arguments}{(acceptsPermissions ? " [options]" : "")}");
+                Console.Error.WriteLine($"Invalid Syntax: nodedir {args[0]}{command.Arguments}{(acceptsPermissions ? ProjectArguments.ParameterUsage + " [options]" : "")}");
+                if (parameterError is not null) Console.Error.WriteLine(parameterError);
                 return 2;
             }
             var startup = new StartupProjects(ProjectAliases.StateFolder);

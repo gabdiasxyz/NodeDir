@@ -121,19 +121,33 @@ internal sealed partial class WorkflowEvaluation
     {
         // Preflight just the requested value and its activation dependencies. A named
         // subnet export can provide a path without opening any of its other terminals.
-        var pending = new Stack<Request>();
-        var seen = new HashSet<Request>();
         var gate = source with { Kind = RequestKind.Gate };
-        pending.Push(gate);
-        pending.Push(source);
-        while (pending.TryPop(out var request))
+        var pending = new Stack<IEnumerator<Request>>();
+        var seen = new HashSet<Request>();
+        // Validate each yielded dependency before advancing its parent. A wired
+        // Input selector can then be resolved safely before choosing its binding.
+        try
         {
-            token.ThrowIfCancellationRequested();
-            if (!seen.Add(request))
-                continue;
-            ValidateWatchRequest(request, label);
-            foreach (var dependency in EffectDependencies(request))
-                pending.Push(dependency);
+            pending.Push(((IEnumerable<Request>)[source, gate]).GetEnumerator());
+            while (pending.TryPeek(out var step))
+            {
+                token.ThrowIfCancellationRequested();
+                if (!step.MoveNext())
+                {
+                    pending.Pop().Dispose();
+                    continue;
+                }
+                var request = step.Current;
+                if (!seen.Add(request))
+                    continue;
+                ValidateWatchRequest(request, label);
+                pending.Push(EffectDependencies(request, selectInputBinding: true).GetEnumerator());
+            }
+        }
+        finally
+        {
+            while (pending.TryPop(out var step))
+                step.Dispose();
         }
 
         Resolve(gate);

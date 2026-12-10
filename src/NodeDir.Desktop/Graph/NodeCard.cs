@@ -241,7 +241,6 @@ public sealed class NodeCard : INotifyPropertyChanged
     public NodePort ValuePort => _fields["value"].Port;
     public NodePort EndPort => _fields["end"].Port;
     public NodePort ReplacementPort => _fields["replacement"].Port;
-    public NodePort DescendingPort => _fields["descending"].Port;
 }
 
 public sealed class NodeField(NodeCard node, NodeParameter definition, NodePort? input = null) : INotifyPropertyChanged

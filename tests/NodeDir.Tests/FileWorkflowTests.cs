@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Threading.Channels;
 using NodeDir.Core;
 
@@ -76,6 +77,54 @@ public class FileWorkflowTests
             _ => [target]
         };
         Assert.Equal(finalPaths.Order(), Directory.GetFileSystemEntries(kind == "copy" ? output : input).Order());
+    }
+
+    [Theory]
+    [InlineData(2004, 16, 0, 2004, 7, 9, 11, 13, 16)]
+    [InlineData(2004, 17, 924, 2004, 7, 9, 11, 13, 16)]
+    [InlineData(1979, 16, 0, 1980, 1, 1, 0, 0, 0)]
+    [InlineData(2108, 16, 0, 2107, 12, 31, 23, 59, 58)]
+    public void ZipStoresSourceModificationTimeInDosHeaders(int year, int second, int millisecond,
+        int expectedYear, int expectedMonth, int expectedDay, int expectedHour, int expectedMinute, int expectedSecond)
+    {
+        using var fixture = new FolderFixture();
+        var input = fixture.File("input", "notes.txt", "timestamped content");
+        var written = new DateTime(year, 7, 9, 11, 13, second, millisecond, DateTimeKind.Local);
+        File.SetLastWriteTime(input, written);
+        var archive = Path.Combine(fixture.Root, "packed.zip");
+        var graph = new GraphData([Node("goto", "input"), Node("zip", "packed.zip")], [new(0, 1, "files", "files")]);
+
+        Assert.Equal([input, archive], WorkflowRunner.Run(graph, fixture.Root, fixture.Root)[1].Files);
+        var bytes = File.ReadAllBytes(archive);
+        // Read the ZIP headers independently of the .NET ZIP implementation used by the node.
+        Assert.Equal(0x04034b50u, BinaryPrimitives.ReadUInt32LittleEndian(bytes));
+        Assert.Equal(0x06054b50u, BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(^22)));
+        var central = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(^6));
+        Assert.Equal(0x02014b50u, BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(central)));
+        var expectedDate = ((expectedYear - 1980) << 9) | (expectedMonth << 5) | expectedDay;
+        var expectedTime = (expectedHour << 11) | (expectedMinute << 5) | (expectedSecond / 2);
+        Assert.Equal(expectedDate, BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(12)));
+        Assert.Equal(expectedTime, BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(10)));
+        Assert.Equal(expectedDate, BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(central + 14)));
+        Assert.Equal(expectedTime, BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(central + 12)));
+        Assert.Equal(written, File.GetLastWriteTime(input));
+    }
+
+    [Fact]
+    public void UnzipRestoresModificationTimeFromExternalZip()
+    {
+        using var fixture = new FolderFixture();
+        var input = fixture.File("input", "external.zip");
+        // Python zipfile: ZipInfo('nested/notes.txt', (2004, 7, 9, 11, 13, 16)), b'external member'.
+        var original = Convert.FromBase64String("UEsDBBQAAAAAAKhZ6TBTxUceDwAAAA8AAAAQAAAAbmVzdGVkL25vdGVzLnR4dGV4dGVybmFsIG1lbWJlclBLAQIUABQAAAAAAKhZ6TBTxUceDwAAAA8AAAAQAAAAAAAAAAAAAACAAQAAAABuZXN0ZWQvbm90ZXMudHh0UEsFBgAAAAABAAEAPgAAAD0AAAAAAA==");
+        File.WriteAllBytes(input, original);
+        var output = Path.Combine(fixture.Root, "out", "nested", "notes.txt");
+        var graph = new GraphData([Node("goto", "input"), Node("unzip", "out")], [new(0, 1, "files", "files")]);
+
+        Assert.Equal([input, output], WorkflowRunner.Run(graph, fixture.Root, fixture.Root)[1].Files);
+        Assert.Equal("external member", File.ReadAllText(output));
+        Assert.Equal(new DateTime(2004, 7, 9, 11, 13, 16, DateTimeKind.Local), File.GetLastWriteTime(output));
+        Assert.Equal(original, File.ReadAllBytes(input));
     }
 
     [Fact]

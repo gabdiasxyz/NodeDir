@@ -45,14 +45,14 @@ internal sealed partial class WorkflowEvaluation
                         continue;
                     Resolve(toggle);
                 }
-                if (ArrivalToggleIsUncertain(toggle))
+                if (InputToggleIsUncertain(toggle))
                 {
                     // Keep possible arrival routes so the normal Preview gate can
                     // defer, rather than treating an inspection-only value as a choice.
                     PushInputBinding(scope, index, false);
                     PushInputBinding(scope, index, true);
                 }
-                else if (TryReadArrivalToggle(toggle, out var enabled))
+                else if (TryReadInputToggle(toggle, out var enabled))
                     PushInputBinding(scope, index, enabled);
                 continue;
             }
@@ -110,14 +110,14 @@ internal sealed partial class WorkflowEvaluation
         }
     }
 
-    private static bool TryReadArrivalToggle(Request toggle, out bool enabled)
+    private static bool TryReadInputToggle(Request toggle, out bool enabled)
     {
         enabled = false;
         return !toggle.Active || toggle.Signal.Result is { Error: null, Series: null, IsInactive: false, Scalar: { } scalar } &&
             bool.TryParse(scalar, out enabled);
     }
 
-    private static bool ArrivalToggleIsUncertain(Request toggle) =>
+    private static bool InputToggleIsUncertain(Request toggle) =>
         (toggle with { Kind = RequestKind.Gate }).Uncertain || toggle.Active &&
         toggle.Signal.Result is { HasLocalPreviewValues: true } or { PreviewDeferred: true };
 
@@ -614,12 +614,14 @@ internal sealed partial class WorkflowEvaluation
                 cache.Add(current, true);
                 continue;
             }
-            pending.Push((current, EffectDependencies(current, probeArrival).GetEnumerator(), null));
+            pending.Push((current, EffectDependencies(current, selectInputBinding: probeArrival).GetEnumerator(), null));
         }
         return Cache(request)[request];
     }
 
-    private IEnumerable<Request> EffectDependencies(Request request, bool probeArrival = false)
+    // Selecting bindings requires a depth-first caller that checks each yielded
+    // request before resuming this iterator; only then may it resolve a selector.
+    private IEnumerable<Request> EffectDependencies(Request request, bool selectInputBinding)
     {
         if (request.StartupExport is { } export)
         {
@@ -657,7 +659,7 @@ internal sealed partial class WorkflowEvaluation
         if (data.Node.Kind == GraphPorts.Input)
         {
             if (data.Node.CliInput is not null) yield break;
-            if (probeArrival && scope.ParentSource(data.Node.Port!.Id) is null)
+            if (selectInputBinding && scope.ParentSource(data.Node.Port!.Id) is null)
             {
                 var enabled = data.Node.Parameters.GetValueOrDefault(InputNode.SetDefault) == "true";
                 if (scope.Source(index, InputNode.SetDefault) is { } selector)
@@ -671,7 +673,7 @@ internal sealed partial class WorkflowEvaluation
                         yield return selector;
                         Resolve(selector);
                     }
-                    if (ArrivalToggleIsUncertain(selector) || !TryReadArrivalToggle(selector, out enabled))
+                    if (InputToggleIsUncertain(selector) || !TryReadInputToggle(selector, out enabled))
                         yield break;
                 }
                 if (enabled)

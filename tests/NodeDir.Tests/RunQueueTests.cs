@@ -254,6 +254,50 @@ public sealed class RunQueueTests
         finally { folder.Delete(recursive: true); }
     }
 
+    [Theory]
+    [InlineData(false, "-10")]
+    [InlineData(true, "-10")]
+    [InlineData(true, "+10")]
+    public void LoopQueuePriorityReachesScalarObservers(bool observe, string secondOrder)
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-loop-queue-");
+        try
+        {
+            foreach (var name in new[] { "first", "second" })
+                File.WriteAllText(Path.Combine(folder.CreateSubdirectory(name).FullName, "same.txt"), name);
+            var loop = Guid.NewGuid();
+            var graph = new GraphData([
+                new("for-loop-in", 0, 0, new() { ["iterations"] = "1", ["value"] = "out" }, LoopId: loop),
+                new("for-loop-metadata", 0, 0, new(), LoopId: loop),
+                new("for-loop-out", 0, 0, new(), LoopId: loop),
+                Node("goto", "first"), Node("run-queue", "+10"), Node("copy", ""),
+                Node("goto", "second"), Node("run-queue", secondOrder), Node("copy", ""),
+                .. (observe ? new SavedNode[] { new("count-files", 0, 0, new()),
+                    new("compare", 0, 0, new() { ["value"] = "0", ["right"] = "0", ["condition"] = "InputA > 0" }) } : []),
+            ], [Files(3, 4), Files(4, 5), Files(6, 7), Files(7, 8),
+                new(0, 5, "item", "value"), new(0, 8, "item", "value"),
+                .. (observe ? new[] { Files(8, 9), new SavedLink(9, 10, "value", "value") } : []),
+            ]);
+            graph.Validate();
+            var destination = Path.Combine(folder.FullName, "out", "same.txt");
+            Verify(WorkflowRunner.Preview(graph, folder.FullName, folder.FullName));
+            Assert.False(File.Exists(destination));
+            Verify(WorkflowRunner.Run(graph, folder.FullName, folder.FullName));
+            Assert.Equal(secondOrder == "-10" ? "second" : "first", File.ReadAllText(destination));
+
+            void Verify(IReadOnlyDictionary<int, NodeResult> results)
+            {
+                var body = Assert.Single(results[2].Iterations).Nodes;
+                Assert.Equal(secondOrder == "-10" ? new[] { 8, 5 } : new[] { 5, 8 }, EffectOrder(body));
+                Assert.Equal(secondOrder == "-10" ? 1 : 0, body[8].Effect!.Succeeded);
+                Assert.Equal(secondOrder == "-10" ? 0 : 1, body[5].Effect!.Succeeded);
+                if (observe)
+                    Assert.Equal(secondOrder == "-10" ? "true" : "false", body[10].Scalar);
+            }
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
     [Fact]
     public void BranchQueuePriorityReachesATerminalThroughScalarOutputs()
     {

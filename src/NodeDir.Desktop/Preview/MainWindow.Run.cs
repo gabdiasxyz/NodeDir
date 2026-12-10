@@ -25,6 +25,12 @@ public partial class MainWindow
 
     private sealed record ApprovedRunTools(IReadOnlyList<string> Executables, IReadOnlyList<string> PowerShellCommands);
 
+    private void PrepareRunTerminal(ProjectTab tab)
+    {
+        if (tab.Options.AutomaticallyClearTerminal)
+            ClearTerminal(tab);
+    }
+
     private async Task<bool> RunOnceAsync(ProjectTab tab, GraphData snapshot, OpenWithAuthorization? permission, string projectFolder,
         ApprovedRunTools? approvedTools)
     {
@@ -35,6 +41,7 @@ public partial class MainWindow
         using var request = BeginEvaluation();
         _running = true;
         _runToolRequest = approvedTools is null ? null : request;
+        PrepareRunTerminal(tab);
         ShowPreview();
         var output = new Dictionary<RunToolExecution, ToolTerminalOutput>();
         var liveStart = tab.TerminalTranscript.Count;

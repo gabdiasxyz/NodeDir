@@ -70,13 +70,16 @@ public partial class MainWindow
             case "Collapse": CollapseSelection(); break;
             case "AddNode": OpenNodePalette(Mouse.GetPosition(Editor)); break;
             case "Fit": Editor.FitToScreen(); break;
-            case "Preview": await RefreshPreview(explicitlyRequested: true); break;
+            case "Preview":
+                CommitFocusedFieldEdit();
+                await RefreshPreview(explicitlyRequested: true);
+                break;
             case "DebugMode": await ToggleDebug(); break;
             case "Preferences": ShowPreferences(); break;
             case "VisualScheme": ShowVisualScheme(); break;
             case "Hotkeys": ShowHotkeys(); break;
             case "PropertyReference": new PropertyReferenceWindow(this).ShowDialog(); break;
-            case "About": MessageDialog.Inform(this, "About NodeDir", "NodeDir version 0.0.059"); break;
+            case "About": MessageDialog.Inform(this, "About NodeDir", "NodeDir version 0.0.060"); break;
         }
     }
 
@@ -114,7 +117,8 @@ public partial class MainWindow
             (historyAction && (editing || Editor.IsDragging || NodePalette.IsOpen)) ||
             (action == "DebugMode" && (_active is null || _active.DebugRestoring || editing ||
                 e.OriginalSource is ComboBox || Editor.IsDragging || NodePalette.IsOpen)) ||
-            (editing && key.Modifiers == ModifierKeys.None) ||
+            (editing && key.Modifiers == ModifierKeys.None &&
+                !(action == "Preview" && key.Key is >= Key.F1 and <= Key.F24)) ||
             (action == "Delete" && e.OriginalSource is Nodify.Connector))
             return;
         e.Handled = true;

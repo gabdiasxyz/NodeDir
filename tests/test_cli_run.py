@@ -10,7 +10,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / 'src/NodeDir.Cli/bin/Debug/net10.0/NodeDir.Cli.dll'
-USAGE = 'nodedir run <project.ndir|alias>'
+USAGE = ('nodedir run <project.ndir|alias> [--param name=value]... '
+         '[--allow-open-with] [--allow-run-tool] [--allow-run-tool-shell]')
 
 
 def node(kind, value, **parameters):
@@ -35,8 +36,8 @@ class ProjectRunTests(unittest.TestCase):
         self.output = self.folder / 'output'
         self.project = self.folder / 'file workflow.ndir'
 
-    def save(self, nodes, links, version=3):
-        self.project.write_text(json.dumps({'version': version, 'options': {},
+    def save(self, nodes, links, version=3, **metadata):
+        self.project.write_text(json.dumps({'version': version, 'options': {}, **metadata,
                                             'graph': {'nodes': nodes, 'links': links}}), encoding='utf-8')
         return self.project.read_bytes()
 
@@ -87,10 +88,13 @@ class ProjectRunTests(unittest.TestCase):
         missing = self.run_cli('startup-run', self.project, env=env)
         self.assertNotEqual(0, missing.returncode, missing.stdout)
         self.assertFalse(self.output.exists())
-        self.startup_cli(env, 'startup-run', self.project, '--allow-open-with', '--param', 'source=other files')
+        self.startup_cli(env, 'startup-run', self.project, '--param', 'source=other files')
         self.wait_for_startup_log(env, 'Run finished.')
         log, = config.parent.glob('*.log')
-        self.assertIn('Output: Copied Files (node 2): 1 file output.', log.read_text(encoding='utf-8'))
+        lines = log.read_text(encoding='utf-8').splitlines()
+        self.assertEqual(['Output: Copied Files (node 1.3): 1 file output.'],
+                         [line for line in lines if line.endswith(' output.')])
+        self.assertEqual(1, lines.count(f'  {self.output / "manual.txt"}'))
         self.assertEqual(b'manual contents', (self.output / 'manual.txt').read_bytes())
         self.assertFalse((self.output / 'original.txt').exists())
         self.assertEqual(snapshot, config.read_bytes())
@@ -98,7 +102,10 @@ class ProjectRunTests(unittest.TestCase):
         host = Path(os.environ['SystemRoot']) / 'System32/wscript.exe'
         self.assertEqual(0, subprocess.run([str(host), '//B', str(script)], env=env, timeout=12).returncode)
         self.assertEqual(b'original contents', (self.output / 'original.txt').read_bytes())
-        self.assertIn('Output: Copied Files (node 2): 1 file output.', log.read_text(encoding='utf-8'))
+        lines = log.read_text(encoding='utf-8').splitlines()
+        self.assertEqual(['Output: Copied Files (node 1.3): 1 file output.'],
+                         [line for line in lines if line.endswith(' output.')])
+        self.assertEqual(1, lines.count(f'  {self.output / self.original.name}'))
 
     def test_promoted_export_preserves_outer_literal_and_accepts_opaque_override(self):
         port = {'id': 'prefix', 'label': 'Example Parameter (Value between 0 and 1)', 'type': 'String'}
@@ -112,9 +119,48 @@ class ProjectRunTests(unittest.TestCase):
         env = self.startup_environment()
         details = self.startup_cli(env, 'show-components', self.project, '--detailed')
         self.assertIn('example-parameter (Input "Example Parameter (Value between 0 and 1)" from Output: Result)', details)
-        self.assertIn('Output: Result (node 2): outer  value', self.startup_cli(env, 'run', self.project))
-        self.assertIn('Output: Result (node 2): literal  {##} $(1 + 2)=end', self.startup_cli(env, 'run', self.project,
+        self.assertIn('Output: Result (node 1.2): outer  value', self.startup_cli(env, 'run', self.project))
+        self.assertIn('Output: Result (node 1.2): literal  {##} $(1 + 2)=end', self.startup_cli(env, 'run', self.project,
                       '--allow-open-with', '--param', 'example-parameter=literal  {##} $(1 + 2)=end'))
+
+    def test_sole_subnet_interface_respects_save_intent_and_legacy_names(self):
+        private = {'kind': 'input', 'parameters': {'set-default': 'true', 'default-value': 'saved'},
+                   'port': {'id': 'private', 'label': 'Private', 'type': 'String'}}
+        duplicate = {**private, 'port': {**private['port'], 'id': 'legacy', 'label': 'Pr!ivate (legacy)'}}
+        subnet = {'kind': 'subnet', 'name': 'Wrapper', 'parameters': {}, 'network': {
+            'nodes': [private, node('goto', './input'), node('copy', './output')], 'links': [link(1, 2)]}}
+        with_duplicate = {**subnet, 'network': {**subnet['network'], 'nodes': [*subnet['network']['nodes'], duplicate]}}
+        env = self.startup_environment()
+        for case, wrapper, metadata, public in (
+            ('ordinary', subnet, {'subnetExport': False}, False),
+            ('legacy ordinary', with_duplicate, {}, False),
+            ('export', subnet, {'subnetExport': True}, True),
+            ('legacy export', subnet, {}, True),
+        ):
+            with self.subTest(case=case):
+                before = self.save([wrapper], [], version=4, **metadata)
+                self.startup_cli(env, 'is-valid', self.project)
+                details = self.startup_cli(env, 'show-components', self.project)
+                self.assertEqual(public, 'private (Input' in details, details)
+                override = self.run_cli('run', self.project, '--param', 'private= override ', env=env)
+                if not public:
+                    self.assertEqual(1, override.returncode)
+                    self.assertIn("Unknown project parameter 'private'", override.stderr)
+                    self.assertFalse(self.output.exists())
+                    self.startup_cli(env, 'run', self.project)
+                else:
+                    self.assertEqual(0, override.returncode, override.stderr)
+                self.assertEqual(b'original contents', (self.output / self.original.name).read_bytes())
+                shutil.rmtree(self.output)
+                self.assertEqual(before, self.project.read_bytes())
+
+        before = self.save([with_duplicate], [], version=4, subnetExport=True)
+        for command in ('is-valid', 'run'):
+            with self.subTest(command=command, case='declared export with duplicate names'):
+                result = self.run_cli(command, self.project, env=env)
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn('empty or duplicate CLI parameter name', result.stderr)
+                self.assert_no_effects(before)
 
     def test_exported_subnet_runs_independent_copy_when_sole_export_is_inactive(self):
         export = {'kind': 'output', 'parameters': {},
@@ -148,14 +194,21 @@ class ProjectRunTests(unittest.TestCase):
                       node('copy', './output'), early],
             'links': [link(0, 1), link(1, 2, 'true'), link(2, 3), link(3, 4, 'files', 'port'),
                       link(5, 6), link(6, 7), link(7, 8, 'files', 'port')]}}
-        before = self.save([subnet], [], version=4)
+        before = self.save([subnet], [], version=4, subnetExport=True)
+        env = self.startup_environment()
+        details = self.startup_cli(env, 'show-components', self.project)
+        self.assertIn('1.5. Output: Late Files', details)
+        self.assertIn('1.9. Output: Early Files', details)
 
-        result = self.run_cli('run', self.project, env=self.startup_environment())
+        result = self.run_cli('run', self.project, env=env)
 
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(b'original contents', (self.output / self.original.name).read_bytes(), result.stdout)
-        self.assertIn('Output: Late Files (node 2): 0 files output.', result.stdout)
-        self.assertIn('Output: Early Files (node 3): 1 file output.', result.stdout)
+        copied = self.output / self.original.name
+        self.assertEqual(b'original contents', copied.read_bytes(), result.stdout)
+        summaries = [line for line in result.stdout.splitlines() if line.endswith(' output.')]
+        self.assertEqual(['Output: Late Files (node 1.5): 0 files output.',
+                          'Output: Early Files (node 1.9): 1 file output.'], summaries)
+        self.assertEqual(1, result.stdout.splitlines().count(f'  {copied}'), result.stdout)
         self.assertEqual(before, self.project.read_bytes())
 
     def test_promoted_cli_wired_default_does_not_fall_back_to_saved_toggle(self):
@@ -1151,6 +1204,44 @@ class ProjectRunTests(unittest.TestCase):
         self.assertIn('--allow-open-with', result.stdout)
         self.assertEqual(result.stderr, '')
 
+    def test_run_help_lists_repeatable_parameters(self):
+        for flag in ('--help', '-h'):
+            with self.subTest(flag=flag):
+                result = self.run_cli('run', flag)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual('', result.stderr)
+                self.assertIn(f'Usage: {USAGE}', result.stdout)
+                self.assertIn('Repeat for multiple inputs.', result.stdout)
+                self.assertNotIn('Project aliases:', result.stdout)
+
+    def test_run_parameter_diagnostics_precede_effects(self):
+        nodes, links = self.copy_graph()
+        for name in ('first', 'second'):
+            port = {'id': name, 'label': name, 'type': 'String'}
+            index = len(nodes)
+            nodes += [{'kind': 'input', 'parameters': {}, 'port': port},
+                      {'kind': 'output', 'parameters': {}, 'port': port}]
+            links.append(link(index, index + 1, 'port', 'port'))
+        before = self.save(nodes, links)
+        for options, diagnostic in (
+            (('--param',), '--param requires name=value.'),
+            (('--param', 'first'), '--param requires name=value.'),
+            (('--param', ' =one'), '--param requires a nonempty name in name=value.'),
+            (('--param', 'first=one', '--param', ' first =two'), "Duplicate project parameter 'first'."),
+        ):
+            with self.subTest(options=options):
+                result = self.run_cli('run', self.project, *options)
+                self.assertEqual(2, result.returncode, result.stderr)
+                self.assertEqual([f'Invalid Syntax: {USAGE}', diagnostic], result.stderr.splitlines())
+                self.assertEqual('', result.stdout)
+                self.assert_no_effects(before)
+
+        result = self.run_cli('run', self.project, '--param', 'first=two words=one', '--param', 'second=')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn(': two words=one', result.stdout)
+        self.assertIn('Output: second', result.stdout)
+        self.assertEqual(b'original contents', (self.output / self.original.name).read_bytes())
+
     @unittest.skipUnless(os.name == 'nt', 'Debug uses Windows filesystem checkpoints')
     def test_debug_restores_one_shot_and_watch_changes_on_interrupt(self):
         from queue import Queue
@@ -1247,7 +1338,7 @@ class ProjectRunTests(unittest.TestCase):
                 elif args[0] == 'run':
                     message = f'Invalid Syntax: {USAGE}'
                 elif args[0] == 'debug':
-                    message = 'Invalid Syntax: nodedir debug <project.ndir|alias>'
+                    message = 'Invalid Syntax: nodedir debug <project.ndir|alias> [--param name=value]...'
                 else:
                     message = f"Unknown command: {args[0]}. See 'nodedir --help'."
                 self.assertEqual(result.stderr.splitlines(), [message])

@@ -20,9 +20,6 @@ public sealed class RunReport(TextWriter standardOutput, TextWriter diagnostics)
             failed |= notice.Severity == NoticeSeverity.Error;
         }
         failed |= Report(graph, results, "");
-        if (graph is { Nodes: [{ Kind: GraphPorts.Subnet, Network: { } child }], Links.Length: 0 } &&
-            results.GetValueOrDefault(0) is { Children: not null } wrapper)
-            failed |= ReportProjectExports(child, wrapper);
         standardOutput.WriteLine(failed ? "Run finished with errors." : "Run finished.");
         return failed;
     }
@@ -31,12 +28,12 @@ public sealed class RunReport(TextWriter standardOutput, TextWriter diagnostics)
     {
         // Preserve the project output labels without making those outputs execution roots.
         var failed = false;
-        var index = 1;
-        foreach (var node in child.Nodes.Where(node => node.Kind == GraphPorts.Output))
+        for (var index = 0; index < child.Nodes.Length; index++)
         {
-            var name = NodeLabel(GraphPorts.Describe(node).Name, index++);
-            if (wrapper.Ports.GetValueOrDefault(node.Port!.Id) is not { IsInactive: false } output)
+            var node = child.Nodes[index];
+            if (node.Kind != GraphPorts.Output || wrapper.Ports.GetValueOrDefault(node.Port!.Id) is not { IsInactive: false } output)
                 continue;
+            var name = $"{GraphPorts.Describe(node).Name} (node 1.{index + 1})";
             if (output.Error is { } error)
             {
                 diagnostics.WriteLine($"{name}: {error}");
@@ -50,7 +47,8 @@ public sealed class RunReport(TextWriter standardOutput, TextWriter diagnostics)
         return failed;
     }
 
-    private bool Report(GraphData network, IReadOnlyDictionary<int, NodeResult> outputs, string prefix, IReadOnlyDictionary<int, PortType>? loopTypes = null)
+    private bool Report(GraphData network, IReadOnlyDictionary<int, NodeResult> outputs, string prefix,
+        IReadOnlyDictionary<int, PortType>? loopTypes = null, NodeResult? projectExports = null)
     {
         var failed = false;
         loopTypes ??= GraphPorts.ResolveInferredTypes(network);
@@ -59,6 +57,9 @@ public sealed class RunReport(TextWriter standardOutput, TextWriter diagnostics)
             if (result.IsIterationInspection)
                 continue;
             var node = network.Nodes[index];
+            // The project's named boundary report below owns these results, including diagnostics.
+            if (node.Kind == GraphPorts.Output && projectExports?.Ports.GetValueOrDefault(node.Port!.Id) is { IsInactive: false })
+                continue;
             var name = prefix + NodeLabel(GraphPorts.Describe(node).Name, index);
             if (node.Kind is "for-each-out" or "for-loop-out" && result is { Error: null, IsInactive: false })
             {
@@ -67,14 +68,14 @@ public sealed class RunReport(TextWriter standardOutput, TextWriter diagnostics)
             }
             if (node.Network is { } child && result.Children is { } children)
             {
-                failed |= Report(child, children, name + " / ");
-                foreach (var port in GraphPorts.Outputs(node).Where(p => p.Type == PortType.Files))
-                    if (result.Ports.GetValueOrDefault(port.Id) is { Error: null, IsInactive: false } output)
-                    {
-                        standardOutput.WriteLine($"{name} / {port.Label}: {output.Files.Count} {(output.Files.Count == 1 ? "file" : "files")} output.");
-                        foreach (var file in output.Files)
-                            standardOutput.WriteLine($"  {file}");
-                    }
+                var isExport = prefix.Length == 0 && network.IsSubnetExport;
+                failed |= Report(child, children, name + " / ", projectExports: isExport ? result : null);
+                if (isExport)
+                    failed |= ReportProjectExports(child, result);
+                else
+                    foreach (var port in GraphPorts.Outputs(node).Where(p => p.Type == PortType.Files))
+                        if (result.Ports.GetValueOrDefault(port.Id) is { Error: null, IsInactive: false } output)
+                            ReportValue(output, PortType.Files, $"{name} / {port.Label}");
             }
             else if (result.Error is { } error)
             {

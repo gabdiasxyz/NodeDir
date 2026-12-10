@@ -77,8 +77,11 @@ internal static class RunQueueSchedule
         }
         // Stable terminal order breaks ties. A subnet's own markers schedule its local graph.
         var filePriorities = orders.Select(order => order?.Value).ToArray();
-        var priorities = joins is null ? filePriorities : ContinueThroughValues(priorityGraph, filePriorities, joins, [], token);
-        var roots = Roots(priorities, conditional);
+        // A loop body is demand-evaluated even without conditional routing. Its
+        // scalar terminals must inherit queue orders, independently of the outer Out.
+        var demandOrdered = conditional || loops.Length > 0;
+        var priorities = demandOrdered ? ContinueThroughValues(priorityGraph, filePriorities, joins ?? [], [], token) : filePriorities;
+        var roots = Roots(priorities, demandOrdered);
         if (loops.Length == 0)
             return new(roots, priorities, roots, priorities);
 

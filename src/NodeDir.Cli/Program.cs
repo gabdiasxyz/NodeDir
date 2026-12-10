@@ -13,8 +13,23 @@ static StreamWriter RedirectedWriter(Stream stream) => new(stream, new UTF8Encod
 
 const string runUsage = "nodedir run <project.ndir|alias>";
 const string debugUsage = "nodedir debug <project.ndir|alias>";
+const string runOptions = ProjectArguments.ParameterUsage + " [--allow-open-with] [--allow-run-tool] [--allow-run-tool-shell]";
 const string aliasUsage = "nodedir alias <project.ndir> <alias>";
 const string removeAliasUsage = "nodedir alias-remove <project.ndir|alias>";
+
+static void WriteExecutionOptions(bool launchPermissions)
+{
+    Console.WriteLine("\nExecution options:");
+    Console.WriteLine("  --param name=value       Set a project input. Repeat for multiple inputs.");
+    if (launchPermissions)
+    {
+        Console.WriteLine("  --allow-open-with        Allow Open With to launch applications.");
+        Console.WriteLine("  --allow-run-tool         Allow Run Tool to launch external tools.");
+        Console.WriteLine("  --allow-run-tool-shell   Also allow PowerShell; requires --allow-run-tool.");
+    }
+    Console.WriteLine("\n  Use commas between file or folder paths. Quote name=value if it contains spaces.");
+}
+
 if (args is ["--help"] or ["-h"])
 {
     Console.WriteLine("Usage: nodedir <command> [arguments]");
@@ -40,12 +55,7 @@ if (args is ["--help"] or ["-h"])
     Console.WriteLine("    List registered project aliases and their paths.");
     Console.WriteLine("\nStartup:");
     StartupCommands.WriteHelp();
-    Console.WriteLine("\nExecution options:");
-    Console.WriteLine("  --param name=value       Set a project input. Repeat for multiple inputs.");
-    Console.WriteLine("  --allow-open-with        Allow Open With to launch applications.");
-    Console.WriteLine("  --allow-run-tool         Allow Run Tool to launch external tools.");
-    Console.WriteLine("  --allow-run-tool-shell   Also allow PowerShell; requires --allow-run-tool.");
-    Console.WriteLine("\n  Use commas between file or folder paths. Quote name=value if it contains spaces.");
+    WriteExecutionOptions(launchPermissions: true);
     Console.WriteLine("  Debug accepts --param but does not accept launch permissions.");
     Console.WriteLine("\nExamples:");
     Console.WriteLine("  nodedir show-components delivery --detailed");
@@ -128,10 +138,20 @@ if (args[0] is not ("run" or "debug"))
 }
 
 var debug = args[0] == "debug";
-if (args.Length < 2 || !ProjectArguments.TryParse(args.AsSpan(2), out var permissions, out var parameters) || (debug && permissions != default) ||
-    !IsProjectReference(args[1]))
+var usage = debug ? debugUsage + ProjectArguments.ParameterUsage : runUsage + runOptions;
+if (args is [_, "--help" or "-h"])
 {
-    Console.Error.WriteLine($"Invalid Syntax: {(debug ? debugUsage : runUsage)}");
+    Console.WriteLine($"Usage: {usage}");
+    WriteExecutionOptions(launchPermissions: !debug);
+    return 0;
+}
+
+string? parameterError = null;
+if (args.Length < 2 || !IsProjectReference(args[1]) ||
+    !ProjectArguments.TryParse(args.AsSpan(2), out var permissions, out var parameters, out parameterError) || (debug && permissions != default))
+{
+    Console.Error.WriteLine($"Invalid Syntax: {usage}");
+    if (parameterError is not null) Console.Error.WriteLine(parameterError);
     return 2;
 }
 

@@ -3,28 +3,43 @@ using NodeDir.Core;
 
 internal static class ProjectArguments
 {
+    internal const string ParameterUsage = " [--param name=value]...";
+
     internal static bool TryParse(ReadOnlySpan<string> arguments, out RunPermissions permissions,
-        out Dictionary<string, string> values)
+        out Dictionary<string, string> values, out string? parameterError)
     {
         permissions = default;
         values = new(StringComparer.Ordinal);
+        parameterError = null;
         var flags = new List<string>();
         for (var i = 0; i < arguments.Length; i++)
         {
             var arg = arguments[i];
             if (arg != "--param") { flags.Add(arg); continue; }
-            if (++i == arguments.Length) return false;
-            var pair = arguments[i];
+            var pair = ++i == arguments.Length ? "" : arguments[i];
             var equals = pair.IndexOf('=');
-            if (equals < 0) return false;
+            if (equals < 0)
+            {
+                parameterError = "--param requires name=value.";
+                return false;
+            }
             var key = pair[..equals].Trim();
-            if (key.Length == 0 || !values.TryAdd(key, pair[(equals + 1)..])) return false;
+            if (key.Length == 0)
+            {
+                parameterError = "--param requires a nonempty name in name=value.";
+                return false;
+            }
+            if (!values.TryAdd(key, pair[(equals + 1)..]))
+            {
+                parameterError = $"Duplicate project parameter '{key}'.";
+                return false;
+            }
         }
         return RunPermissions.TryParse(flags.ToArray(), out permissions);
     }
 
     private static GraphData? ExportedSubnet(GraphData graph) =>
-        graph is { Nodes: [{ Kind: GraphPorts.Subnet, Network: { } child }], Links.Length: 0 } ? child : null;
+        graph.IsSubnetExport ? graph.StandaloneSubnet : null;
 
     internal static void ValidateNames(GraphData graph) => ProjectParameterNames.ValidateInterface(ExportedSubnet(graph) ?? graph);
 

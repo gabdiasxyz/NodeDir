@@ -1020,6 +1020,53 @@ public sealed class AttributeTests : IDisposable
     private static SavedLink FileLink(int from, int to) => new(from, to, "files", "files");
     private IReadOnlyDictionary<int, NodeResult> Preview(SavedNode[] nodes, SavedLink[] links) => WorkflowRunner.Preview(new(nodes, links), Folder, Folder);
 
+    [Theory]
+    [InlineData("value", "{#}0", new[] { "false", "10", "20" }, 0, "Invalid JSON Value")]
+    [InlineData("value", "-$(1 - {#})", new[] { "-1", "-0", "false" }, 2, "Invalid JSON Value")]
+    [InlineData("value", "$(12 / {#})", new[] { "false", "12", "6" }, 0, "divide by zero")]
+    [InlineData("field", "flag$((12 / {#}) * 0)", new[] { "false", "true", "true" }, 0, "divide by zero")]
+    [InlineData("source-attribute", "Json$((12 / {#}) * 0)", new[] { "false", "true", "true" }, 0, "divide by zero")]
+    public void SavedEditJsonFileIsolatesInvalidParameterRows(string parameter, string template, string[] expected, int failed, string diagnostic)
+    {
+        var files = new[] { FileIn("input", "a.json"), FileIn("input", "b.json"), FileIn("input", "c.json") };
+        const string original = "{\"flag0\":false}";
+        foreach (var file in files) File.WriteAllText(file, original);
+        var before = files.Select(File.ReadAllBytes).ToArray();
+        var edit = SubnetTemplate.Instantiate("template:edit-json-file");
+        edit.Parameters["field"] = "flag0";
+        edit.Parameters["value"] = "true";
+        if (parameter == "source-attribute") edit.Network!.Nodes[3].Parameters[parameter] = template;
+        else edit.Parameters[parameter] = template;
+        var graph = new GraphData([Source("input"), Set("Json0", literal: original), edit], [FileLink(0, 1), FileLink(1, 2)]);
+        var project = Path.Combine(Folder, "edit.ndir");
+        ProjectFile.Save(project, graph, new(), Folder);
+        var loaded = ProjectFile.Load(project);
+
+        var preview = WorkflowRunner.Preview(loaded.Graph, Folder, loaded.Folder)[2];
+        Check(preview);
+        Assert.Equal(Enumerable.Range(0, files.Length).Select(row => row == failed ? PreviewFileEffect.None : PreviewFileEffect.Changed),
+            Enumerable.Range(0, files.Length).Select(preview.PreviewEffectAt));
+        for (var row = 0; row < files.Length; row++) Assert.Equal(before[row], File.ReadAllBytes(files[row]));
+        Check(WorkflowRunner.Run(loaded.Graph, Folder, loaded.Folder)[2]);
+        Assert.Equal(expected.Select(value => "{\"flag0\":" + value + "}"), files.Select(File.ReadAllText));
+        Assert.Equal(before[failed], File.ReadAllBytes(files[failed]));
+
+        void Check(NodeResult result)
+        {
+            Assert.Null(result.Error);
+            Assert.Equal(files, result.Files);
+            Assert.Null(result.Children![2].Error);
+            var editor = result.Children[3];
+            Assert.Null(editor.Error);
+            Assert.Equal(2, editor.Effect!.Succeeded);
+            var error = Assert.Single(editor.Effect.Diagnostics);
+            Assert.False(error.Skipped);
+            Assert.Equal(files[failed], error.Path);
+            Assert.Contains(diagnostic, error.Reason);
+            Assert.Equal(2, result.Children[4].Effect!.Succeeded);
+        }
+    }
+
     [Fact]
     public void EditJsonFileTemplatePlansOnlySuccessfulEditsWithoutChangingBytes()
     {

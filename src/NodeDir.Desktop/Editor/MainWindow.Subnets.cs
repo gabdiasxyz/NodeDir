@@ -203,9 +203,7 @@ public partial class MainWindow
     internal static void ExportSubnet(string path, NodeCard subnet, string pathBase)
     {
         var saved = subnet.CaptureNode() with { X = 0, Y = 0 };
-        if (saved.Network is { } child)
-            ProjectParameterNames.ValidateInterface(child);
-        Core.ProjectFile.Save(path, new([saved], []), new(), pathBase, preserveAlias: false);
+        Core.ProjectFile.Save(path, new([saved], []), new(), pathBase, preserveAlias: false, subnetExport: true);
     }
 
     private void AddSubnet()

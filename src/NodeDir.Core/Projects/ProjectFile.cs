@@ -45,7 +45,12 @@ public static class ProjectFile
             throw new InvalidDataException("Unsupported or invalid NodeDir project.");
         var graph = RestoreLegacySplitInputs(file.Graph);
         graph.Validate();
-        return (graph, file.Options, file.Alias);
+        // Before the marker existed, valid sole-wrapper exports and ordinary saves could
+        // be identical. Keep the legacy CLI interface unless the child could not expose it.
+        var subnetExport = file.SubnetExport ?? (graph.StandaloneSubnet is { } child && ProjectParameterNames.InvalidLabel(child) is null);
+        if (file.SubnetExport == true)
+            ValidateSubnetExport(graph);
+        return (graph with { IsSubnetExport = subnetExport }, file.Options, file.Alias);
     }
 
     private static GraphData RestoreLegacySplitInputs(GraphData graph)
@@ -65,9 +70,12 @@ public static class ProjectFile
     }
 
     public static GraphData Save(string path, GraphData graph, ProjectOptions options, string? pathBase = null,
-        bool preserveAlias = true)
+        bool preserveAlias = true, bool subnetExport = false)
     {
         graph.Validate();
+        if (subnetExport)
+            ValidateSubnetExport(graph);
+        graph = graph with { IsSubnetExport = subnetExport };
         path = Path.GetFullPath(path);
         var folder = Path.GetDirectoryName(path)!;
         var sourceFolder = pathBase ?? Environment.CurrentDirectory;
@@ -77,9 +85,12 @@ public static class ProjectFile
         var version = data.Nodes.Any(n => n.Kind == GraphPorts.Subnet || n.Kind == "remove") ||
             data.Links.Any(l => l.Source == "copied-sources") ? 4 : 3;
         WithWriteLock(path, () => WriteAtomically(path,
-            JsonSerializer.Serialize(new Document(version, options, data, preserveAlias ? ReadAlias(path) : null), Json)));
+            JsonSerializer.Serialize(new Document(version, options, data, preserveAlias ? ReadAlias(path) : null, subnetExport), Json)));
         return working;
     }
+
+    private static void ValidateSubnetExport(GraphData graph) => ProjectParameterNames.ValidateInterface(
+        graph.StandaloneSubnet ?? throw new InvalidDataException("A subnet export must contain a single standalone subnet."));
 
     internal static string? ReadAlias(string path)
     {
@@ -173,5 +184,5 @@ public static class ProjectFile
         finally { File.Delete(temporary); }
     }
 
-    private sealed record Document(int Version, ProjectOptions Options, GraphData Graph, string? Alias = null);
+    private sealed record Document(int Version, ProjectOptions Options, GraphData Graph, string? Alias = null, bool? SubnetExport = null);
 }

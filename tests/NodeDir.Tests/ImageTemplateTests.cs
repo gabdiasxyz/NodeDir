@@ -7,6 +7,49 @@ namespace NodeDir.Tests;
 public sealed class ImageTemplateTests
 {
     [MagickTheory]
+    [InlineData((byte)6, "RightTop", "20x40")]
+    [InlineData((byte)2, "TopRight", "40x20")]
+    public void StripImageMetadataBakesExifOrientationIntoJpegPixels(byte orientation, string label, string size)
+    {
+        var magick = RunToolNode.ResolveExecutable("magick.exe");
+        var folder = Directory.CreateTempSubdirectory("ndir-jpeg-orientation-");
+        try
+        {
+            var input = folder.CreateSubdirectory("input").FullName;
+            var output = folder.CreateSubdirectory("output").FullName;
+            var source = Path.Combine(input, "oriented.jpg");
+            Magick(magick, "-size", "40x20", "xc:blue", "-fill", "red", "-draw", "rectangle 0,0 19,9", source);
+            var jpeg = File.ReadAllBytes(source);
+            // APP1 Exif segment with a little-endian TIFF IFD containing only the orientation tag.
+            byte[] exif = [0xff, 0xe1, 0, 34, (byte)'E', (byte)'x', (byte)'i', (byte)'f', 0, 0,
+                (byte)'I', (byte)'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0,
+                orientation, 0, 0, 0, 0, 0, 0, 0];
+            byte[] original = [.. jpeg[..2], .. exif, .. jpeg[2..]];
+            File.WriteAllBytes(source, original);
+            Assert.Equal($"JPEG:40x20:{label}", Describe(source));
+
+            var template = SubnetTemplate.Instantiate("template:strip-image-metadata");
+            template.Parameters["output-folder"] = "output";
+            var graph = new GraphData([new("goto", 0, 0, new() { ["value"] = "input" }), template],
+                [new(0, 1, "files", "files")]);
+            var projectPath = Path.Combine(folder.FullName, "orientation.ndir");
+            ProjectFile.Save(projectPath, graph, new(), folder.FullName);
+            var project = ProjectFile.Load(projectPath);
+            var run = WorkflowRunner.Run(project.Graph, project.Folder, project.Folder, runTool: new([magick]))[1];
+
+            var derivative = Assert.Single(run.Ports["files"].Files);
+            Assert.Equal($"JPEG:{size}:Undefined", Describe(derivative));
+            Assert.Equal("0,1,0", Magick(magick, derivative, "-format",
+                "%[fx:round(p{4,4}.r)],%[fx:round(p{w-5,4}.r)],%[fx:round(p{w-5,h-5}.r)]", "info:"));
+            Assert.Equal(original, File.ReadAllBytes(source));
+            Assert.Equal([derivative], Directory.GetFileSystemEntries(output));
+
+            string Describe(string path) => Magick(magick, "identify", "-format", "%m:%wx%h:%[orientation]", path);
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [MagickTheory]
     [InlineData("RGB")]
     public void ChangeColorspaceDoesNotLaunchForUnsupportedWiredColorspace(string colorspace)
     {

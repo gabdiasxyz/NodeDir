@@ -998,6 +998,69 @@ public sealed class WatchWorkflowTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WatchPathIgnoresEffectfulDefaultDisabledByLiteralOrWire(bool wired)
+    {
+        Directory.CreateDirectory(PathFor("input"));
+        var file = PathFor("input/existing.txt");
+        File.WriteAllText(file, "selected");
+        var graph = WatchWithFolderDefault(wired ? "false" : null);
+
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var runs = Channel.CreateUnbounded<NodeResult>();
+        var started = false;
+        var session = WatchWorkflow.RunAsync(graph, _root, _root, () => started = true,
+            (results, _) => runs.Writer.TryWrite(results[0]), stop.Token);
+        try
+        {
+            if (session.IsCompleted)
+                await session;
+            Assert.True(started);
+            Assert.Equal(file, Assert.Single((await runs.Reader.ReadAsync(stop.Token)).Files));
+        }
+        finally
+        {
+            if (!session.IsCompleted)
+                await Stop(stop, session);
+        }
+
+        var preview = WorkflowRunner.Preview(graph, _root, _root, watchPlaceholders: "");
+        Assert.Null(preview[0].Error);
+        Assert.Equal(file, Assert.Single(preview[0].Files));
+        Assert.False(Directory.Exists(PathFor("must-not-create")));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WatchPathRejectsEffectsInTheSelectedDefaultOrItsSelector(bool effectfulSelector)
+    {
+        Directory.CreateDirectory(PathFor("input"));
+        var graph = WatchWithFolderDefault("true", effectfulSelector);
+        const string refusal = "Watch Folder FOLDER PATH cannot depend on the effectful node 'Create Folder'.";
+        Assert.Equal(refusal, WorkflowRunner.Preview(graph, _root, _root)[0].Error);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var error = await Assert.ThrowsAsync<IOException>(() => WatchWorkflow.RunAsync(graph, _root, _root,
+            () => Assert.Fail("An invalid watch must not start."), (_, _) => Assert.Fail("An invalid watch must not run."), stop.Token));
+        Assert.Equal(refusal, error.Message);
+        Assert.False(Directory.Exists(PathFor("must-not-create")));
+    }
+
+    private static GraphData WatchWithFolderDefault(string? toggle, bool effectfulSelector = false) => new([
+        Node("watch-folder", "unused"),
+        new("input", 0, 0, new() { ["set-default"] = toggle is null ? "false" : "true" },
+            Port: new("folder", "Folder", PortType.String, new("folder", "Folder", PortType.String, "input", IsFolder: true))),
+        Node("create-folder", "must-not-create"),
+        .. (toggle is null ? [] : new SavedNode[] { effectfulSelector
+            ? new("compare", 0, 0, new() { ["type"] = "String", ["value"] = "", ["right"] = "", ["condition"] = "InputA == 'unreachable'" })
+            : new("variable", 0, 0, new() { ["value"] = toggle }, PortType.Boolean) }),
+    ], [new(1, 0, "port", "value"), new(2, 1, "value", "default-value"),
+        .. (toggle is null ? [] : new SavedLink[] { new(3, 1, "value", "set-default") }),
+        .. (effectfulSelector ? new SavedLink[] { new(2, 3, "value", "value") } : []),
+    ]);
+
     [Fact]
     public async Task WatchPathRejectsAnEffectfulSupplierWithoutExecutingIt()
     {

@@ -23,6 +23,13 @@ public sealed record SavedNode(string Kind, double X, double Y, Dictionary<strin
 public sealed record SavedLink(int From, int To, string Source, string Target);
 public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
 {
+    // Project-level metadata, not part of a nested graph or clipboard fragment.
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal bool IsSubnetExport { get; init; }
+
+    internal GraphData? StandaloneSubnet =>
+        this is { Nodes: [{ Kind: GraphPorts.Subnet, Network: { } child }], Links.Length: 0 } ? child : null;
+
     public const int MaxSubnetDepth = 8;
     internal static bool HasConditionalOutputs(SavedNode node) => node.Kind == BranchNode.Id ||
         (NodeRegistry.Contains(node.Kind) && NodeRegistry.Get(node.Kind).GatesOutputsByResult) ||

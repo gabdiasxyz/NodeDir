@@ -66,6 +66,9 @@ internal static class UnzipNode
                         stage ??= new(ancestor);
                         using var output = stage.Create(out staged);
                         Extract(entry, output, token);
+                        // Flush the payload before setting metadata on the staged file itself.
+                        output.Flush();
+                        File.SetLastWriteTimeUtc(output.SafeFileHandle, entry.LastWriteTime.UtcDateTime);
                     }
                     batch.Files.Add((target, staged));
                 }

@@ -13,7 +13,8 @@ internal static class EditJsonNode
     public static NodeDefinition Definition { get; } = new("edit-json", Name,
         "Replace an existing JSON field with a typed JSON literal. Attach edited text without writing files; set Source Attribute to chain edits.",
         PortType.Files, PortType.Files, [JsonFiles.Field, Value, Attribute, JsonFiles.Source], Evaluate,
-        ExtraOutputs: [new("text", "Text", PortType.String)]);
+        ExtraOutputs: [new("text", "Text", PortType.String)])
+    { RowSequenceExpressions = new HashSet<string> { JsonFiles.Field.Id, Value.Id, JsonFiles.Source.Id } };
 
     private static NodeResult Evaluate(NodeContext context)
     {
@@ -21,22 +22,22 @@ internal static class EditJsonNode
             return new([], "Connect a file list to Edit JSON.");
         try
         {
-            var field = context.Value(JsonFiles.Field);
-            var segments = JsonFiles.ParseField(field);
-            var numbers = context.SequenceNumbers(input);
-            var source = JsonFiles.ReadSource(context, numbers);
+            // Validate scalar settings once. Evaluating a sequence at zero here
+            // would turn one invalid file occurrence into a batch-wide error.
+            (string Field, string[] Segments)? field = context.HasSequence(JsonFiles.Field.Id) ? null : ReadField(0);
+            var source = context.HasSequence(JsonFiles.Source.Id) ? null : ReadSource(0);
             var attribute = FileAttributeValues.ReadName(context, Attribute);
-            using var replacement = JsonFiles.Parse(context.Value(Value));
+            using var replacement = context.HasSequence(Value.Id) ? null : ReadReplacement(0);
+            var numbers = context.SequenceNumbers(input);
             var changed = context.Preview is null ? null : new HashSet<int>();
-            var result = JsonFiles.Transform(context, input, Name, "edited", source, attribute, (row, document, original) =>
+            var result = JsonFiles.Transform(context, input, Name, "edited", row => source ?? ReadSource(numbers[row]), attribute, (row, document, original) =>
             {
                 var number = numbers[row];
-                var currentField = context.Value(JsonFiles.Field, number);
-                var currentSegments = currentField == field ? segments : JsonFiles.ParseField(currentField);
-                var positions = new int[currentSegments.Length];
-                using var rowReplacement = number != 0 && context.HasSequence(Value.Id) ? JsonFiles.Parse(context.Value(Value, number)) : null;
-                var value = (rowReplacement ?? replacement).RootElement;
-                var selected = JsonFiles.SelectField(document, currentField, currentSegments, positions);
+                var (currentField, segments) = field ?? ReadField(number);
+                var positions = new int[segments.Length];
+                using var rowReplacement = replacement is null ? ReadReplacement(number) : null;
+                var value = (rowReplacement ?? replacement)!.RootElement;
+                var selected = JsonFiles.SelectField(document, currentField, segments, positions);
                 if (JsonElement.DeepEquals(selected, value))
                     return original;
                 var bytes = new ArrayBufferWriter<byte>();
@@ -56,8 +57,30 @@ internal static class EditJsonNode
                     { Effect = changed.Contains(row) ? PreviewFileEffect.Changed : PreviewFileEffect.None }).ToArray() };
             return FileAttributeValues.WithSeries(result, context, attribute, (row, _) => result.AttributeAt(attribute, row), "text");
         }
-        catch (JsonException error) { return new([], $"Invalid JSON Value. Use a JSON literal and put double quotes around strings. {error.Message}"); }
         catch (FormatException error) { return new([], error.Message); }
+
+        (string Field, string[] Segments) ReadField(int number)
+        {
+            var field = context.Value(JsonFiles.Field, number);
+            return (field, JsonFiles.ParseField(field));
+        }
+
+        string ReadSource(int number)
+        {
+            var source = context.Value(JsonFiles.Source, number).Trim();
+            if (source.Any(char.IsWhiteSpace))
+                throw new FormatException("Use an attribute name without spaces.");
+            return source;
+        }
+
+        JsonDocument ReadReplacement(int number)
+        {
+            try { return JsonFiles.Parse(context.Value(Value, number)); }
+            catch (JsonException error)
+            {
+                throw new FormatException($"Invalid JSON Value. Use a JSON literal and put double quotes around strings. {error.Message}", error);
+            }
+        }
     }
 
     private static void Rewrite(Utf8JsonWriter writer, JsonElement element, JsonElement replacement, ReadOnlySpan<int> positions)

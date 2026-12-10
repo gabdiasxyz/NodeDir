@@ -4,13 +4,14 @@ namespace NodeDir.Core;
 internal sealed class ProjectPaths
 {
     [Flags]
-    private enum Use { None = 0, Folder = 1, Text = 2 }
+    private enum Use { None = 0, Folder = 1, Text = 2, AuthoredCopyFolder = 4, Folders = Folder | AuthoredCopyFolder }
 
     private sealed class Slot
     {
         public Use Use { get; set; }
         public bool IsTemplate { get; set; }
         public bool IsLiteralPath { get; set; }
+        public bool ClearsAuthoredDefault { get; set; }
         public string? StaticText { get; set; }
         public List<Slot> Sources { get; } = [];
         public Slot? DormantDefault { get; set; }
@@ -31,7 +32,8 @@ internal sealed class ProjectPaths
         while (_pending.TryDequeue(out var slot))
         {
             foreach (var upstream in slot.Sources)
-                Mark(upstream, slot.Use);
+                Mark(upstream, slot.ClearsAuthoredDefault && (slot.Use & Use.AuthoredCopyFolder) != 0
+                    ? (slot.Use & ~Use.AuthoredCopyFolder) | Use.Folder : slot.Use);
             if (slot.DormantDefault is { } dormant)
                 Mark(dormant, slot.Use);
         }
@@ -42,8 +44,11 @@ internal sealed class ProjectPaths
         // Older files only encoded explicit folder operands and opted-in Variables.
         var explicitFolder = GraphPorts.Describe(node).Parameters.Any(p => p.Id == operand && p.IsProjectPath);
         var variable = node.Kind == "variable";
-        if ((variable && node.EncodedFolderPath) || (!variable && use == Use.Folder) || (explicitFolder && node.Network is null))
-            return (ResolveStored(value, PathBase(folder, literalPath)), variable);
+        if ((variable && node.EncodedFolderPath) || (!variable && IsPathOnly(use)) || (explicitFolder && node.Network is null))
+        {
+            var resolved = ResolveStored(value, PathBase(folder, literalPath));
+            return use == Use.Folders && NeedsLiteralBase(value, folder, resolved) ? (value, false) : (resolved, variable);
+        }
         return (value, false);
     });
 
@@ -56,7 +61,7 @@ internal sealed class ProjectPaths
             _explicitSelections.Any(slot => SelectionText(slot) is not { } list || DependsOnSelectionBase(list, sourceDirectory, targetDirectory)))
             throw new InvalidDataException("Moving a project with relative or computed Select Files paths may change the selected files or their roots. Use an explicit absolute list to move it.");
         if (!string.Equals(sourceDirectory, targetDirectory, StringComparison.OrdinalIgnoreCase) &&
-            _computedTexts.Any(slot => slot.Use.HasFlag(Use.Folder)))
+            _computedTexts.Any(slot => (slot.Use & Use.Folders) != 0))
         {
             throw new InvalidDataException("Replace computed folder paths with folder fields or dedicated Variables before moving the graph to a different folder.");
         }
@@ -65,12 +70,12 @@ internal sealed class ProjectPaths
             if (node.Kind == GraphPorts.Input && operand == InputNode.DefaultValue && node.Port!.Type.IsFileFlow() &&
                 !string.Equals(sourceDirectory, targetDirectory, StringComparison.Ordinal))
                 return (ProjectInputs.RebaseFileList(value, sourceDirectory, targetDirectory), false);
-            if (!use.HasFlag(Use.Folder) && !node.EncodedFolderPath)
+            if ((use & Use.Folders) == 0 && !node.EncodedFolderPath)
                 return (value, false);
-            var resolved = LexicalPath(FileEntryKeys.TrimFolderOperand(value), PathBase(source, literalPath), Path.GetFullPath);
-            if (use.HasFlag(Use.Text))
+            var literal = FileEntryKeys.TrimFolderOperand(value);
+            var resolved = LexicalPath(literal, PathBase(source, literalPath), Path.GetFullPath);
+            if (use.HasFlag(Use.Text) || (use == Use.Folders && NeedsLiteralBase(literal, source, resolved)))
             {
-                var literal = FileEntryKeys.TrimFolderOperand(value);
                 if (!Path.IsPathFullyQualified(literal) &&
                     !string.Equals(resolved, LexicalPath(literal, PathBase(target, literalPath), Path.GetFullPath), StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Use separate variables for folder paths and text before moving the graph to a different folder.");
@@ -84,7 +89,8 @@ internal sealed class ProjectPaths
     public GraphData Store(GraphData working, string folder) => Transform(_root, (node, _, use, value, literalPath) =>
     {
         var encodedVariable = node.Kind == "variable" && node.EncodedFolderPath;
-        return (encodedVariable || use == Use.Folder ? Relative(value, PathBase(folder, literalPath)) : value, encodedVariable);
+        return (encodedVariable || (IsPathOnly(use) && Path.IsPathFullyQualified(value))
+            ? Relative(value, PathBase(folder, literalPath)) : value, encodedVariable);
     }, working, storing: true);
 
     private Paths Build(GraphData graph)
@@ -138,6 +144,8 @@ internal sealed class ProjectPaths
                 literals.Add(parameter.Id, literal);
                 var enabled = wired.Contains(InputNode.SetDefault) || node.Parameters.GetValueOrDefault(InputNode.SetDefault) == "true";
                 var hasSupplier = wired.Contains(parameter.Id);
+                // A wired default is opaque even if its supplier is another Input literal.
+                inputs[parameter.Id].ClearsAuthoredDefault = true;
                 if (enabled)
                     output.Sources.Add(hasSupplier ? inputs[parameter.Id] : literal);
                 if (!enabled || hasSupplier)
@@ -147,7 +155,7 @@ internal sealed class ProjectPaths
             var slot = definition.HasVariableOutput && parameter.Id == "value" ? outputs.GetValueOrDefault("value") ?? new()
                 : inputs.GetValueOrDefault(parameter.Id) ?? new();
             if (parameter.IsProjectPath)
-                Mark(slot, Use.Folder);
+                Mark(slot, (node.Kind, parameter.Id) == ("copy", "value") ? Use.AuthoredCopyFolder : Use.Folder);
             else if (node.Network is null && !definition.HasVariableOutput && !definition.ReadsInputTypesOnly)
                 Mark(slot, Use.Text);
             if (node.EncodedFolderPath && definition.HasVariableOutput && node.VariableType == PortType.String)
@@ -159,8 +167,8 @@ internal sealed class ProjectPaths
         var templates = new ParameterReferences.Values(node, definition.Parameters);
         foreach (var (id, slot) in literals)
         {
-            // Input literals are typed values, never authored templates. Trace dormant values
-            // for rebasing without counting them as active suppliers in SelectionText.
+            // Input literals normally carry typed values. Copy can interpret a selected
+            // String literal in its own path grammar; its demand is tracked separately.
             if (node.Kind == GraphPorts.Input && id == InputNode.DefaultValue)
                 continue;
             slot.IsLiteralPath = templates.Syntax(id) == ParameterReferences.Grammar.Literal;
@@ -242,14 +250,29 @@ internal sealed class ProjectPaths
             var encoded = false;
             foreach (var (operand, slot) in pathsForNode.Literals)
                 if (!slot.IsTemplate && values.TryGetValue(operand, out var value) && !string.IsNullOrWhiteSpace(value))
-                    (values[operand], encoded) = convert(node, operand, slot.Use, value, slot.IsLiteralPath);
+                {
+                    var use = slot.Use;
+                    var literalPath = slot.IsLiteralPath;
+                    if ((use & Use.AuthoredCopyFolder) != 0)
+                    {
+                        var inputDefault = node.Kind == GraphPorts.Input && operand == InputNode.DefaultValue && literalPath;
+                        // Escape only real base components, not the authored operand. Retain both
+                        // demands for a shared Input so rebasing cannot introduce escapes into opaque values.
+                        if (!inputDefault || (use & Use.Folder) == 0)
+                        {
+                            if (inputDefault) literalPath = false;
+                            use = (use & ~Use.AuthoredCopyFolder) | Use.Folder;
+                        }
+                    }
+                    (values[operand], encoded) = convert(node, operand, use, value, literalPath);
+                }
             var port = node.Port;
             if (storing && port?.Parameter is { IsProjectPath: true } parameter)
                 port = port with { Parameter = parameter with { DefaultValue = "" } };
             nodes[i] = node with { Parameters = values, EncodedFolderPath = encoded, Port = port,
                 Network = pathsForNode.Child is { } child ? Transform(child, convert, node.Network, storing) : null };
         }
-        return new(nodes, graph.Links);
+        return graph with { Nodes = nodes };
     }
 
     private static string ResolveStored(string value, string folder) => Path.IsPathRooted(value)
@@ -258,6 +281,12 @@ internal sealed class ProjectPaths
     // Base folders are known filesystem paths, not authored templates. Keep their braces literal
     // when combining them with operands, which may already contain escapes or live sequences.
     private static string PathBase(string folder, bool literalPath) => literalPath ? folder : folder.Replace("{", "{{").Replace("}", "}}");
+
+    private static bool IsPathOnly(Use use) => (use & Use.Folders) != 0 && (use & Use.Text) == 0;
+
+    private static bool NeedsLiteralBase(string operand, string folder, string resolved) =>
+        !Path.IsPathFullyQualified(operand) && (folder.Contains('{') || folder.Contains('}')) &&
+        !string.Equals(resolved, LexicalPath(operand, PathBase(folder, false), Path.GetFullPath), StringComparison.Ordinal);
 
     private static string Relative(string path, string folder)
     {

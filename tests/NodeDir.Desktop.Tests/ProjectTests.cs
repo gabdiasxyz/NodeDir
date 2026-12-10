@@ -585,7 +585,8 @@ public sealed class ProjectTests
             Click("Redo");
             Assert.Equal(2, Current().Nodes.Count);
             using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
-            Assert.Equal(new[] { "graph", "options", "version" }, document.RootElement.EnumerateObject().Select(p => p.Name).Order());
+            Assert.Equal(new[] { "graph", "options", "subnetExport", "version" }, document.RootElement.EnumerateObject().Select(p => p.Name).Order());
+            Assert.False(document.RootElement.GetProperty("subnetExport").GetBoolean());
             Assert.Equal(3, document.RootElement.GetProperty("version").GetInt32());
 
             WorkflowGraph Current() => Assert.IsType<WorkflowGraph>(window.DataContext);

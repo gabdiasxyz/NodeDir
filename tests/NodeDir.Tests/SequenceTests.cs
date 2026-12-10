@@ -238,6 +238,79 @@ public sealed class SequenceTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(Folder, "chosen-5-13")));
     }
 
+    [Theory]
+    [InlineData("field", "chosen-00-$(2+3)", "chosen-01-$(2+3)")]
+    [InlineData("promoted", "chosen-00-$(2+3)", "chosen-01-$(2+3)")]
+    [InlineData("wired-default", "chosen-{##}-$(2+3)", "chosen-{##}-$(2+3)")]
+    [InlineData("wired-input-default", "chosen-{##}-$(2+3)", "chosen-{##}-$(2+3)")]
+    [InlineData("cli-override", "chosen-{##}-$(2+3)", "chosen-{##}-$(2+3)")]
+    [InlineData("promoted-save-as", "chosen-00-$(2+3)", "chosen-01-$(2+3)")]
+    [InlineData("shared", "chosen-00-$(2+3)", "chosen-01-$(2+3)")]
+    [InlineData("shared-save-as", "chosen-00-$(2+3)", "chosen-01-$(2+3)")]
+    public void SavedCopyDestinationUsesPathTemplatesOnlyForAuthoredValues(string source, string first, string second)
+    {
+        const string destination = "./chosen-{##}-$(2+3)";
+        var project = _folder.CreateSubdirectory(source == "shared-save-as" ? "project" : "project-{#}");
+        var files = project.CreateSubdirectory("files");
+        File.WriteAllText(Path.Combine(files.FullName, "a.txt"), "first");
+        File.WriteAllText(Path.Combine(files.FullName, "b.txt"), "second");
+        var shared = source is "shared" or "shared-save-as";
+        var opaqueFolder = Path.GetFileName(destination);
+        var opaqueFile = shared ? Path.Combine(project.CreateSubdirectory(opaqueFolder).FullName, "opaque.txt") : null;
+        if (opaqueFile is not null) File.WriteAllText(opaqueFile, "opaque");
+        string[] originalFolders = shared ? ["files", opaqueFolder] : ["files"];
+        var graph = new GraphData([
+            new("goto", 0, 0, new() { ["value"] = "files" }),
+            new("sort", 0, 0, new() { ["value"] = "System.FileName", ["descending"] = "false" }),
+            new("copy", 0, 0, new() { ["value"] = source == "field" ? destination : "dormant" }),
+            .. (source != "field" ? new SavedNode[] { new("input", 0, 0,
+                new() { ["set-default"] = "true", ["default-value"] = destination }, Port: new("destination", "Destination", PortType.String)) } : []),
+            .. (source == "wired-default" ? new SavedNode[] { new("build-string", 0, 0,
+                new() { ["value"] = "chosen-{{##}}-$$(2+3)" }) } : []),
+            .. (source == "wired-input-default" ? new SavedNode[] { new("input", 0, 0,
+                new() { ["set-default"] = "true", ["default-value"] = destination }, Port: new("fallback", "Fallback", PortType.String)) } : []),
+            .. (shared ? new SavedNode[] { new("goto", 0, 0, new() { ["value"] = "dormant" }) } : [])],
+            [new(0, 1, "files", "files"), new(1, 2, "files", "files"),
+                .. (source != "field" ? new SavedLink[] { new(3, 2, "port", "value") } : []),
+                .. (source == "wired-default" ? new SavedLink[] { new(4, 3, "value", "default-value") } : []),
+                .. (source == "wired-input-default" ? new SavedLink[] { new(4, 3, "port", "default-value") } : []),
+                .. (shared ? new SavedLink[] { new(3, 4, "port", "value") } : [])]);
+        var path = Path.Combine(project.FullName, "copy.ndir");
+        ProjectFile.Save(path, graph, new(), project.FullName);
+        var loaded = ProjectFile.Load(path);
+        var siblings = new[] { project.Name };
+        if (source is "promoted-save-as" or "shared-save-as")
+        {
+            var moved = _folder.CreateSubdirectory("save-as-{##}");
+            var movedPath = Path.Combine(moved.FullName, "copy.ndir");
+            ProjectFile.Save(movedPath, loaded.Graph, loaded.Options, loaded.Folder);
+            loaded = ProjectFile.Load(movedPath);
+            siblings = [project.Name, moved.Name];
+        }
+        if (source == "cli-override")
+            loaded.Graph.Nodes[3] = loaded.Graph.Nodes[3] with { CliInput = new([], Scalar: destination) };
+        var expected = new[] { Path.Combine(project.FullName, first, "a.txt"), Path.Combine(project.FullName, second, "b.txt") };
+        var previewResults = WorkflowRunner.Preview(loaded.Graph, Folder, loaded.Folder);
+        var preview = previewResults[2];
+        Assert.Null(preview.Error);
+        Assert.Equal(originalFolders.Order(), project.GetDirectories().Select(dir => dir.Name).Order());
+        var runResults = WorkflowRunner.Run(loaded.Graph, Folder, loaded.Folder);
+        var run = runResults[2];
+        Assert.Null(run.Error);
+        Assert.Equal(siblings.Order(), _folder.GetDirectories().Select(dir => dir.Name).Order());
+        Assert.Equal(expected, preview.Files);
+        Assert.Equal(expected, run.Files);
+        Assert.Equal(2, run.Effect!.Succeeded);
+        Assert.Empty(run.Effect.Diagnostics);
+        Assert.Equal(new[] { "first", "second" }, run.Files.Select(File.ReadAllText));
+        Assert.Equal(originalFolders.Concat([first, second]).Distinct().Order(), project.GetDirectories().Select(dir => dir.Name).Order());
+        if (opaqueFile is not null)
+        {
+            Assert.Equal(opaqueFile, Assert.Single(previewResults[4].Files));
+            Assert.Equal(opaqueFile, Assert.Single(runResults[4].Files));
+        }
+    }
+
     [Fact]
     public void RegexReplacementBoundsAggregateExpressionOutput()
     {

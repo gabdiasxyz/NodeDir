@@ -5,6 +5,26 @@ namespace NodeDir.Desktop.Tests;
 public sealed class SubnetParameterNameTests
 {
     [Fact]
+    public void ProjectSaveAndSubnetExportPersistOppositeIntentForSameWrapper()
+    {
+        var folder = Directory.CreateTempSubdirectory("subnet-save-intent-");
+        try
+        {
+            var (root, _, _, _) = CreateNestedSubnet(1);
+            var ordinary = Path.Combine(folder.FullName, "ordinary.ndir");
+            var export = Path.Combine(folder.FullName, "export.ndir");
+            ProjectFile.Save(ordinary, root, new());
+            MainWindow.ExportSubnet(export, Assert.Single(root.Nodes), folder.FullName);
+
+            using var ordinaryJson = System.Text.Json.JsonDocument.Parse(File.ReadAllText(ordinary));
+            using var exportJson = System.Text.Json.JsonDocument.Parse(File.ReadAllText(export));
+            Assert.False(ordinaryJson.RootElement.GetProperty("subnetExport").GetBoolean());
+            Assert.True(exportJson.RootElement.GetProperty("subnetExport").GetBoolean());
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
     public void OrdinaryNestedPromotionOnlyRenamesTheNewInput()
     {
         var folder = Directory.CreateTempSubdirectory("promoted-subnet-");

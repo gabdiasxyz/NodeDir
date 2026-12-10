@@ -125,8 +125,10 @@ internal static class ZipNode
                     token.ThrowIfCancellationRequested();
                     var row = rows[index];
                     using var source = ArchiveFiles.OpenSource(context, input, row, Name, allowLiteralTildes: preserve);
-                    using var entry = archive.CreateEntry(entries[index]).Open();
-                    source.CopyToAsync(entry, token).GetAwaiter().GetResult();
+                    var entry = archive.CreateEntry(entries[index]);
+                    entry.LastWriteTime = DosModificationTime(File.GetLastWriteTime(source.SafeFileHandle));
+                    using var destination = entry.Open();
+                    source.CopyToAsync(destination, token).GetAwaiter().GetResult();
                     if (removeSources)
                         removals.Add(ArchiveFiles.CaptureSource(context, row, source));
                 }
@@ -153,5 +155,15 @@ internal static class ZipNode
                 directories.Add(prefix);
             }
         }
+    }
+
+    private static DateTimeOffset DosModificationTime(DateTime localTime)
+    {
+        // ZIP's DOS fields store local wall time with no offset. Clamp to the encodable range
+        // and round down to an even second (including any fractional seconds).
+        var ticks = Math.Clamp(localTime.Ticks,
+            new DateTime(1980, 1, 1).Ticks, new DateTime(2107, 12, 31, 23, 59, 58).Ticks);
+        const long resolution = 2 * TimeSpan.TicksPerSecond;
+        return new DateTime(ticks - ticks % resolution, DateTimeKind.Local);
     }
 }
