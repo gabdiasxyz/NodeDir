@@ -26,7 +26,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             !graph.Nodes.Any(node => node.Network is { } child && WatchWorkflow.ContainsWatcher(child))
             ? WatchIndices(graph).ToArray() : [];
         var hasRouting = graph.HasConditionalRouting;
-        var conditional = hasRouting || watch is not null || previewTriggers.Length > 0 ||
+        var conditional = hasRouting || HasWiredInputDefaults(graph) || watch is not null || previewTriggers.Length > 0 ||
             execute && graph.HasPreviewOnlyParameters;
         Plan? watchPaths = null;
         _preview = execute ? null : new(_keys);
@@ -45,6 +45,10 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             return PreviewWatchEvents(graph, plan, previewTriggers, hasRouting, watchPaths!);
         return conditional || graph.HasLoops ? RunConditional(new(plan, watchNode: watch?.Node)) : Run(plan, new Dictionary<string, Signal>()).Results;
     }
+
+    private static bool HasWiredInputDefaults(GraphData graph) =>
+        graph.Links.Any(link => graph.Nodes[link.To].Kind == GraphPorts.Input) ||
+        graph.Nodes.Any(node => node.Network is { } child && HasWiredInputDefaults(child));
 
     private static IEnumerable<int> WatchIndices(GraphData graph) =>
         Enumerable.Range(0, graph.Nodes.Length).Where(index => graph.Nodes[index].Kind == WatchFolderNode.Id);
@@ -296,7 +300,8 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         }
     }
 
-    private NetworkResult Run(Plan plan, IReadOnlyDictionary<string, Signal> external, Predicate<int>? includeRoot = null, string reportPrefix = "")
+    private NetworkResult Run(Plan plan, IReadOnlyDictionary<string, Signal> external, Predicate<int>? includeRoot = null,
+        string reportPrefix = "", IReadOnlyDictionary<string, Signal>? incoming = null)
     {
         var results = new Dictionary<int, NodeResult>();
         var values = new Dictionary<(int, string), Signal>();
@@ -361,7 +366,10 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             var node = data.Node;
             if (node.Kind == GraphPorts.Input)
             {
-                var signal = external[node.Port!.Id];
+                var id = node.Port!.Id;
+                var signal = node.CliInput is { } cli ? new Signal(cli, 0) : incoming?.GetValueOrDefault(id) ??
+                    (node.Parameters.GetValueOrDefault(InputNode.SetDefault) == "true" ? InputLiteral(node)
+                        : external.GetValueOrDefault(id) ?? ProjectInput(node));
                 Complete(data, signal.Result.AsSelection(), signal.Epoch, ancestry: signal.Ancestry, template: signal.Template,
                     scalarRenderFailed: signal.ScalarRenderFailed);
                 return;
@@ -379,7 +387,8 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                 foreach (var port in data.Inputs)
                     if (!bindings.ContainsKey(port.Id))
                         bindings.Add(port.Id, ResolveBinding(data, port, frame.Inputs));
-                var inner = Run(child, bindings, reportPrefix: reportPrefix + RunReport.NodeLabel(data.Definition.Name, frame.Node) + " / ");
+                var inner = Run(child, bindings, reportPrefix: reportPrefix + RunReport.NodeLabel(data.Definition.Name, frame.Node) + " / ",
+                    incoming: frame.Inputs);
                 var primary = data.Outputs.FirstOrDefault() is { } first ? inner.Exports[first.Id].Result : new NodeResult([]);
                 var result = SubnetResult(primary, inner.Results, inner.Exports);
                 Complete(data, result, _epoch, inner.Exports);
@@ -389,6 +398,29 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             var evaluated = EvaluateOperator(plan, frame.Node, frame.Inputs, reportPrefix);
             Complete(data, evaluated.Result, evaluated.Epoch, ancestry: evaluated.Ancestry, template: evaluated.Template);
         }
+    }
+
+    private Signal InputLiteral(SavedNode node) => ParseInputLiteral(node.Port!,
+        node.Parameters.GetValueOrDefault(InputNode.DefaultValue, ""));
+
+    private Signal ProjectInput(SavedNode node) => node.Port!.Parameter is { } legacy
+        ? ParseInputLiteral(node.Port, legacy.DefaultValue)
+        : new(new([], $"Input '{node.Port.Label}' requires a value."), 0);
+
+    private Signal ParseInputLiteral(BoundaryPort port, string text) => new(ProjectInputs.Parse(port, text, pathBase,
+        cli: false, deferSelection: _preview is null ? null : InputPreviewDeferral), 0);
+
+    private string? InputPreviewDeferral(string path)
+    {
+        // Input paths are literal and, if accepted, already name ordinary local entries.
+        // Compare with the planning ledger without probing or enumerating the operand here.
+        if (_deferredMutation || _deferredFileChanges.Contains(path) || _deferredFileChanges.Any(file =>
+            string.Equals(Path.GetDirectoryName(file), path, StringComparison.OrdinalIgnoreCase)))
+            return AfterDeferred;
+        if (_changedFolders.Contains(path))
+            return "An earlier node plans changes in this folder. Use Run to see the updated files.";
+        return _preview!.ContainsResolvedFile(path) || _preview.IsResolvedVacated(path)
+            ? "An earlier node plans changes to this path. Use Run to see the updated files." : null;
     }
 
     private NodeResult SubnetResult(NodeResult primary, Dictionary<int, NodeResult> results, Dictionary<string, Signal> exports)

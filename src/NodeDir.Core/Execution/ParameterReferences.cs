@@ -479,7 +479,8 @@ public static class ParameterReferences
                 ("rename", "replacement") => Grammar.RenameReplacement,
                 ("regex-replace", "replacement") => Grammar.RegexReplacement,
                 ("rename", "value") or ("regex-replace" or "regex-match" or "regex", "pattern") => Grammar.RegexPattern,
-                (WriteTextFileNode.Id, "contents") or (SelectFilesNode.Id, "value") => Grammar.Literal,
+                (WriteTextFileNode.Id, "contents") or (SelectFilesNode.Id, "value") or
+                    (GraphPorts.Input, InputNode.DefaultValue) => Grammar.Literal,
                 _ => Grammar.Text
             };
         }

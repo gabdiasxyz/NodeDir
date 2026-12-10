@@ -69,10 +69,18 @@ public sealed partial class WorkflowGraph
 
     internal NodeCard AddBoundary(string kind, string label, PortType type, Point location, NodeParameter? parameter = null)
     {
-        if (Depth == 0 || kind is not (GraphPorts.Input or GraphPorts.Output))
-            throw new InvalidOperationException("Boundary nodes belong inside a subnet.");
-        var port = new BoundaryPort(parameter?.Id ?? NewPortId(), label, type, parameter);
-        return AddSaved(new(kind, location.X, location.Y, new(), Port: port), default);
+        if (kind is not (GraphPorts.Input or GraphPorts.Output))
+            throw new ArgumentException("Expected Input or Output.", nameof(kind));
+        if (Depth == 0 && kind == GraphPorts.Input &&
+            (ProjectInputs.Name(label) is not { Length: > 0 } name || _nodes.Any(node => node.Definition.Id == GraphPorts.Input &&
+                ProjectInputs.Name(node.Boundary!.Label) == name)))
+            throw new InvalidDataException($"Input '{label}' has an empty or duplicate CLI parameter name.");
+        var port = new BoundaryPort(Depth == 0 ? NewPortId() : parameter?.Id ?? NewPortId(), label, type,
+            Depth == 0 ? null : parameter);
+        Dictionary<string, string> settings = new();
+        if (Depth == 0 && parameter is not null)
+            settings[InputNode.DefaultValue] = parameter.DefaultValue;
+        return AddSaved(new(kind, location.X, location.Y, settings, Port: port), default);
     }
 
     internal void RefreshSubnet(NodeCard subnet)
@@ -80,6 +88,17 @@ public sealed partial class WorkflowGraph
         subnet.RefreshInterface();
         RemoveLinks(link => (link.From.Node == subnet && subnet.OutputPort(link.From.Id) != link.From) ||
             (link.To.Node == subnet && subnet.InputPort(link.To.Id) != link.To));
+    }
+
+    internal void PromoteRoot(NodeField field, string? name = null)
+    {
+        var target = field.Port;
+        if (Depth != 0 || !_nodes.Contains(target.Node) || !field.Definition.Connectable ||
+            field.Definition.AcceptsAnyValueType || !target.IsEditable || target.Node.Definition.Id == GraphPorts.Input)
+            throw new InvalidDataException("Choose an unconnected, wireable parameter to promote.");
+        var parameter = field.Definition with { Label = name ?? field.Definition.Label, DefaultValue = field.Value };
+        var input = AddBoundary(GraphPorts.Input, parameter.Label, target.Type, target.Node.Location - new Vector(240, 0), parameter);
+        Connect(input.Output, target);
     }
 
     internal void Promote(NodeCard subnet, NodePort target, string? name = null)

@@ -92,7 +92,7 @@ public partial class MainWindow
         catch (InvalidDataException error) { ReportError("Collapse into Subnet", error); }
     }
 
-    private bool CanPromote(NodeField field) => !_running && !CloseEditsLocked && _active?.Subnets.Count is > 0 &&
+    private bool CanPromote(NodeField field) => !_running && !CloseEditsLocked && _active is not null && field.Port.Node.Definition.Id != GraphPorts.Input &&
         field.Definition.Connectable && !field.Definition.AcceptsAnyValueType && field.Port.IsEditable;
 
     private void ParameterMenuOpening(object sender, ContextMenuEventArgs e)
@@ -134,7 +134,7 @@ public partial class MainWindow
 
     private void PromoteFromMenu(object sender, bool askForName)
     {
-        if (_active is not { Subnets.Count: > 0 } tab ||
+        if (_active is not { } tab ||
             sender is not MenuItem { DataContext: ParameterMenuContext { Field: var field } } || !CanPromote(field))
             return;
         string? name = null;
@@ -151,11 +151,15 @@ public partial class MainWindow
                 return;
             name = input.Text.Trim();
         }
-        var frame = tab.Subnets[^1];
         try
         {
             var before = CaptureEdit();
-            frame.Parent.Promote(frame.Subnet, field.Port, name);
+            if (tab.Subnets.Count == 0) _graph.PromoteRoot(field, name);
+            else
+            {
+                var frame = tab.Subnets[^1];
+                frame.Parent.Promote(frame.Subnet, field.Port, name);
+            }
             CommitEdit(before);
         }
         catch (InvalidDataException error) { ReportError("Promote Parameter", error); }

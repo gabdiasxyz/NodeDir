@@ -13,6 +13,7 @@ internal sealed class ProjectPaths
         public bool IsLiteralPath { get; set; }
         public string? StaticText { get; set; }
         public List<Slot> Sources { get; } = [];
+        public Slot? DormantDefault { get; set; }
     }
 
     private sealed record Paths(GraphData Graph, NodePaths[] Nodes);
@@ -28,8 +29,12 @@ internal sealed class ProjectPaths
     {
         _root = Build(data);
         while (_pending.TryDequeue(out var slot))
+        {
             foreach (var upstream in slot.Sources)
                 Mark(upstream, slot.Use);
+            if (slot.DormantDefault is { } dormant)
+                Mark(dormant, slot.Use);
+        }
     }
 
     public GraphData Load(string folder) => Transform(_root, (node, operand, use, value, literalPath) =>
@@ -55,8 +60,11 @@ internal sealed class ProjectPaths
         {
             throw new InvalidDataException("Replace computed folder paths with folder fields or dedicated Variables before moving the graph to a different folder.");
         }
-        return Transform(_root, (node, _, use, value, literalPath) =>
+        return Transform(_root, (node, operand, use, value, literalPath) =>
         {
+            if (node.Kind == GraphPorts.Input && operand == InputNode.DefaultValue && node.Port!.Type.IsFileFlow() &&
+                !string.Equals(sourceDirectory, targetDirectory, StringComparison.Ordinal))
+                return (ProjectInputs.RebaseFileList(value, sourceDirectory, targetDirectory), false);
             if (!use.HasFlag(Use.Folder) && !node.EncodedFolderPath)
                 return (value, false);
             var resolved = LexicalPath(FileEntryKeys.TrimFolderOperand(value), PathBase(source, literalPath), Path.GetFullPath);
@@ -123,6 +131,19 @@ internal sealed class ProjectPaths
                 literals.Add(parameter.Id, wired.Contains(parameter.Id) ? new() : inputs[parameter.Id]);
                 continue;
             }
+            if (node.Kind == GraphPorts.Input && parameter.Id == InputNode.DefaultValue)
+            {
+                var output = outputs[GraphPorts.Boundary];
+                var literal = new Slot { IsLiteralPath = true, StaticText = node.Parameters.GetValueOrDefault(parameter.Id, "") };
+                literals.Add(parameter.Id, literal);
+                var enabled = wired.Contains(InputNode.SetDefault) || node.Parameters.GetValueOrDefault(InputNode.SetDefault) == "true";
+                var hasSupplier = wired.Contains(parameter.Id);
+                if (enabled)
+                    output.Sources.Add(hasSupplier ? inputs[parameter.Id] : literal);
+                if (!enabled || hasSupplier)
+                    output.DormantDefault = literal;
+                continue;
+            }
             var slot = definition.HasVariableOutput && parameter.Id == "value" ? outputs.GetValueOrDefault("value") ?? new()
                 : inputs.GetValueOrDefault(parameter.Id) ?? new();
             if (parameter.IsProjectPath)
@@ -133,9 +154,15 @@ internal sealed class ProjectPaths
                 Mark(slot, Use.Folder);
             literals.Add(parameter.Id, slot);
         }
+        if (node is { Kind: GraphPorts.Input, Port: { } inputBoundary } && inputBoundary.Type.IsFileFlow())
+            literals.Add(InputNode.DefaultValue, new());
         var templates = new ParameterReferences.Values(node, definition.Parameters);
         foreach (var (id, slot) in literals)
         {
+            // Input literals are typed values, never authored templates. Trace dormant values
+            // for rebasing without counting them as active suppliers in SelectionText.
+            if (node.Kind == GraphPorts.Input && id == InputNode.DefaultValue)
+                continue;
             slot.IsLiteralPath = templates.Syntax(id) == ParameterReferences.Grammar.Literal;
             if (!wired.Contains(id))
                 slot.StaticText = templates.StaticText(id);

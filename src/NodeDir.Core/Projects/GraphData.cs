@@ -6,6 +6,9 @@ public sealed record SavedNode(string Kind, double X, double Y, Dictionary<strin
     PortType VariableType = PortType.String, bool EncodedFolderPath = false, string? Name = null,
     GraphData? Network = null, BoundaryPort? Port = null, string? TemplateId = null, Guid? LoopId = null)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal NodeResult? CliInput { get; init; }
+
     // Missing order means natural name order, including in prepublication project files.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public int[]? BuildStringInputOrder { get; init; }
@@ -83,6 +86,7 @@ public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
         if (Nodes is null || Links is null)
             throw new InvalidDataException("The project contains an invalid graph.");
         var boundaries = new HashSet<(string, string)>();
+        var projectInputs = new HashSet<string>(StringComparer.Ordinal);
         foreach (var node in Nodes)
         {
             if (node is not { Kind: not null, Parameters: not null } || !double.IsFinite(node.X) || !double.IsFinite(node.Y) ||
@@ -98,7 +102,7 @@ public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
                     node.Network.Validate(depth + 1);
                     break;
                 case GraphPorts.Input or GraphPorts.Output:
-                    if (depth == 0 || node.Network is not null || node.Name is not null || node.Port is not { } port ||
+                    if (node.Network is not null || node.Name is not null || node.Port is not { } port ||
                         string.IsNullOrWhiteSpace(port.Id) || string.IsNullOrWhiteSpace(port.Label) || !Enum.IsDefined(port.Type) ||
                         !boundaries.Add((node.Kind, port.Id)) || (port.Parameter is { } p &&
                         (node.Kind != GraphPorts.Input || port.Type is PortType.IterationFailures || port.Type.IsFileFlow() || p.Id != port.Id || p.Type != port.Type || p.AcceptsAnyValueType ||
@@ -108,6 +112,9 @@ public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
                          (p.IsZipPath && (p.IsExecutable || p.IsFilePath)) || (p.IsExecutable && p.IsFilePath) ||
                          (p.Type == PortType.Boolean && p.DefaultValue is not ("true" or "false")))))
                         throw InvalidNode();
+                    if (depth == 0 && node.Kind == GraphPorts.Input &&
+                        (ProjectInputs.Name(port.Label) is not { Length: > 0 } name || !projectInputs.Add(name)))
+                        throw new InvalidDataException($"Input '{port.Label}' has an empty or duplicate CLI parameter name.");
                     break;
                 default:
                     if (!NodeRegistry.Contains(node.Kind) || node.Network is not null || node.Port is not null || node.Name is not null)
@@ -122,7 +129,8 @@ public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
                 node.Parameters.Keys.Any(id => !definition.Parameters.Any(p => p.Id == id)) ||
                 definition.Parameters.Any(p => node.Parameters.TryGetValue(p.Id, out var value)
                     ? value is null || !p.AcceptsChoiceValue(value) ||
-                        (p.Type == PortType.Boolean && value is not ("true" or "false"))
+                        (p.Type == PortType.Boolean && !(node.Kind == GraphPorts.Input && p.Id == InputNode.DefaultValue) &&
+                            value is not ("true" or "false"))
                     : node.Kind == GraphPorts.Subnet || !p.Optional))
                 throw InvalidNode();
         }

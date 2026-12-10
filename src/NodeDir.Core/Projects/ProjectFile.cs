@@ -35,6 +35,9 @@ public static class ProjectFile
         return (graph, options);
     }
 
+    internal static (GraphData Graph, ProjectOptions Options, string? Alias) ReadStructure(string path) =>
+        ParseDocument(File.ReadAllText(path));
+
     private static (GraphData Graph, ProjectOptions Options, string? Alias) ParseDocument(string text)
     {
         var file = JsonSerializer.Deserialize<Document>(text, Json);

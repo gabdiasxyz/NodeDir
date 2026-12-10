@@ -20,7 +20,33 @@ public sealed class RunReport(TextWriter standardOutput, TextWriter diagnostics)
             failed |= notice.Severity == NoticeSeverity.Error;
         }
         failed |= Report(graph, results, "");
+        if (graph is { Nodes: [{ Kind: GraphPorts.Subnet, Network: { } child }], Links.Length: 0 } &&
+            results.GetValueOrDefault(0) is { Children: not null } wrapper)
+            failed |= ReportProjectExports(child, wrapper);
         standardOutput.WriteLine(failed ? "Run finished with errors." : "Run finished.");
+        return failed;
+    }
+
+    private bool ReportProjectExports(GraphData child, NodeResult wrapper)
+    {
+        // Preserve the project output labels without making those outputs execution roots.
+        var failed = false;
+        var index = 1;
+        foreach (var node in child.Nodes.Where(node => node.Kind == GraphPorts.Output))
+        {
+            var name = NodeLabel(GraphPorts.Describe(node).Name, index++);
+            if (wrapper.Ports.GetValueOrDefault(node.Port!.Id) is not { IsInactive: false } output)
+                continue;
+            if (output.Error is { } error)
+            {
+                diagnostics.WriteLine($"{name}: {error}");
+                failed = true;
+            }
+            else
+                ReportValue(output, node.Port.Type, name);
+            if (output.Warning is { } warning && output.Notice is null)
+                diagnostics.WriteLine($"{name}: {warning}");
+        }
         return failed;
     }
 
@@ -91,6 +117,8 @@ public sealed class RunReport(TextWriter standardOutput, TextWriter diagnostics)
             var activeWarning = result.Warning ?? (node.Kind == "branch" ? result.Ports.GetValueOrDefault("false")?.Warning : null);
             if (activeWarning is { } warning && result is { Children: null, Notice: null })
                 diagnostics.WriteLine($"{name}: {warning}");
+            if (prefix.Length == 0 && node.Kind == GraphPorts.Output && result is { Error: null, IsInactive: false })
+                ReportValue(result, node.Port!.Type, name);
             var effect = result.Effect;
             if (effect is not null)
                 standardOutput.WriteLine($"{name}: {effect.Succeeded} {effect.Verb}.");

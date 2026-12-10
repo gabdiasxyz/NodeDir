@@ -18,6 +18,47 @@ internal sealed partial class WorkflowEvaluation
         }).ToArray();
     }
 
+    internal static void ValidateCliInputDefaults(GraphData graph, string folder, bool exportedSubnet)
+    {
+        var data = exportedSubnet ? graph.Nodes[0].Network! : graph;
+        var resolver = new WorkflowEvaluation(WorkflowRunner.DefaultFolder, folder, execute: false, default);
+        Scope? scope = null;
+        for (var index = 0; index < data.Nodes.Length; index++)
+        {
+            if (data.Nodes[index] is not { Kind: GraphPorts.Input, CliInput: null, Port: { } port } input)
+                continue;
+            var key = ProjectInputs.Name(port.Label);
+            var enabled = input.Parameters.GetValueOrDefault(InputNode.SetDefault) == "true";
+            if (data.Links.Any(link => link.To == index && link.Target == InputNode.SetDefault))
+            {
+                if (scope is null)
+                {
+                    resolver._preview = new(resolver._keys);
+                    var plan = Compile(graph, default, conditional: true, includePreviewParameters: false, resolvingWatchPaths: true);
+                    var root = new Scope(plan, watchStartup: true);
+                    scope = exportedSubnet ? root.Child(0) : root;
+                }
+                var source = scope.Source(index, InputNode.SetDefault)!.Value;
+                try
+                {
+                    enabled = bool.Parse(resolver.ResolveWatchOperand(source, "Set Default", "Boolean"));
+                }
+                catch (Exception error) when (error is FormatException || FileSafety.IsFileError(error))
+                {
+                    throw new InvalidDataException($"Cannot verify Set Default for '{key}' before effects. Supply '{key}' explicitly. {error.Message}", error);
+                }
+            }
+            if (!enabled)
+            {
+                if (port.Parameter is null)
+                    throw new InvalidDataException($"Missing required project parameter '{key}'.");
+            }
+            else if (!data.Links.Any(link => link.To == index && link.Target == InputNode.DefaultValue) &&
+                resolver.InputLiteral(input).Result.Error is { } error)
+                throw new InvalidDataException(error);
+        }
+    }
+
     private Plan ResolveWatchPaths(GraphData graph)
     {
         // Use a private, pre-event snapshot. In Preview, suppliers themselves must

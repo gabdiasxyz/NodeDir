@@ -261,6 +261,205 @@ public sealed class ProjectTests
     public Task CrossProjectPasteRejectsComputedFoldersWithoutInsertingNodes() => RunOnSta(VerifyCrossProjectPaste);
 
     [Fact]
+    public void RepeatedRootPromotionOfTheSameFieldKindCanBeSaved()
+    {
+        var fixture = Directory.CreateTempSubdirectory("promoted-ids-");
+        try
+        {
+            var graph = new WorkflowGraph();
+            var first = graph.Add("copy");
+            var second = graph.Add("copy");
+            graph.PromoteRoot(first.Fields.Single(field => field.Definition.Id == "value"), "Primary Destination");
+            graph.PromoteRoot(second.Fields.Single(field => field.Definition.Id == "value"), "Backup Destination");
+            var path = Path.Combine(fixture.FullName, "destinations.ndir");
+            ProjectFile.Save(path, graph, new());
+            var restored = ProjectFile.Load(path).Graph;
+            Assert.Equal(2, restored.Nodes.Where(node => node.Boundary != null).Select(node => node.Boundary!.Id).Distinct().Count());
+            Assert.Equal(2, restored.Links.Count);
+        }
+        finally { fixture.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public Task PastingRootInputsKeepsTheProjectSavableAndUndoable() => RunOnSta(() =>
+    {
+        var fixture = Directory.CreateTempSubdirectory("paste-input-");
+        var window = new MainWindow();
+        try
+        {
+            var graph = new WorkflowGraph();
+            graph.AddBoundary(GraphPorts.Input, "Source Folder", PortType.String, default);
+            graph.AddBoundary(GraphPorts.Input, "Source Folder 2", PortType.String, default);
+            var path = Path.Combine(fixture.FullName, "inputs.ndir");
+            ProjectFile.Save(path, graph, new(AutomaticPreview: false));
+            window.OpenProject(path);
+            var current = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            editor.SelectedItems!.Add(current.Nodes[0]);
+            ClickMenu(window, "Copy");
+            ClickMenu(window, "Paste");
+            ProjectFile.Save(path, current, new(AutomaticPreview: false));
+            Assert.Equal("Source Folder 3", ProjectFile.Load(path).Graph.Nodes[2].Boundary!.Label);
+            ClickMenu(window, "Undo");
+            Assert.Equal(2, Assert.IsType<WorkflowGraph>(window.DataContext).Nodes.Count);
+            ClickMenu(window, "Redo");
+            Assert.Equal("Source Folder 3", Assert.IsType<WorkflowGraph>(window.DataContext).Nodes[2].Boundary!.Label);
+        }
+        finally
+        {
+            foreach (var tab in Assert.IsType<ListBox>(window.FindName("ProjectTabs")).Items.Cast<object>())
+                tab.GetType().GetMethod("MarkSaved")!.Invoke(tab, ["fixture"]);
+            window.Close();
+            fixture.Delete(recursive: true);
+        }
+    });
+
+    [Fact]
+    public Task PastingSubnetInputsKeepsExportedCliNamesUnique() => RunOnSta(() =>
+    {
+        var fixture = Directory.CreateTempSubdirectory("paste-subnet-input-");
+        var window = new MainWindow();
+        try
+        {
+            var graph = new WorkflowGraph();
+            var subnet = graph.Collapse([graph.Add("add")]);
+            var child = subnet.Network!;
+            var source = child.AddBoundary(GraphPorts.Input, "Source", PortType.String, default);
+            var reserved = child.AddBoundary(GraphPorts.Input, "sOuRcE 2 (reserved)", PortType.String, default);
+            var path = Path.Combine(fixture.FullName, "project.ndir");
+            ProjectFile.Save(path, graph, new(AutomaticPreview: false));
+            window.OpenProject(path);
+            var current = Assert.Single(Assert.IsType<WorkflowGraph>(window.DataContext).Nodes);
+            Assert.True(Assert.IsType<bool>(typeof(MainWindow).GetMethod("EnterSubnet",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(window, [current])));
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            editor.SelectedItems!.Add(current.Network!.Nodes.Single(node => node.Boundary == source.Boundary));
+            ClickMenu(window, "Copy");
+            ClickMenu(window, "Paste");
+            ClickMenu(window, "Save");
+
+            var exportedPath = Path.Combine(fixture.FullName, "export.ndir");
+            MainWindow.ExportSubnet(exportedPath, current, fixture.FullName);
+            var inputs = ReadInputs(exportedPath);
+            Assert.Equal(new[] { source.Boundary, reserved.Boundary }, inputs.Take(2));
+            // The second existing label normalizes to "source-2", so the paste must skip it.
+            Assert.Equal("Source 3", inputs[2].Label);
+            Assert.NotEqual(source.Boundary!.Id, inputs[2].Id);
+            Assert.Equal(inputs, ReadInputs(path));
+
+            static BoundaryPort[] ReadInputs(string file) => Assert.Single(ProjectFile.Load(file).Graph.Nodes)
+                .Network!.Nodes.Where(node => node.Definition.Id == GraphPorts.Input).Select(node => node.Boundary!).ToArray();
+        }
+        finally
+        {
+            foreach (var tab in Assert.IsType<ListBox>(window.FindName("ProjectTabs")).Items.Cast<object>())
+                tab.GetType().GetMethod("MarkSaved")!.Invoke(tab, ["fixture"]);
+            window.Close();
+            fixture.Delete(recursive: true);
+        }
+    });
+
+    [Fact]
+    public void SaveAsPreservesTheTargetOfADormantPromotedFolder()
+    {
+        var fixture = Directory.CreateTempSubdirectory("dormant-folder-");
+        try
+        {
+            var source = fixture.CreateSubdirectory("source");
+            var target = fixture.CreateSubdirectory("target");
+            var expected = Path.Combine(source.CreateSubdirectory("data").FullName, "original.txt");
+            File.WriteAllText(expected, "original");
+            File.WriteAllText(Path.Combine(target.CreateSubdirectory("data").FullName, "decoy.txt"), "decoy");
+            var graph = new WorkflowGraph();
+            var goTo = graph.Add("goto");
+            goTo.Value = "data";
+            graph.PromoteRoot(goTo.Fields.Single(field => field.Definition.Id == "value"), "Source");
+            var original = Path.Combine(source.FullName, "project.ndir");
+            ProjectFile.Save(original, graph, new(), source.FullName);
+            var moved = Path.Combine(target.FullName, "project.ndir");
+            ProjectFile.Save(moved, ProjectFile.Load(original).Graph, new(), source.FullName);
+            var restored = ProjectFile.Load(moved).Graph;
+            var input = restored.Nodes[1];
+            var toggle = input.Fields.Single(field => field.Definition.Id == "set-default");
+            Assert.Equal("false", toggle.Value);
+            toggle.Value = "true";
+            Assert.Equal(expected, Assert.Single(restored.Capture(target.FullName, pathBase: target.FullName)()[restored.Nodes[0]].Files));
+        }
+        finally { fixture.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("literal")]
+    [InlineData("outer-wire")]
+    [InlineData("toggle-wire")]
+    [InlineData("default-wire")]
+    public void OpenWithConsentRespectsNestedInputPrecedenceWithoutLaunching(string binding)
+    {
+        var fixture = Directory.CreateTempSubdirectory("nested-open-consent-");
+        try
+        {
+            var documents = fixture.CreateSubdirectory("documents");
+            var document = Path.Combine(documents.FullName, "report.txt");
+            File.WriteAllText(document, "document");
+            var application = Path.Combine(fixture.FullName, "viewer-{Name}.exe");
+            File.WriteAllText(application, "inert test fixture");
+            var alternate = Path.Combine(fixture.FullName, "alternate.exe");
+            File.WriteAllText(alternate, "inert test fixture");
+            var graph = new WorkflowGraph();
+            var goTo = graph.Add("goto");
+            goTo.Value = documents.FullName;
+            var open = graph.Add("open-with");
+            Assert.True(graph.Connect(goTo.Output, open.Input));
+            var wrapper = graph.Collapse([goTo, open]);
+            var middle = wrapper.Network!;
+            var nested = middle.Collapse(middle.Nodes.ToArray());
+            var inner = nested.Network!;
+            inner.Nodes[1].Fields.Single().Value = application;
+            middle.Promote(nested, inner.Nodes[1].Fields.Single().Port);
+            var nestedInput = inner.Nodes.Single(node => node.Boundary is not null);
+            nestedInput.Fields.Single(field => field.Definition.Id == "set-default").Value = "true";
+            nestedInput.Fields.Single(field => field.Definition.Id == "default-value").Value = application;
+            nested.Fields.Single().Value = "";
+            switch (binding)
+            {
+                case "outer-wire":
+                    var outerValue = middle.Add("variable");
+                    outerValue.Value = alternate;
+                    Assert.True(middle.Connect(outerValue.Output, nested.Fields.Single().Port));
+                    break;
+                case "toggle-wire":
+                    var toggle = inner.Add("variable");
+                    toggle.VariableType = PortType.Boolean;
+                    toggle.Value = "true";
+                    Assert.True(inner.Connect(toggle.Output, nestedInput.InputPort("set-default")!));
+                    break;
+                case "default-wire":
+                    var fallback = inner.Add("variable");
+                    fallback.Value = alternate;
+                    Assert.True(inner.Connect(fallback.Output, nestedInput.InputPort("default-value")!));
+                    break;
+            }
+
+            var path = Path.Combine(fixture.FullName, "nested.ndir");
+            ProjectFile.Save(path, graph, new(), fixture.FullName);
+            var restored = ProjectFile.Load(path).Graph;
+            var snapshot = restored.CaptureData();
+            var preview = restored.Capture(fixture.FullName, pathBase: fixture.FullName)()[restored.Nodes[0]];
+            var openResult = preview.Children![0].Children![1];
+            Assert.Null(openResult.Error);
+            Assert.Equal(1, openResult.Effect!.Succeeded);
+            var approved = OpenWithAuthorization.ConfiguredApplications(snapshot);
+            if (binding == "literal") Assert.Equal(application, Assert.Single(approved));
+            else Assert.Empty(approved);
+            var requested = new List<string>();
+            var authorization = OpenWithAuthorization.ForSession([], (candidate, _) => { requested.Add(candidate); return false; });
+            restored.CaptureRun(fixture.FullName, default, fixture.FullName, openWith: authorization)();
+            Assert.Equal(binding is "outer-wire" or "default-wire" ? alternate : application, Assert.Single(requested));
+        }
+        finally { fixture.Delete(recursive: true); }
+    }
+
+    [Fact]
     public Task BooleanSplitWiringAndAttributeTypeSurviveReloadAndDisconnectRestoresExpression() => RunOnSta(() =>
     {
         var folder = Directory.CreateTempSubdirectory("nodedir-boolean-split-");

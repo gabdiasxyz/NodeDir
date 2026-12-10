@@ -61,7 +61,7 @@ public sealed class FileEntryKeys
 
     private static string LocalDestination(string operation) => $"{operation} requires a verified local {FolderRole(operation)}. Choose a local folder.";
 
-    private static string FolderRole(string operation) => operation is "Compare Folders" or "Watch Folder" or "Read Text" or
+    private static string FolderRole(string operation) => operation is "Input" or "Compare Folders" or "Watch Folder" or "Read Text" or
         "Edit JSON" or "Extract JSON Field" or "Validate JSON" ? "source folder" : "destination";
 
     private static IOException NetworkFolder(string operation) =>

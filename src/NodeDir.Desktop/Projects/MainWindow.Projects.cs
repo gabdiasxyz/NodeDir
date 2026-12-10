@@ -362,7 +362,10 @@ public partial class MainWindow
         {
             // Boundary IDs are interface identities, not transferable links to the original parent.
             var loopIds = data.Nodes.Select(node => node.LoopId).OfType<Guid>().Distinct().ToDictionary(id => id, _ => Guid.NewGuid());
-            data = data with { Nodes = data.Nodes.Select(n => n.Port is { } p ? NewBoundaryIdentity(n, p)
+            // Save Subnet can expose this canvas's inputs as a standalone CLI interface.
+            var inputNames = _graph.Nodes.Where(node => node.Definition.Id == GraphPorts.Input)
+                .Select(node => ProjectInputs.Name(node.Boundary!.Label)).ToHashSet(StringComparer.Ordinal);
+            data = data with { Nodes = data.Nodes.Select(n => n.Port is { } p ? NewBoundaryIdentity(n, p, inputNames)
                 : n.LoopId is { } id ? n with { LoopId = loopIds[id] } : n).ToArray() };
             data = Core.ProjectFile.ResolveWorkingPaths(data, sourceFolder, _graph.Depth, ProjectFolder(_active));
             inserted = data.Insert(_graph, anchor - origin);
@@ -378,10 +381,22 @@ public partial class MainWindow
         CommitEdit(before);
     }
 
-    private static SavedNode NewBoundaryIdentity(SavedNode node, BoundaryPort port)
+    private static SavedNode NewBoundaryIdentity(SavedNode node, BoundaryPort port, HashSet<string> inputNames)
     {
         var id = WorkflowGraph.NewPortId();
-        return node with { Port = port with { Id = id, Parameter = port.Parameter is { } p ? p with { Id = id } : null } };
+        var label = port.Label;
+        if (node.Kind == GraphPorts.Input)
+        {
+            var originalName = ProjectInputs.Name(label);
+            for (var suffix = 2; !inputNames.Add(ProjectInputs.Name(label)); suffix++)
+            {
+                label = $"{port.Label} {suffix}";
+                // An unmatched '(' in the original can hide a suffix from CLI name normalization.
+                if (ProjectInputs.Name(label) == originalName)
+                    label = $"{suffix} {port.Label}";
+            }
+        }
+        return node with { Port = port with { Id = id, Label = label, Parameter = port.Parameter is { } p ? p with { Id = id } : null } };
     }
 
     private void DeleteSelection()

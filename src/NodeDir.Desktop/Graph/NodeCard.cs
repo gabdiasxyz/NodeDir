@@ -266,7 +266,10 @@ public sealed class NodeField(NodeCard node, NodeParameter definition, NodePort?
     public string RemoveInputName => $"Remove {Definition.Label}";
     public NodePort Port { get; } = input ?? new(node, definition.Id, definition.Type, Label: definition.Label,
         acceptsAnyValueType: definition.AcceptsAnyValueType);
-    public bool IsBoolean => Definition.Type == PortType.Boolean;
+    public bool IsBoolean => Definition.Type == PortType.Boolean &&
+        !(node.Definition.Id == GraphPorts.Input && Definition.Id == InputNode.DefaultValue);
+    public NodeField? DefaultToggle => node.Definition.Id == GraphPorts.Input && Definition.Id == InputNode.DefaultValue
+        ? node.Fields.FirstOrDefault(setting => setting.Definition.Id == InputNode.SetDefault) : null;
     public bool IsMultiline => Definition.Multiline && Definition.Type == PortType.String;
     public bool CommitOnLostFocus => Definition.Id == "value" && node.UsesAutomaticPropertyType;
     public string Value

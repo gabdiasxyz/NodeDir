@@ -140,21 +140,21 @@ public partial class MainWindow
         var terms = NodeSearch.Text.Split(' ', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         if (terms.Length > 0)
         {
-            NodeMatches.ItemsSource = NodePaletteCatalog.Nodes.Where(node => IsAvailable(node) && terms.All(term =>
+            NodeMatches.ItemsSource = NodePaletteCatalog.Nodes.Where(node => terms.All(term =>
                 node.Name.Contains(term, StringComparison.OrdinalIgnoreCase) ||
                 node.Description.Contains(term, StringComparison.OrdinalIgnoreCase))).ToArray();
             NodeMatches.SelectedIndex = NodeMatches.Items.Count == 0 ? -1 : 0;
         }
         else if (_paletteFolder is { } folder)
         {
-            NodeMatches.ItemsSource = new object[] { PaletteBackRow }.Concat(folder.Nodes.Where(IsAvailable)).ToArray();
+            NodeMatches.ItemsSource = new object[] { PaletteBackRow }.Concat(folder.Nodes).ToArray();
             NodeMatches.SelectedIndex = 1;
             NodeMatches.ScrollIntoView(PaletteBackRow);
             return;
         }
         else
         {
-            NodeMatches.ItemsSource = NodePaletteCatalog.Folders.Where(folder => folder.Nodes.Any(IsAvailable)).ToArray();
+            NodeMatches.ItemsSource = NodePaletteCatalog.Folders.ToArray();
             NodeMatches.SelectedIndex = returnTo is null ? 0 : NodeMatches.Items.IndexOf(returnTo);
         }
         if (NodeMatches.SelectedItem is { } selected)
@@ -249,7 +249,10 @@ public partial class MainWindow
             catch (System.IO.InvalidDataException error) { ReportError("Add Node", error); return; }
         }
         else if (definition.Id is GraphPorts.Input or GraphPorts.Output)
-            selected = CreateBoundary(definition.Id, request.Location);
+        {
+            try { selected = CreateBoundary(definition.Id, request.Location); }
+            catch (System.IO.InvalidDataException error) { ReportError("Add Node", error); return; }
+        }
         else
             selected = _graph.Add(definition.Id, request.Location);
         if (selected is null)

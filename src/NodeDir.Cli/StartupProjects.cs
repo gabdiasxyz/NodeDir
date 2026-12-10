@@ -19,7 +19,11 @@ internal sealed class StartupProjects(string home)
     private string Config(string id) => Path.Combine(_state, id + ".json");
     private string Log(string id) => Path.Combine(_state, id + ".log");
     private string Script(string id) => Path.Combine(StartupFolder, _scriptPrefix + id + ".vbs");
-    private sealed record Schedule(string Path, string GraphHash, int WatchDelaySeconds, RunPermissions Permissions);
+    private sealed record Schedule(string Path, string GraphHash, int WatchDelaySeconds, RunPermissions Permissions)
+    {
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public Dictionary<string, string>? Parameters { get; init; }
+    }
 
     private static string Hash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
     internal static string ProjectId(string path) => Hash(IdentityPath(path).ToUpperInvariant());
@@ -46,14 +50,15 @@ internal sealed class StartupProjects(string home)
             throw new InvalidDataException("Place Watch Folder on the root graph, not inside a subnet.");
     }
 
-    internal void Register(string reference, RunPermissions permissions)
+    internal void Register(string reference, RunPermissions permissions, Dictionary<string, string> values)
     {
         var path = ProjectAliases.ResolvePath(reference);
         var id = ProjectId(path);
         Locked(() =>
         {
-            var (graph, _, _) = ProjectFile.Load(path);
+            var (graph, _, pathBase) = ProjectFile.Load(path);
             RequireAuthorized(graph, permissions);
+            _ = ProjectArguments.Bind(graph, pathBase, values);
             var folder = StartupFolder;
             if (string.IsNullOrEmpty(folder)) throw new IOException("The Windows Startup folder is unavailable.");
             var (exe, dll) = Launcher();
@@ -67,7 +72,8 @@ internal sealed class StartupProjects(string home)
             Directory.CreateDirectory(folder);
             var config = Config(id);
             var previous = ReadIfPresent(config);
-            var schedule = new Schedule(path, GraphHash(graph), previous?.WatchDelaySeconds ?? -1, permissions);
+            var schedule = new Schedule(path, GraphHash(graph), previous?.WatchDelaySeconds ?? -1, permissions)
+                { Parameters = values.Count == 0 ? null : values };
             // Set config first: an old or orphan launcher cannot run without an approved entry.
             WriteConfig(config, schedule);
             try { WriteScript(Script(id), script); }
@@ -138,18 +144,19 @@ internal sealed class StartupProjects(string home)
         }
     }
 
-    internal void Launch(string reference, RunPermissions permissions)
+    internal void Launch(string reference, RunPermissions permissions, Dictionary<string, string> values)
     {
         var id = ProjectId(ProjectAliases.ResolvePath(reference));
         Locked(() =>
         {
             var schedule = ReadIfPresent(Config(id)) ?? throw new IOException("Project is not scheduled at startup.");
             if (ProjectRunSignal.IsActive(id)) throw new IOException("This project already has an active CLI run.");
-            _ = LoadApproved(schedule, permissions);
+            _ = LoadApproved(schedule, permissions, values);
             var (exe, dll) = Launcher();
             var token = Guid.NewGuid().ToString("N");
             using var ready = new EventWaitHandle(false, EventResetMode.ManualReset, ReadyName(token));
-            using var child = StartDetached(exe, BuildCommand(exe, dll, id) + " --manual " + token + permissions.Flags,
+            var payload = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(values));
+            using var child = StartDetached(exe, BuildCommand(exe, dll, id) + " --manual " + token + " " + payload + permissions.Flags,
                 Path.GetDirectoryName(schedule.Path)!);
             // Keep the schedules lock until the child owns the run signal. The child acknowledges
             // before attempting this same lock, and cannot run the graph before we release it.
@@ -217,13 +224,14 @@ internal sealed class StartupProjects(string home)
     [DllImport("kernel32.dll", ExactSpelling = true)]
     private static extern bool TerminateProcess(SafeWaitHandle process, uint exitCode);
 
-    private static (GraphData Graph, string Folder) LoadApproved(Schedule schedule, RunPermissions permissions)
+    private static (GraphData Graph, string Folder) LoadApproved(Schedule schedule, RunPermissions permissions,
+        IReadOnlyDictionary<string, string> values)
     {
         var (graph, _, folder) = ProjectFile.Load(schedule.Path);
         if (GraphHash(graph) != schedule.GraphHash)
             throw new InvalidDataException("The project graph changed. Review it and run startup-schedule again.");
         RequireAuthorized(graph, permissions);
-        return (graph, folder);
+        return (ProjectArguments.Bind(graph, folder, values), folder);
     }
 
     internal int Clear()
@@ -262,7 +270,8 @@ internal sealed class StartupProjects(string home)
         catch (DirectoryNotFoundException) { }
     }
 
-    internal async Task<int> Run(string id, RunPermissions? manual = null, string? token = null)
+    internal async Task<int> Run(string id, RunPermissions? manual = null, string? token = null,
+        Dictionary<string, string>? values = null)
     {
         if (!IsId(id)) return 2;
         using var stop = new CancellationTokenSource();
@@ -286,7 +295,7 @@ internal sealed class StartupProjects(string home)
                 log.WriteLine($"Startup run failed: {scheduleError.Message}");
                 return 1;
             }
-            return schedule is null ? 0 : await RunApproved(id, schedule, manual ?? schedule.Permissions, stop.Token).ConfigureAwait(false);
+            return schedule is null ? 0 : await RunApproved(id, schedule, manual ?? schedule.Permissions, values ?? schedule.Parameters ?? [], stop.Token).ConfigureAwait(false);
         }
         finally { signal?.Dispose(); }
     }
@@ -304,13 +313,14 @@ internal sealed class StartupProjects(string home)
         }
     }
 
-    private async Task<int> RunApproved(string id, Schedule schedule, RunPermissions permissions, CancellationToken stop)
+    private async Task<int> RunApproved(string id, Schedule schedule, RunPermissions permissions,
+        IReadOnlyDictionary<string, string> values, CancellationToken stop)
     {
         using var log = OpenLog(id);
         try
         {
             log.WriteLine($"{DateTimeOffset.Now:O} Starting {schedule.Path}");
-            var (graph, folder) = LoadApproved(schedule, permissions);
+            var (graph, folder) = LoadApproved(schedule, permissions, values);
             var report = new RunReport(log, log);
             var applications = permissions.Applications(background: true);
             var toolOutput = TextWriter.Synchronized(log);

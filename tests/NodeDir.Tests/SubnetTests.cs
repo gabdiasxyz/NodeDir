@@ -5,6 +5,231 @@ namespace NodeDir.Tests;
 public sealed class SubnetTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WatchArrivalOnlyTriggersCopyThroughAnActiveDefault(bool cliOverride)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var inbox = folder.CreateSubdirectory("inbox");
+            var arrival = Path.Combine(inbox.FullName, "arrived.txt");
+            var staticFile = Path.Combine(folder.FullName, "static.txt");
+            File.WriteAllText(staticFile, "static");
+            var graph = new GraphData([
+                new("watch-folder", 0, 0, new() { ["value"] = "inbox" }),
+                new("input", 0, 0, new() { ["set-default"] = "true" }, Port: new("source", "Source", PortType.Files)),
+                new("copy", 0, 0, new() { ["value"] = "via-input" }),
+                new("copy", 0, 0, new() { ["value"] = "direct" })],
+                [new(0, 1, "files", "default-value"), new(1, 2, "port", "files"), new(0, 3, "files", "files")]);
+            if (cliOverride)
+                graph = graph with { Nodes = [graph.Nodes[0], graph.Nodes[1] with { CliInput = new([staticFile]) }, .. graph.Nodes.Skip(2)] };
+            var batch = new TaskCompletionSource<IReadOnlyDictionary<int, NodeResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var session = WatchWorkflow.RunAsync(graph, folder.FullName, folder.FullName,
+                () => File.WriteAllText(arrival, "arrival"), (results, _) =>
+                {
+                    if (results.TryGetValue(3, out var direct) && direct.Files.Count > 0)
+                        batch.TrySetResult(results);
+                }, stop.Token);
+            try
+            {
+                var finished = await batch.Task.WaitAsync(stop.Token);
+                Assert.Equal("arrival", File.ReadAllText(Path.Combine(folder.FullName, "direct", "arrived.txt")));
+                Assert.Equal(!cliOverride, finished.ContainsKey(2));
+                if (cliOverride)
+                    Assert.False(Directory.Exists(Path.Combine(folder.FullName, "via-input")));
+                else
+                    Assert.Equal("arrival", File.ReadAllText(Path.Combine(folder.FullName, "via-input", "arrived.txt")));
+            }
+            finally
+            {
+                await stop.CancelAsync();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => session);
+            }
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+    [Fact]
+    public void WatchPreviewUsesWiredSetDefaultOnAnIndependentBranch()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            folder.CreateSubdirectory("inbox");
+            var graph = new GraphData([
+                new("input", 0, 0, new() { ["default-value"] = "selected" }, Port: new("option", "Option", PortType.String)),
+                new("variable", 0, 0, new() { ["value"] = "true" }, PortType.Boolean),
+                new("output", 0, 0, new(), Port: new("result", "Result", PortType.String)),
+                new("watch-folder", 0, 0, new() { ["value"] = "inbox" })],
+                [new(1, 0, "value", "set-default"), new(0, 2, "port", "port")]);
+            var preview = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName);
+            Assert.Null(preview[2].Error);
+            Assert.Equal("selected", preview[2].Scalar);
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void WatchPreviewDoesNotPlanDisabledDefaultSupplierOnAnIndependentBranch()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            folder.CreateSubdirectory("inbox");
+            var source = folder.CreateSubdirectory("source");
+            File.WriteAllText(Path.Combine(source.FullName, "a.txt"), "fixture");
+            var graph = new GraphData([
+                new("goto", 0, 0, new() { ["value"] = "source" }),
+                new("copy", 0, 0, new() { ["value"] = "dormant" }),
+                new("input", 0, 0, new() { ["set-default"] = "true" }, Port: new("source", "Source", PortType.Files)),
+                new("variable", 0, 0, new() { ["value"] = "false" }, PortType.Boolean),
+                new("output", 0, 0, new(), Port: new("result", "Result", PortType.Files)),
+                new("watch-folder", 0, 0, new() { ["value"] = "inbox" })],
+                [new(0, 1, "files", "files"), new(1, 2, "files", "default-value"),
+                    new(3, 2, "value", "set-default"), new(2, 4, "port", "port")]);
+            var preview = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName);
+            Assert.False(preview.ContainsKey(1));
+            Assert.Contains("requires a value", preview[4].Error);
+            Assert.False(Directory.Exists(Path.Combine(folder.FullName, "dormant")));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PreviewDefersLiteralFilesDefaultAfterAnEarlierCopy(bool withWatch)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var source = folder.CreateSubdirectory("source");
+            var destination = folder.CreateSubdirectory("destination");
+            folder.CreateSubdirectory("inbox");
+            var original = Path.Combine(source.FullName, "a.txt");
+            var copied = Path.Combine(destination.FullName, "a.txt");
+            File.WriteAllText(original, "fixture");
+            var graph = new GraphData([
+                new("goto", 0, 0, new() { ["value"] = "source" }),
+                new("copy", 0, 0, new() { ["value"] = "destination" }),
+                new("input", 0, 0, new() { ["set-default"] = "true", ["default-value"] = "destination" }, Port: new("source", "Source", PortType.Files)),
+                new("output", 0, 0, new(), Port: new("result", "Result", PortType.Files)),
+                .. (withWatch ? new SavedNode[] { new("watch-folder", 0, 0, new() { ["value"] = "inbox" }) } : [])],
+                [new(0, 1, "files", "files"), new(2, 3, "port", "port")]);
+            var preview = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName);
+            Assert.Equal(copied, Assert.Single(preview[1].Files));
+            Assert.True(preview[3].PreviewDeferred, preview[3].Error);
+            Assert.Empty(Directory.EnumerateFileSystemEntries(destination.FullName));
+            Assert.Equal("fixture", File.ReadAllText(original));
+
+            var withoutCopy = graph with { Links = [new(2, 3, "port", "port")] };
+            var unchanged = WorkflowRunner.Preview(withoutCopy, folder.FullName, folder.FullName)[3];
+            Assert.Null(unchanged.Error);
+            Assert.False(unchanged.PreviewDeferred);
+            Assert.Empty(unchanged.Files);
+            if (!withWatch)
+            {
+                Assert.Equal(copied, Assert.Single(WorkflowRunner.Run(graph, folder.FullName, folder.FullName)[3].Files));
+                Assert.Equal("fixture", File.ReadAllText(copied));
+            }
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(PortType.Files)]
+    [InlineData(PortType.FileGroups)]
+    public void PromotedDefaultSelectsImmediateLocalFilesInOrder(PortType type)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var input = folder.CreateSubdirectory("two words");
+            var a = Path.Combine(input.FullName, "a.txt");
+            var z = Path.Combine(input.FullName, "z.txt");
+            File.WriteAllText(z, "z");
+            File.WriteAllText(a, "a");
+            File.WriteAllText(Path.Combine(input.CreateSubdirectory("nested").FullName, "ignored.txt"), "ignored");
+            var graph = new GraphData([
+                new("input", 0, 0, new() { ["set-default"] = "true", ["default-value"] = "\"two words\"" }, Port: new("source", "Source", type)),
+                new("output", 0, 0, new(), Port: new("result", "Result", type))],
+                [new(0, 1, "port", "port")]);
+            var path = Path.Combine(folder.CreateSubdirectory("project").FullName, "preview.ndir");
+            ProjectFile.Save(path, graph, new(), folder.FullName);
+            var (saved, _, pathBase) = ProjectFile.Load(path);
+            foreach (var outputs in new[] { WorkflowRunner.Preview(saved, folder.FullName, pathBase),
+                WorkflowRunner.Run(saved, folder.FullName, pathBase) })
+            {
+                var result = outputs[1];
+                if (type == PortType.FileGroups)
+                {
+                    var group = Assert.Single(result.Groups);
+                    Assert.Equal("Source", group.Name);
+                    result = group.Selection;
+                }
+                Assert.Equal(new[] { a, z }, result.Files);
+                Assert.Equal(new[] { input.FullName, input.FullName }, result.FileRoots);
+            }
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void PromotedDefaultOnInactiveArmDoesNotActivateDownstream()
+    {
+        var graph = new GraphData([
+            new("goto", 0, 0, new() { ["value"] = "." }),
+            new("branch", 0, 0, new() { ["condition"] = "false" }),
+            new("input", 0, 0, new() { ["set-default"] = "true" }, Port: new("source", "Source", PortType.Files)),
+            new("count-files", 0, 0, new()),
+            new("output", 0, 0, new(), Port: new("result", "Result", PortType.Number))],
+            [new(0, 1, "files", "files"), new(1, 2, "true", "default-value"), new(2, 3, "port", "files"), new(3, 4, "value", "port")]);
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var result = WorkflowRunner.Run(graph, folder.FullName, folder.FullName);
+            Assert.True(result[4].IsInactive);
+            Assert.False(result.ContainsKey(0));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PromotedDefaultWireStaysTypedAndIncomingSubnetWireWins(bool supplied)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var source = folder.CreateSubdirectory("source");
+            var alternate = folder.CreateSubdirectory("alternate");
+            var defaultFile = Path.Combine(source.FullName, "default.txt");
+            var incomingFile = Path.Combine(alternate.FullName, "incoming.txt");
+            File.WriteAllText(defaultFile, "default");
+            File.WriteAllText(incomingFile, "incoming");
+            var child = new GraphData([
+                new("input", 0, 0, new() { ["set-default"] = "false", ["default-value"] = "irrelevant" }, Port: new("source", "Source", PortType.Files)),
+                new("output", 0, 0, new(), Port: new("result", "Result", PortType.Files)),
+                new("goto", 0, 0, new() { ["value"] = source.FullName }),
+                new("variable", 0, 0, new() { ["value"] = "true" }, PortType.Boolean)],
+                [new(0, 1, "port", "port"), new(2, 0, "files", "default-value"), new(3, 0, "value", "set-default")]);
+            var subnet = new SavedNode("subnet", 0, 0, new(), Name: "Test", Network: child);
+            var graph = supplied ? new GraphData([subnet, new("goto", 0, 0, new() { ["value"] = alternate.FullName })],
+                [new(1, 0, "files", "source")]) : new GraphData([subnet], []);
+            foreach (var outputs in new[] { WorkflowRunner.Preview(graph, folder.FullName, folder.FullName),
+                WorkflowRunner.Run(graph, folder.FullName, folder.FullName) })
+            {
+                Assert.Equal(supplied ? incomingFile : defaultFile, Assert.Single(outputs[0].Files));
+                Assert.Equal(supplied ? alternate.FullName : source.FullName, Assert.Single(outputs[0].FileRoots!));
+                Assert.Equal(!supplied, outputs[0].Children!.ContainsKey(2));
+            }
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(true, true)]

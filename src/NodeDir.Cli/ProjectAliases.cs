@@ -97,6 +97,18 @@ internal static class ProjectAliases
         }
     });
 
+    internal static GraphData Inspect(string reference)
+    {
+        if (IsProjectPath(reference)) return ProjectFile.ReadStructure(reference).Graph;
+        return Access(index =>
+        {
+            var (graph, _, alias) = ProjectFile.ReadStructure(index.GetPath(reference));
+            if (!AliasNames.Equals(reference, alias))
+                throw new IOException($"Alias '{reference}' is no longer registered.");
+            return graph;
+        });
+    }
+
     internal static string ResolvePath(string reference) => IsProjectPath(reference)
         ? Path.GetFullPath(reference) : Load(reference).Path;
 

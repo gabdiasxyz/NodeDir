@@ -40,6 +40,143 @@ class ProjectRunTests(unittest.TestCase):
                                             'graph': {'nodes': nodes, 'links': links}}), encoding='utf-8')
         return self.project.read_bytes()
 
+    def test_promoted_cli_interface_is_read_only_and_binds_relative_files(self):
+        source = {'kind': 'input', 'parameters': {},
+                  'port': {'id': 'src', 'label': 'Source Folder (local)', 'type': 'Files'}}
+        export = {'kind': 'output', 'parameters': {},
+                  'port': {'id': 'dst', 'label': 'Copied Files', 'type': 'Files'}}
+        self.save([source, node('copy', './output'), export],
+                  [link(0, 1, 'port'), link(1, 2, 'files', 'port')], version=4)
+        env = self.startup_environment()
+        self.startup_cli(env, 'alias', self.project, 'promoted')
+        self.startup_cli(env, 'is-valid', 'promoted')
+        details = self.startup_cli(env, 'show-components', 'promoted', '--detailed')
+        summary = self.startup_cli(env, 'show-components', 'promoted')
+        for output in (summary, details):
+            self.assertIn('Project parameters:\n', output)
+            self.assertIn('\nNodes (graph order):\n', output)
+        self.assertNotIn('./output', summary)
+        self.assertIn('source-folder (Input "Source Folder (local)" from Copy)', details)
+        self.assertIn('./output', details)
+        for block in ((), ('--param', 'unknown=input'), ('--param', 'source-folder=input', '--param', 'source-folder=input'),
+                      ('--param', 'source-folder'), ('--param',), ('{source-folder: input}',)):
+            blocked = self.run_cli('run', self.project, *block, env=env)
+            self.assertNotEqual(0, blocked.returncode, blocked.stdout)
+            self.assertFalse(self.output.exists())
+        output = self.startup_cli(env, 'run', 'promoted', '--param', 'source-folder=input', '--allow-open-with')
+        self.assertIn('Output: Copied Files', output)
+        self.assertEqual(b'original contents', (self.output / 'original.txt').read_bytes())
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows Startup and Script Host required')
+    def test_promoted_startup_overrides_are_invocation_local(self):
+        source = {'kind': 'input', 'parameters': {},
+                  'port': {'id': 'src', 'label': 'Source', 'type': 'Files'}}
+        other = self.folder / 'other files'
+        other.mkdir()
+        (other / 'manual.txt').write_bytes(b'manual contents')
+        export = {'kind': 'output', 'parameters': {},
+                  'port': {'id': 'result', 'label': 'Copied Files', 'type': 'Files'}}
+        subnet = {'kind': 'subnet', 'name': 'Exported', 'parameters': {}, 'network': {
+            'nodes': [source, node('copy', './output'), export],
+            'links': [link(0, 1, 'port'), link(1, 2, 'files', 'port')]}}
+        self.save([subnet], [], version=4)
+        env = self.startup_environment()
+        self.startup_cli(env, 'startup-schedule', self.project, '--param', 'source=input', code=0)
+        config, = (Path(env['NODEDIR_CLI_HOME']) / 'startup').glob('*.json')
+        snapshot = config.read_bytes()
+        missing = self.run_cli('startup-run', self.project, env=env)
+        self.assertNotEqual(0, missing.returncode, missing.stdout)
+        self.assertFalse(self.output.exists())
+        self.startup_cli(env, 'startup-run', self.project, '--allow-open-with', '--param', 'source=other files')
+        self.wait_for_startup_log(env, 'Run finished.')
+        log, = config.parent.glob('*.log')
+        self.assertIn('Output: Copied Files (node 2): 1 file output.', log.read_text(encoding='utf-8'))
+        self.assertEqual(b'manual contents', (self.output / 'manual.txt').read_bytes())
+        self.assertFalse((self.output / 'original.txt').exists())
+        self.assertEqual(snapshot, config.read_bytes())
+        script, = Path(env['NODEDIR_STARTUP_FOLDER']).glob('*.vbs')
+        host = Path(os.environ['SystemRoot']) / 'System32/wscript.exe'
+        self.assertEqual(0, subprocess.run([str(host), '//B', str(script)], env=env, timeout=12).returncode)
+        self.assertEqual(b'original contents', (self.output / 'original.txt').read_bytes())
+        self.assertIn('Output: Copied Files (node 2): 1 file output.', log.read_text(encoding='utf-8'))
+
+    def test_promoted_export_preserves_outer_literal_and_accepts_opaque_override(self):
+        port = {'id': 'prefix', 'label': 'Example Parameter (Value between 0 and 1)', 'type': 'String'}
+        inside = {'kind': 'input', 'parameters': {}, 'port': {**port, 'parameter': {
+            'id': 'prefix', 'label': port['label'], 'type': 'String', 'defaultValue': 'original'}}}
+        output = {'kind': 'output', 'parameters': {},
+                  'port': {'id': 'result', 'label': 'Result', 'type': 'String'}}
+        subnet = {'kind': 'subnet', 'name': 'Exported', 'parameters': {'prefix': 'outer  value'},
+                  'network': {'nodes': [inside, output], 'links': [link(0, 1, 'port', 'port')]}}
+        self.save([subnet], [], version=4)
+        env = self.startup_environment()
+        details = self.startup_cli(env, 'show-components', self.project, '--detailed')
+        self.assertIn('example-parameter (Input "Example Parameter (Value between 0 and 1)" from Output: Result)', details)
+        self.assertIn('Output: Result (node 2): outer  value', self.startup_cli(env, 'run', self.project))
+        self.assertIn('Output: Result (node 2): literal  {##} $(1 + 2)=end', self.startup_cli(env, 'run', self.project,
+                      '--allow-open-with', '--param', 'example-parameter=literal  {##} $(1 + 2)=end'))
+
+    def test_exported_subnet_runs_independent_copy_when_sole_export_is_inactive(self):
+        export = {'kind': 'output', 'parameters': {},
+                  'port': {'id': 'result', 'label': 'Inactive Files', 'type': 'Files'}}
+        branch = {'kind': 'branch', 'parameters': {'condition': 'false'}}
+        nodes = [node('goto', './input'), branch, export, node('copy', './output')]
+        subnet = {'kind': 'subnet', 'name': 'Exported', 'parameters': {}, 'network': {
+            'nodes': nodes, 'links': [link(0, 1), link(1, 2, 'true', 'port'), link(0, 3)]}}
+        before = self.save([subnet], [], version=4)
+
+        result = self.run_cli('run', self.project, env=self.startup_environment())
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertTrue((self.output / self.original.name).is_file(), result.stdout)
+        self.assertEqual(b'original contents', (self.output / self.original.name).read_bytes())
+        self.assertNotIn('Output: Inactive Files', result.stdout)
+        self.assertEqual(before, self.project.read_bytes())
+
+    def test_exported_subnet_preserves_copy_queue_order_across_active_exports(self):
+        other = self.folder / 'other'
+        other.mkdir()
+        (other / self.original.name).write_bytes(b'lower priority')
+        late = {'kind': 'output', 'parameters': {},
+                'port': {'id': 'late', 'label': 'Late Files', 'type': 'Files'}}
+        early = {'kind': 'output', 'parameters': {},
+                 'port': {'id': 'early', 'label': 'Early Files', 'type': 'Files'}}
+        branch = {'kind': 'branch', 'parameters': {'condition': 'true'}}
+        subnet = {'kind': 'subnet', 'name': 'Exported', 'parameters': {}, 'network': {
+            'nodes': [node('goto', './other'), branch, node('run-queue', '20'),
+                      node('copy', './output'), late, node('goto', './input'), node('run-queue', '-2'),
+                      node('copy', './output'), early],
+            'links': [link(0, 1), link(1, 2, 'true'), link(2, 3), link(3, 4, 'files', 'port'),
+                      link(5, 6), link(6, 7), link(7, 8, 'files', 'port')]}}
+        before = self.save([subnet], [], version=4)
+
+        result = self.run_cli('run', self.project, env=self.startup_environment())
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(b'original contents', (self.output / self.original.name).read_bytes(), result.stdout)
+        self.assertIn('Output: Late Files (node 2): 0 files output.', result.stdout)
+        self.assertIn('Output: Early Files (node 3): 1 file output.', result.stdout)
+        self.assertEqual(before, self.project.read_bytes())
+
+    def test_promoted_cli_wired_default_does_not_fall_back_to_saved_toggle(self):
+        source = {'kind': 'input', 'parameters': {'set-default': 'true', 'default-value': 'input'},
+                  'port': {'id': 'src', 'label': 'Source', 'type': 'Files'}}
+        toggle = {**node('variable', 'false'), 'variableType': 'Boolean'}
+        self.save([source, toggle, node('goto', './input'), node('copy', './output')],
+                  [link(1, 0, 'value', 'set-default'), link(2, 3)], version=4)
+        failed = self.run_cli('run', self.project)
+        self.assertNotEqual(0, failed.returncode, failed.stdout)
+        self.assertIn('Missing required project parameter', failed.stderr)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(0, self.run_cli('run', self.project, '--param', 'source=input').returncode)
+        self.assertTrue((self.output / 'original.txt').exists())
+        (self.output / 'original.txt').unlink()
+        self.save([source, {**node('variable', 'true'), 'variableType': 'Boolean'}, node('copy', './output')],
+                  [link(1, 0, 'value', 'set-default'), link(0, 2, 'port')], version=4)
+        result = self.run_cli('run', self.project)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(b'original contents', (self.output / 'original.txt').read_bytes())
+
     def test_open_with_requires_cli_opt_in_before_run_or_watch(self):
         application = self.folder / 'missing editor.exe'
         open_with = {'kind': 'open-with', 'parameters': {'application': str(application)}}
@@ -983,6 +1120,8 @@ class ProjectRunTests(unittest.TestCase):
     def test_help_lists_run_and_debug(self):
         result = self.run_cli('--help')
         self.assertEqual(result.returncode, 0, result.stderr)
+        for heading in ('Run and inspect:', 'Project aliases:', 'Startup:', 'Execution options:', 'Examples:'):
+            self.assertIn(f'{heading}\n', result.stdout)
         self.assertIn('nodedir run <project.ndir|alias>', result.stdout)
         self.assertIn('nodedir debug <project.ndir|alias>', result.stdout)
         self.assertIn('nodedir alias <project.ndir> <alias>', result.stdout)
@@ -999,9 +1138,12 @@ class ProjectRunTests(unittest.TestCase):
 
         for watching in (False, True):
             with self.subTest(watching=watching):
-                before = self.save([node('watch-folder' if watching else 'goto', './input'),
-                                    node('copy', './output'), {'kind': 'remove', 'parameters': {}}],
-                                   [link(0, 1), link(1, 2, 'copied-sources' if not watching else 'files')], version=4)
+                source = node('watch-folder', './input') if watching else {
+                    'kind': 'input', 'parameters': {}, 'port': {'id': 'source', 'label': 'Source', 'type': 'Files'}}
+                overrides = [] if watching else ['--param', 'source=input']
+                before = self.save([source, node('copy', './output'), {'kind': 'remove', 'parameters': {}}],
+                                   [link(0, 1, 'files' if watching else 'port'),
+                                    link(1, 2, 'copied-sources' if not watching else 'files')], version=4)
                 env = {**os.environ, 'NODEDIR_CLI_HOME': str(self.root / 'cli-state')}
                 reference = str(self.project)
                 if not watching:
@@ -1009,7 +1151,7 @@ class ProjectRunTests(unittest.TestCase):
                     self.assertEqual(0, added.returncode, added.stderr)
                     reference = 'debug-test'
                     before = self.project.read_bytes()
-                with subprocess.Popen(['dotnet', str(CLI), 'debug', reference], cwd=self.root, env=env,
+                with subprocess.Popen(['dotnet', str(CLI), 'debug', reference, *overrides], cwd=self.root, env=env,
                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                       creationflags=subprocess.CREATE_NEW_PROCESS_GROUP) as process:
                     try:

@@ -46,7 +46,8 @@ public sealed class OpenWithAuthorization
     public static bool ContainsOpenWith(GraphData graph) => graph.Nodes.Any(node =>
         node.Kind == OpenWithNode.Id || node.Network is { } child && ContainsOpenWith(child));
 
-    private static IEnumerable<string> Configurations(GraphData graph, Func<BoundaryPort, ParameterReferences.Part[]?>? outerBinding = null)
+    private static IEnumerable<string> Configurations(GraphData graph,
+        Func<BoundaryPort, ParameterReferences.Part[]?>? outerBinding = null, Func<string, bool>? outerWired = null)
     {
         var incoming = graph.Links.ToLookup(link => (link.To, link.Target));
         for (var index = 0; index < graph.Nodes.Length; index++)
@@ -59,7 +60,7 @@ public sealed class OpenWithAuthorization
             {
                 var subnetIndex = index;
                 foreach (var path in Configurations(child, port => port.Parameter is not null || incoming[(subnetIndex, port.Id)].Any()
-                    ? ResolveLiteral(subnetIndex, port.Id) : null))
+                    ? ResolveLiteral(subnetIndex, port.Id) : null, id => incoming[(subnetIndex, id)].Any()))
                     yield return path;
             }
         }
@@ -79,9 +80,26 @@ public sealed class OpenWithAuthorization
             catch (FormatException error) { throw new IOException($"Open With application: {error.Message}", error); }
         }
 
-        // An Input boundary passes through its enclosing subnet port; any other wire supplies runtime data.
-        ParameterReferences.Part[]? BoundaryLiteral(SavedLink link) => outerBinding is not null && link.Source == GraphPorts.Boundary &&
-            graph.Nodes[link.From] is { Kind: GraphPorts.Input, Port: { } port } ? outerBinding(port) : null;
+        ParameterReferences.Part[]? BoundaryLiteral(SavedLink link)
+        {
+            // Only Input boundaries can be traced without running a provider. A parent wire
+            // takes precedence over the local toggle even if its runtime value is blank.
+            while (link.Source == GraphPorts.Boundary && graph.Nodes[link.From] is { Kind: GraphPorts.Input, Port: { } port } input)
+            {
+                if (input.CliInput is { } cli)
+                    return cli is { Error: null, Series: null, Scalar: { } scalar } ? ParameterReferences.Opaque(scalar) : null;
+                if (outerWired?.Invoke(port.Id) == true)
+                    return outerBinding!(port);
+                if (incoming[(link.From, InputNode.SetDefault)].Any())
+                    return null; // Do not evaluate a provider just to decide which value will be used.
+                if (input.Parameters.GetValueOrDefault(InputNode.SetDefault) != "true")
+                    return outerBinding?.Invoke(port);
+                if (incoming[(link.From, InputNode.DefaultValue)].FirstOrDefault() is not { } fallback)
+                    return ParameterReferences.Opaque(input.Parameters.GetValueOrDefault(InputNode.DefaultValue, ""));
+                link = fallback;
+            }
+            return null;
+        }
     }
 
     private static string FormatApplication(ParameterReferences.Part[] literal)

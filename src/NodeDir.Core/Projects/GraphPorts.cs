@@ -93,7 +93,11 @@ public static class GraphPorts
             definition = definition with { Parameters = definition.DynamicParametersAfterFields
                 ? [.. definition.Parameters, .. additional(node)] : [.. additional(node), .. definition.Parameters] };
         if (node.Port is { } port)
-            return definition with { Name = $"{definition.Name}: {port.Label}" };
+            return definition with
+            {
+                Name = $"{definition.Name}: {port.Label}",
+                Parameters = node.Kind == Input ? InputNode.Defaults(port.Type) : []
+            };
         if (node.Kind == SplitNode.Id && node.LegacySplitExpressionInput)
             return definition with { Parameters = [definition.Parameters[0] with { Connectable = true }] };
         if (!definition.Parameters.Any(p => p.TypeSelector is not null) && definition.PrimaryInput?.ResolveType is null && definition.PrimaryOutput?.ResolveType is null &&
@@ -115,8 +119,6 @@ public static class GraphPorts
     {
         if (node.Kind == Subnet)
             return Boundaries(node, Input);
-        if (node.Kind == Input)
-            return [];
         if (node.Kind == Output)
             return [InternalPort(node)];
         var definition = Describe(node);

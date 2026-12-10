@@ -240,6 +240,100 @@ public sealed class EditorTests
     });
 
     [Fact]
+    public Task PromotedRootParameterUsesExistingInputWithBoundDefaultControls() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var copy = graph.Add(NodeKind.Copy);
+            copy.Value = "xyz";
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            window.Show();
+            window.UpdateLayout();
+            var container = Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(copy));
+            var title = Assert.Single(VisualDescendants(container).OfType<TextBlock>(),
+                label => label.Name == "ParameterLabel" && label.Text == "DESTINATION FOLDER");
+            var menu = OpenParameterMenu(title);
+            var promote = Assert.Single(menu.Items.OfType<MenuItem>(), item =>
+                item.Visibility == Visibility.Visible && (string)item.Header == "Promote Parameter");
+            menu.IsOpen = false;
+            promote.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            window.UpdateLayout();
+            var input = Assert.Single(graph.Nodes, card => card.Definition.Id == GraphPorts.Input);
+            var inputCard = Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(input));
+            Assert.False(Assert.Single(VisualDescendants(inputCard).OfType<CheckBox>(), box => box.IsVisible).IsChecked);
+            var fallback = Assert.Single(VisualDescendants(inputCard).OfType<TextBox>(), box => box.IsVisible);
+            Assert.Equal("xyz", fallback.Text);
+            Assert.False(fallback.IsEnabled);
+            Assert.Equal(PortType.Boolean, input.InputPort("set-default")!.Type);
+            Assert.Equal(PortType.String, input.InputPort("default-value")!.Type);
+            Assert.Same(input.Output, Assert.Single(graph.Links).From);
+        }
+        finally { CloseDiscardingEdits(window); }
+    });
+
+    private static void CloseDiscardingEdits(MainWindow window)
+    {
+        var dismiss = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
+        dismiss.Tick += (_, _) =>
+        {
+            var dialog = window.OwnedWindows.OfType<Window>().SingleOrDefault(item => item.IsVisible);
+            if (dialog is not null)
+                VisualDescendants(dialog).OfType<Button>().SingleOrDefault(button => Equals(button.Content, "Discard and Quit"))
+                    ?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        };
+        dismiss.Start();
+        try { window.Close(); } finally { dismiss.Stop(); }
+    }
+
+    [Fact]
+    public Task PromotedInputDefaultEditorTracksToggleAndWiresWithoutLosingValue() => RunOnSta(() =>
+    {
+        var window = new MainWindow();
+        try
+        {
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var input = graph.AddBoundary(GraphPorts.Input, "Source", PortType.Files, default);
+            var flag = graph.Add(NodeKind.Variable);
+            flag.VariableType = PortType.Boolean;
+            var files = graph.Add(NodeKind.GoTo);
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            window.Show();
+            window.UpdateLayout();
+            var card = Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(input));
+            var toggle = Assert.Single(VisualDescendants(card).OfType<CheckBox>(), box => box.IsVisible);
+            var text = Assert.Single(VisualDescendants(card).OfType<TextBox>(), box => box.IsVisible);
+            var valuePort = input.InputPort("default-value")!;
+            var togglePort = input.InputPort("set-default")!;
+            var connector = Assert.Single(VisualDescendants(card).OfType<Connector>(), c => c.DataContext == valuePort && c.IsVisible);
+            Assert.False(toggle.IsChecked);
+            Assert.False(text.IsEnabled);
+            toggle.SetCurrentValue(ToggleButton.IsCheckedProperty, true);
+            Assert.True(text.IsEnabled);
+            text.SetCurrentValue(TextBox.TextProperty, "saved folder");
+            Assert.True(graph.Connect(files.Output, valuePort));
+            Assert.False(text.IsEnabled);
+            toggle.SetCurrentValue(ToggleButton.IsCheckedProperty, false);
+            Assert.Same(valuePort, Assert.Single(graph.Links).To);
+            Assert.True(connector.IsVisible && connector.IsEnabled);
+            Assert.True(graph.Disconnect(valuePort));
+            Assert.False(text.IsEnabled);
+            Assert.Equal("saved folder", text.Text);
+            Assert.True(graph.Connect(flag.Output, togglePort));
+            Assert.False(toggle.IsEnabled);
+            Assert.True(text.IsEnabled);
+            Assert.Equal("saved folder", text.Text);
+            Assert.True(graph.Disconnect(togglePort));
+            Assert.False(text.IsEnabled);
+            toggle.SetCurrentValue(ToggleButton.IsCheckedProperty, true);
+            Assert.True(text.IsEnabled);
+            Assert.Equal("saved folder", text.Text);
+        }
+        finally { CloseDiscardingEdits(window); }
+    });
+
+    [Fact]
     public Task MoveCardDoubleClickOpensEditableCanvasWithTypedPortsAndReturn() => RunOnSta(() =>
     {
         var window = new MainWindow();
@@ -259,7 +353,7 @@ public sealed class EditorTests
             Assert.False(move.Fields.Single(field => field.Definition.Id == "rename-on-collision").Checked);
             var rootMenu = OpenParameterMenu(destination);
             Assert.True(rootMenu.IsOpen);
-            Assert.Equal(new[] { "Copy Parameter Name" }, VisibleParameterActions(rootMenu));
+            Assert.Equal(new[] { "Promote Parameter", "Promote Parameter As…", "Copy Parameter Name" }, VisibleParameterActions(rootMenu));
             rootMenu.IsOpen = false;
             Assert.All(VisualDescendants(container).OfType<Grid>().Where(row => row.Name == "ParameterRow"),
                 row => Assert.Null(row.ContextMenu));

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Security;
+using System.Text;
 using System.Text.Json;
 
 internal static class StartupCommands
@@ -22,14 +23,15 @@ internal static class StartupCommands
     {
         foreach (var (name, command) in Commands)
         {
+            if (name == "kill") continue; // Listed with the execution commands.
             Console.WriteLine($"  nodedir {name}{command.Arguments}{(TakesPermissions(name) ? " [options]" : "")}");
             Console.WriteLine($"    {command.Help}");
         }
-        Console.WriteLine("    startup-schedule and startup-run accept the same options as run. Schedule again if the saved graph changes.");
-        Console.WriteLine("    Schedule options apply at sign-in; startup-run options apply only to that invocation.");
+        Console.WriteLine("\n  Schedule options apply at sign-in. startup-run options apply only to that run.");
+        Console.WriteLine("  Schedule again if the saved graph changes.");
     }
 
-    internal static bool IsDocumentError(Exception error) => error is JsonException or InvalidDataException or IOException or
+    internal static bool IsDocumentError(Exception error) => error is JsonException or FormatException or InvalidDataException or IOException or
         UnauthorizedAccessException or ArgumentException or NotSupportedException or SecurityException;
     internal static bool IsProjectReference(string value) => ProjectAliases.IsProjectPath(value) || ProjectAliases.IsAlias(value);
     private static bool TakesPermissions(string command) => command is "startup-schedule" or "startup-run";
@@ -47,8 +49,12 @@ internal static class StartupCommands
             {
                 if (args.Length == 3) return await new StartupProjects(home).Run(id);
                 if (args is [_, _, _, "--manual", var token, ..] && Guid.TryParseExact(token, "N", out _) &&
-                    RunPermissions.TryParse(args.AsSpan(5), out var manual))
-                    return await new StartupProjects(home).Run(id, manual, token);
+                    args.Length >= 6 && RunPermissions.TryParse(args.AsSpan(6), out var manual))
+                {
+                    var manualValues = JsonSerializer.Deserialize<Dictionary<string, string>>(Encoding.UTF8.GetString(Convert.FromBase64String(args[5])));
+                    if (manualValues is null) return 2;
+                    return await new StartupProjects(home).Run(id, manual, token, manualValues);
+                }
                 return 2;
             }
             if (!Commands.TryGetValue(args[0], out var command)) return 2;
@@ -57,7 +63,8 @@ internal static class StartupCommands
             var seconds = -1;
             var acceptsPermissions = TakesPermissions(args[0]);
             RunPermissions permissions = default;
-            if ((acceptsPermissions ? args.Length < 2 || !RunPermissions.TryParse(args.AsSpan(2), out permissions)
+            Dictionary<string, string> values = new(StringComparer.Ordinal);
+            if ((acceptsPermissions ? args.Length < 2 || !ProjectArguments.TryParse(args.AsSpan(2), out permissions, out values)
                     : args.Length != (noProject ? 1 : delay ? 3 : 2)) || (!noProject && !IsProjectReference(args[1])) ||
                 (delay && (!int.TryParse(args[2], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out seconds) || seconds is 0 or < -1)))
             {
@@ -67,13 +74,13 @@ internal static class StartupCommands
             var startup = new StartupProjects(ProjectAliases.StateFolder);
             switch (args[0])
             {
-                case "startup-schedule": startup.Register(args[1], permissions); Console.WriteLine("Project scheduled at Windows sign-in."); break;
+                case "startup-schedule": startup.Register(args[1], permissions, values); Console.WriteLine("Project scheduled at Windows sign-in."); break;
                 case "startup-watchdelay": startup.SetDelay(args[1], seconds); Console.WriteLine("Watch delay saved for the next startup run."); break;
                 case "startup-remove": startup.Remove(args[1]); Console.WriteLine("Startup schedule removed."); break;
                 case "startup-clear": Console.WriteLine($"Removed {startup.Clear()} startup schedule(s)."); break;
                 case "startup-list": startup.PrintList(); break;
                 case "startup-log": startup.PrintLog(args[1]); break;
-                case "startup-run": startup.Launch(args[1], permissions); Console.WriteLine("Background run requested. Use startup-log to see its result."); break;
+                case "startup-run": startup.Launch(args[1], permissions, values); Console.WriteLine("Background run requested. Use startup-log to see its result."); break;
                 case "kill":
                     if (!ProjectRunSignal.Stop(StartupProjects.ProjectId(ProjectAliases.ResolveForManagement(args[1]))))
                     {

@@ -38,9 +38,10 @@ internal sealed partial class WorkflowEvaluation
 
         Dictionary<int, NodeResult> PreviewStandalone()
         {
-            // Loops need the scoped evaluator, but not the Watch event's demand-only plan.
-            var standalonePlan = hasRouting ? plan : Compile(graph, token, watchPaths: watchPaths);
-            return hasRouting || graph.HasLoops ? RunConditional(new(standalonePlan), standalone.Contains)
+            // Wired Input defaults are conditional even without a Branch or Split.
+            var conditional = hasRouting || HasWiredInputDefaults(graph);
+            var standalonePlan = hasRouting ? plan : Compile(graph, token, conditional, watchPaths: watchPaths);
+            return conditional || graph.HasLoops ? RunConditional(new(standalonePlan), standalone.Contains)
                 : Run(standalonePlan, new Dictionary<string, Signal>(), standalone.Contains).Results;
         }
 
@@ -294,7 +295,47 @@ internal sealed partial class WorkflowEvaluation
             active = true;
         else if (data.Node.Kind == GraphPorts.Input)
         {
-            var sources = scope.ParentParameterSources(data.Node.Port!.Id).Select(binding => binding.Source with { Kind = kind });
+            if (data.Node.CliInput is not null)
+            {
+                Complete(true);
+                yield break;
+            }
+            var id = data.Node.Port!.Id;
+            var supplied = scope.ParentSource(id) is not null;
+            var enabled = !supplied && data.Node.Parameters.GetValueOrDefault(InputNode.SetDefault) == "true";
+            if (!supplied && scope.Source(index, InputNode.SetDefault) is { } toggle)
+            {
+                var toggleGate = toggle with { Kind = kind };
+                yield return toggleGate;
+                dependencies?.Add(toggleGate.ObservedGate);
+                uncertain = toggleGate.Uncertain;
+                if (toggleGate.Activation != false)
+                {
+                    if (probeOnly || uncertain)
+                    {
+                        Complete(probeOnly ? null : true);
+                        yield break;
+                    }
+                    yield return toggle;
+                    dependencies?.Add(toggle.Signal.Ancestry);
+                    var value = toggle.Signal.Result;
+                    if (value.HasLocalPreviewValues || value.PreviewDeferred)
+                    {
+                        uncertain = true;
+                        Complete(true);
+                        yield break;
+                    }
+                    if (value is not { Error: null, Series: null, Scalar: { } scalar } || !bool.TryParse(scalar, out enabled))
+                    {
+                        Complete(true); // Report the invalid Boolean at the Input, not as an inactive arm.
+                        yield break;
+                    }
+                }
+                else enabled = false;
+            }
+            var sources = enabled
+                ? scope.Source(index, InputNode.DefaultValue) is { } fallback ? [fallback with { Kind = kind }] : Array.Empty<Request>()
+                : scope.ParentParameterSources(id).Select(binding => binding.Source with { Kind = kind });
             foreach (var source in probeOnly ? sources : sources.OrderBy(GateMayExecuteEffect))
             {
                 yield return source;
@@ -497,8 +538,20 @@ internal sealed partial class WorkflowEvaluation
         }
 
         if (data.Node.Kind == GraphPorts.Input)
+        {
+            if (data.Node.CliInput is not null) yield break;
             foreach (var (_, external) in scope.ParentParameterSources(data.Node.Port!.Id))
                 yield return external with { Kind = kind };
+            if (scope.ParentSource(data.Node.Port.Id) is null)
+            {
+                if (scope.Source(index, InputNode.SetDefault) is { } toggle)
+                    yield return toggle;
+                if (scope.Source(index, InputNode.DefaultValue) is { } fallback &&
+                    (data.Node.Parameters.GetValueOrDefault(InputNode.SetDefault) == "true" || scope.Source(index, InputNode.SetDefault) is not null))
+                    yield return fallback with { Kind = kind };
+            }
+            yield break;
+        }
         if (scope.OwnsLoopOut(index) is { } loop)
         {
             if (loop.RepeatCount != 0 && scope.Source(loop.In, loop.InputId) is { } source)
@@ -569,14 +622,57 @@ internal sealed partial class WorkflowEvaluation
         if (data.Node.Kind == GraphPorts.Input)
         {
             var id = data.Node.Port!.Id;
+            if (data.Node.CliInput is { } cli)
+            {
+                Complete(new(cli, 0));
+                yield break;
+            }
             if (scope.ParentSource(id) is { } external)
             {
                 yield return external;
                 Complete(external.Signal with { Result = external.Signal.Result.AsSelection() });
+                yield break;
             }
+            var enabled = data.Node.Parameters.GetValueOrDefault(InputNode.SetDefault) == "true";
+            Signal? toggleSignal = null;
+            if (scope.Source(index, InputNode.SetDefault) is { } toggle)
+            {
+                yield return toggle with { Kind = RequestKind.Gate };
+                if (toggle.Active)
+                {
+                    yield return toggle;
+                    toggleSignal = toggle.Signal;
+                    if (toggleSignal.Result is { Error: null, Series: null, HasLocalPreviewValues: false, Scalar: { } scalar } &&
+                        bool.TryParse(scalar, out var flag)) enabled = flag;
+                    else
+                    {
+                        Complete(new(new([], toggleSignal.Result.Error ?? "Set Default requires a scalar Boolean."), _epoch));
+                        yield break;
+                    }
+                }
+                else enabled = false;
+            }
+            if (enabled)
+            {
+                if (scope.Source(index, InputNode.DefaultValue) is { } fallback)
+                {
+                    yield return fallback with { Kind = RequestKind.Gate };
+                    if (!fallback.Active)
+                    {
+                        Complete(new(NodeResult.Inactive, _epoch));
+                        yield break;
+                    }
+                    yield return fallback;
+                    Complete(fallback.Signal with { Result = fallback.Signal.Result.AsSelection(),
+                        Ancestry = MutationAncestry.Combine(new[] { fallback.Signal.Ancestry, toggleSignal?.Ancestry }) });
+                }
+                else Complete(InputLiteral(data.Node) with { Ancestry = toggleSignal?.Ancestry });
+            }
+            else if (scope.Parent is null)
+                Complete(ProjectInput(data.Node));
             else
             {
-                var parent = scope.Parent!.Plan.Nodes[scope.ParentIndex];
+                var parent = scope.Parent.Plan.Nodes[scope.ParentIndex];
                 var port = parent.Inputs.Single(port => port.Id == id);
                 var bindings = new Dictionary<string, Signal>();
                 foreach (var (parameter, source) in scope.ParentParameterSources(id))
@@ -806,19 +902,30 @@ internal sealed partial class WorkflowEvaluation
         LoopScope? iteration = null, int? watchNode = null, Scope? basis = null, bool watchStartup = false, string reportPrefix = "")
     {
         public HashSet<int>? EventNodes { get; } = watchNode is { } root ? EventReach(plan, [root])
-            : parent?.EventNodes is { } parentNodes ? EventReach(plan, BoundarySeeds(plan, parent, parentIndex, parentNodes)) : outer?.EventNodes;
+            : parent?.EventNodes is { } parentNodes ? EventReach(plan, BoundarySeeds(plan, parent, parentIndex, parentNodes), parent, parentIndex) : outer?.EventNodes;
         public HashSet<int>? WatchNodes { get; } = watchNode.HasValue ? EventReach(plan,
             Enumerable.Range(0, plan.Nodes.Length).Where(index => plan.Nodes[index].Node.Kind == WatchFolderNode.Id))
-            : parent?.WatchNodes is { } watchNodes ? EventReach(plan, BoundarySeeds(plan, parent, parentIndex, watchNodes)) : outer?.WatchNodes;
+            : parent?.WatchNodes is { } watchNodes ? EventReach(plan, BoundarySeeds(plan, parent, parentIndex, watchNodes), parent, parentIndex) : outer?.WatchNodes;
 
         private static IEnumerable<int> BoundarySeeds(Plan plan, Scope parent, int parentIndex, HashSet<int> nodes) =>
             Enumerable.Range(0, plan.Nodes.Length).Where(index =>
-                plan.Nodes[index].Node is { Kind: GraphPorts.Input, Port: { } port } &&
+                plan.Nodes[index].Node is { Kind: GraphPorts.Input, CliInput: null, Port: { } port } &&
                 ParameterSources(parent, parentIndex, port.Id).Any(binding => nodes.Contains(binding.Source.Node)));
 
-        private static HashSet<int> EventReach(Plan plan, IEnumerable<int> seeds)
+        private static HashSet<int> EventReach(Plan plan, IEnumerable<int> seeds, Scope? parent = null, int parentIndex = -1)
         {
-            var outgoing = plan.Links.Values.ToLookup(link => link.From, link => link.To);
+            var outgoing = plan.Links.Values.Where(IsPossibleEventLink).ToLookup(link => link.From, link => link.To);
+
+            // Plan links still own their suppliers, but an overridden or statically
+            // disabled fallback is not a dependency that can trigger a batch.
+            bool IsPossibleEventLink(SavedLink link)
+            {
+                var target = plan.Nodes[link.To].Node;
+                return target.Kind != GraphPorts.Input || (target.CliInput is null &&
+                    parent?.Source(parentIndex, target.Port!.Id) is null &&
+                    (link.Target != InputNode.DefaultValue || target.Parameters.GetValueOrDefault(InputNode.SetDefault) == "true" ||
+                        plan.Links.ContainsKey((link.To, InputNode.SetDefault))));
+            }
             var todo = new Queue<int>(seeds);
             var reached = new HashSet<int>();
             while (todo.TryDequeue(out var index))

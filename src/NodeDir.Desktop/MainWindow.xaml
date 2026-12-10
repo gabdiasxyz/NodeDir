@@ -403,6 +403,13 @@
                                                 <Setter TargetName="ParameterRow" Property="Margin" Value="0,7,0,0" />
                                                 <Setter TargetName="BooleanParameter" Property="Visibility" Value="Visible" />
                                             </DataTrigger>
+                                            <MultiDataTrigger>
+                                                <MultiDataTrigger.Conditions>
+                                                    <Condition Binding="{Binding DefaultToggle.Checked}" Value="False" />
+                                                    <Condition Binding="{Binding DefaultToggle.Port.IsEditable}" Value="True" />
+                                                </MultiDataTrigger.Conditions>
+                                                <Setter TargetName="TextParameter" Property="IsEnabled" Value="False" />
+                                            </MultiDataTrigger>
                                             <!-- A disabled checkbox cannot receive mouse input, so use the independent title while wired. -->
                                             <MultiDataTrigger>
                                                 <MultiDataTrigger.Conditions>

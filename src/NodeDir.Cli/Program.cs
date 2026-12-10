@@ -17,25 +17,39 @@ const string aliasUsage = "nodedir alias <project.ndir> <alias>";
 const string removeAliasUsage = "nodedir alias-remove <project.ndir|alias>";
 if (args is ["--help"] or ["-h"])
 {
-    Console.WriteLine("Usage:");
+    Console.WriteLine("Usage: nodedir <command> [arguments]");
+    Console.WriteLine("\nRun and inspect:");
     Console.WriteLine($"  {runUsage} [options]");
     Console.WriteLine("    Run a saved project normally.");
-    Console.WriteLine($"  {debugUsage}");
-    Console.WriteLine("    Run a saved project in Debug Mode (Windows). Press Ctrl+C to stop and revert changes.");
+    Console.WriteLine($"  {debugUsage} [parameters]");
+    Console.WriteLine("    Run with rollback on Windows. Press Ctrl+C to stop and revert changes.");
+    Console.WriteLine("  nodedir is-valid <project.ndir|alias>");
+    Console.WriteLine("    Validate a project without running it.");
+    Console.WriteLine("  nodedir show-components <project.ndir|alias> [--detailed]");
+    Console.WriteLine("    List project inputs and nodes. Add --detailed to show node settings.");
+    Console.WriteLine("  nodedir kill <project.ndir|alias>");
+    Console.WriteLine("    Stop a CLI run without removing its startup schedule.");
+    Console.WriteLine("\nProject aliases:");
     Console.WriteLine($"  {aliasUsage}");
-    Console.WriteLine("    Set a project's alias (letters A-Z, digits, hyphen, underscore; start with a letter or digit).");
+    Console.WriteLine("    Set a project alias. Start with a letter or digit; also accepts - and _.");
     Console.WriteLine($"  {removeAliasUsage}");
     Console.WriteLine("    Remove a project's alias.");
     Console.WriteLine("  nodedir alias-clear");
     Console.WriteLine("    Remove all locally registered aliases from their projects.");
     Console.WriteLine("  nodedir alias-list");
     Console.WriteLine("    List registered project aliases and their paths.");
+    Console.WriteLine("\nStartup:");
     StartupCommands.WriteHelp();
-    Console.WriteLine();
-    Console.WriteLine("Run options:");
-    Console.WriteLine("Append --allow-open-with to approve applications resolved during this run or Watch session.");
-    Console.WriteLine("Append --allow-run-tool to enable Run Tool for this manual run and approve its direct executables.");
-    Console.WriteLine("Also append --allow-run-tool-shell to approve the exact PowerShell commands in the project.");
+    Console.WriteLine("\nExecution options:");
+    Console.WriteLine("  --param name=value       Set a project input. Repeat for multiple inputs.");
+    Console.WriteLine("  --allow-open-with        Allow Open With to launch applications.");
+    Console.WriteLine("  --allow-run-tool         Allow Run Tool to launch external tools.");
+    Console.WriteLine("  --allow-run-tool-shell   Also allow PowerShell; requires --allow-run-tool.");
+    Console.WriteLine("\n  Use commas between file or folder paths. Quote name=value if it contains spaces.");
+    Console.WriteLine("  Debug accepts --param but does not accept launch permissions.");
+    Console.WriteLine("\nExamples:");
+    Console.WriteLine("  nodedir show-components delivery --detailed");
+    Console.WriteLine("  nodedir run delivery --param files=inbox --param \"output-path=Ready Files\"");
     return 0;
 }
 
@@ -83,6 +97,30 @@ if (args[0] is "alias" or "alias-remove" or "alias-clear" or "alias-list")
     }
 }
 
+if (args[0] is "is-valid" or "show-components")
+{
+    var components = args[0] == "show-components";
+    if (args.Length < 2 || !IsProjectReference(args[1]) ||
+        (args.Length != 2 && !(components && args is [_, _, "--detailed"])))
+    {
+        Console.Error.WriteLine($"Invalid Syntax: nodedir {args[0]} <project.ndir|alias>{(components ? " [--detailed]" : "")}");
+        return 2;
+    }
+    try
+    {
+        var inspected = ProjectAliases.Inspect(args[1]);
+        ProjectArguments.ValidateNames(inspected);
+        if (components) ProjectArguments.Describe(inspected, args.Length == 3);
+        else Console.WriteLine("Project is valid.");
+        return 0;
+    }
+    catch (Exception error) when (IsDocumentError(error))
+    {
+        Console.Error.WriteLine($"{args[0]}: {error.Message}");
+        return 1;
+    }
+}
+
 if (args[0] is not ("run" or "debug"))
 {
     Console.Error.WriteLine($"Unknown command: {args[0]}. See 'nodedir --help'.");
@@ -90,7 +128,7 @@ if (args[0] is not ("run" or "debug"))
 }
 
 var debug = args[0] == "debug";
-if (args.Length < 2 || (debug && args.Length != 2) || !RunPermissions.TryParse(args.AsSpan(2), out var permissions) ||
+if (args.Length < 2 || !ProjectArguments.TryParse(args.AsSpan(2), out var permissions, out var parameters) || (debug && permissions != default) ||
     !IsProjectReference(args[1]))
 {
     Console.Error.WriteLine($"Invalid Syntax: {(debug ? debugUsage : runUsage)}");
@@ -124,6 +162,7 @@ try
     }
     else
         (graph, folder, projectPath) = ProjectAliases.Load(args[1]);
+    graph = ProjectArguments.Bind(graph, folder, parameters);
 }
 catch (Exception error) when (IsDocumentError(error))
 {
