@@ -50,6 +50,69 @@ public sealed class ValueTests
     }
 
     [Fact]
+    public void FilterByTextMatchesUtf8AndWindows1252WithoutChangingSourceBytes()
+    {
+        using var folder = new PredicateFixture();
+        var other = Path.Combine(folder.Path, "other.txt");
+        var files = new Dictionary<string, byte[]>
+        {
+            [Path.Combine(folder.Path, "legacy.txt")] = [0x63, 0x61, 0x66, 0xe9, 0x20, 0x80],
+            [Path.Combine(folder.Path, "utf8.txt")] = "café €"u8.ToArray(),
+            [Path.Combine(folder.Path, "utf32.txt")] = [0xff, 0xfe, 0, 0, .. System.Text.Encoding.UTF32.GetBytes("café €")],
+            [other] = "tea"u8.ToArray()
+        };
+        foreach (var (path, bytes) in files)
+            File.WriteAllBytes(path, bytes);
+        var filter = SubnetTemplate.Instantiate(SubnetTemplate.FilterByTextPaletteId);
+        filter.Parameters["search"] = "CAFÉ €";
+        var graph = new GraphData([new("goto", 0, 0, new() { ["value"] = "." }), filter], [new(0, 1, "files", "files")]);
+
+        foreach (var preview in new[] { true, false })
+        {
+            var result = (preview ? WorkflowRunner.Preview(graph, folder.Path, folder.Path)
+                : WorkflowRunner.Run(graph, folder.Path, folder.Path))[1];
+            Assert.Null(result.Error);
+            Assert.Equal(files.Keys.Where(path => path != other).Order(), result.Ports["matched"].Files.Order());
+            Assert.Equal(other, Assert.Single(result.Ports["unmatched"].Files));
+            var read = result.Children![2];
+            Assert.Empty(read.Effect!.Diagnostics);
+            var rows = read.Ports["text"].Series!.Rows;
+            Assert.Equal(files.Keys.Order(), rows.Select(row => row.SourcePath).Order());
+            Assert.All(rows, row => Assert.Equal(row.SourcePath == other ? "tea" : "café €", row.Value));
+            foreach (var (path, bytes) in files)
+                Assert.Equal(bytes, File.ReadAllBytes(path));
+        }
+    }
+
+    [Fact]
+    public void ReadTextReportsMalformedBomTaggedUnicodeInsteadOfReplacingCharacters()
+    {
+        using var folder = new PredicateFixture();
+        var files = new Dictionary<string, byte[]>
+        {
+            [Path.Combine(folder.Path, "bad-utf8.txt")] = [0xef, 0xbb, 0xbf, 0xe9],
+            [Path.Combine(folder.Path, "bad-utf16.txt")] = [0xff, 0xfe, 0x61],
+            [Path.Combine(folder.Path, "bad-utf32.txt")] = [0, 0, 0xfe, 0xff, 0, 0, 0x61]
+        };
+        foreach (var (path, bytes) in files)
+            File.WriteAllBytes(path, bytes);
+        var graph = new GraphData([new("goto", 0, 0, new() { ["value"] = "." }), new("read-text", 0, 0, new())],
+            [new(0, 1, "files", "files")]);
+
+        foreach (var preview in new[] { true, false })
+        {
+            var read = (preview ? WorkflowRunner.Preview(graph, folder.Path, folder.Path)
+                : WorkflowRunner.Run(graph, folder.Path, folder.Path))[1];
+            Assert.Equal(0, read.Effect!.Succeeded);
+            Assert.Equal(files.Keys.Order(), read.Effect.Diagnostics.Select(item => item.Path).Order());
+            Assert.All(read.Effect.Diagnostics, item => Assert.False(item.Skipped));
+            Assert.All(read.Ports["text"].Series!.Rows, row => Assert.Null(row.Value));
+            foreach (var (path, bytes) in files)
+                Assert.Equal(bytes, File.ReadAllBytes(path));
+        }
+    }
+
+    [Fact]
     public void RegexReplacementKeepsNativeCapturesQuantifiersAndInsertedTextLiteral()
     {
         var graph = new GraphData([new("regex-replace", 0, 0, new() { ["value"] = "AA", ["pattern"] = "(?<Text>A{2})",

@@ -425,7 +425,7 @@ public sealed class AttributeTests : IDisposable
             Assert.Equal("Content", series.Name);
             Assert.Equal(7, series.SourceEpoch);
             Assert.Equal(files, series.Rows.Select(row => row.SourcePath));
-            Assert.Equal(new string?[] { contents, null, "// café\n", "\ufffd\0\ufffd", "", contents }, series.Rows.Select(row => (string?)row.Value));
+            Assert.Equal(new string?[] { contents, null, "// café\n", "ÿ\0þ", "", contents }, series.Rows.Select(row => (string?)row.Value));
             Assert.Equal(series.Rows.Select(row => row.Value), files.Select((_, i) => output.AttributeAt("Content", i)));
         }
         Assert.Equal(contents, File.ReadAllText(json));
@@ -892,6 +892,55 @@ public sealed class AttributeTests : IDisposable
         Assert.All(results[7].Ports["attribute"].Series!.Rows, row => Assert.Null(row.Value));
         Assert.Equal("a.png", File.ReadAllText(a));
         Assert.Equal("b.png", File.ReadAllText(b));
+    }
+
+    [Theory]
+    [InlineData("field")]
+    [InlineData("subnet")]
+    [InlineData("promoted")]
+    [InlineData("wired-default")]
+    [InlineData("cli-override")]
+    public void SavedSetAttributeValueUsesRowMasksOnlyInAuthoredText(string source)
+    {
+        const string mask = "tag-{##}";
+        var files = new[] { FileIn("input", "a.txt"), FileIn("input", "b.txt") };
+        var set = Set("Tag", literal: source == "field" ? mask : "dormant");
+        var nodes = new List<SavedNode> { Source("input"), Sort(), set };
+        var links = new List<SavedLink> { FileLink(0, 1), FileLink(1, 2) };
+        if (source == "subnet")
+            nodes[2] = new("subnet", 0, 0, new() { ["tag"] = mask }, Name: "Annotate", Network: new([
+                new("input", 0, 0, new(), Port: new("files", "Files", PortType.Files)),
+                new("input", 0, 0, new(), Port: new("tag", "Tag", PortType.String, new("tag", "Tag", PortType.String, ""))),
+                set, new("output", 0, 0, new(), Port: new("result", "Result", PortType.Files))],
+                [new(0, 2, "port", "files"), new(1, 2, "port", "value"), new(2, 3, "files", "port")]));
+        else if (source != "field")
+        {
+            nodes.Add(new("input", 0, 0, new() { ["set-default"] = "true", ["default-value"] = mask },
+                Port: new("tag", "Tag", PortType.String)));
+            links.Add(new(3, 2, "port", "value"));
+            if (source == "wired-default")
+            {
+                nodes.Add(Node("build-string", ("value", "tag-{{##}}")));
+                links.Add(new(4, 3, "value", "default-value"));
+            }
+        }
+        var path = Path.Combine(Folder, "set.ndir");
+        ProjectFile.Save(path, new([.. nodes], [.. links]), new(), Folder);
+        var graph = ProjectFile.Load(path).Graph;
+        if (source == "cli-override")
+            graph.Nodes[3] = graph.Nodes[3] with { CliInput = new([], Scalar: mask) };
+
+        string[] expected = source is "wired-default" or "cli-override" ? [mask, mask] : ["tag-00", "tag-01"];
+        Check(WorkflowRunner.Preview(graph, Folder, Folder)[2]);
+        Check(WorkflowRunner.Run(graph, Folder, Folder)[2]);
+
+        void Check(NodeResult result)
+        {
+            Assert.Null(result.Error);
+            var output = source == "subnet" ? result.Ports["result"] : result;
+            Assert.Equal(files, output.Files);
+            Assert.Equal(expected, Enumerable.Range(0, files.Length).Select(row => output.AttributeAt("Tag", row)));
+        }
     }
 
     [Fact]

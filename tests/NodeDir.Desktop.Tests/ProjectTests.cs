@@ -314,6 +314,225 @@ public sealed class ProjectTests
         }
     });
 
+    [Theory]
+    [InlineData("Save")]
+    [InlineData("SaveAs")]
+    [InlineData("Autosave")]
+    public Task ResavingAnOpenedSubnetExportKeepsItsCliInterface(string command) => RunOnSta(() =>
+    {
+        var fixture = Directory.CreateTempSubdirectory("resave-subnet-export-");
+        var path = Path.Combine(fixture.FullName, "export.ndir");
+        var copy = Path.Combine(fixture.CreateSubdirectory("moved").FullName, "copy.ndir");
+        var window = CreateProjectTestWindow(fixture, copy);
+        try
+        {
+            var (_, subnet) = CreateGreetingSubnet();
+            MainWindow.ExportSubnet(path, subnet, fixture.FullName);
+            Assert.True(ReadExportMarker(path));
+            EnableFixtureAutosave(path);
+            var original = File.ReadAllText(path);
+            window.OpenProject(path);
+            EnterProjectSubnet(window, Assert.Single(CurrentCanvas(window).Nodes));
+            EditRightOperand("!");
+            ClickMenu(window, "Undo");
+            ClickMenu(window, "Redo");
+            if (command == "Autosave")
+            {
+                // Undo/Redo intentionally suppresses autosave until another edit is made.
+                EditRightOperand("?");
+                InvokeProjectAction(window, "AutosaveDue");
+            }
+            else
+                ClickMenu(window, command);
+
+            var saved = command == "SaveAs" ? copy : path;
+            if (command == "SaveAs")
+                Assert.Equal(original, File.ReadAllText(path));
+            Assert.Equal(command == "Autosave" ? "?" : "!", Assert.Single(ProjectFile.Load(saved).Graph.Nodes)
+                .Network!.Nodes.Single(node => node.Definition.Id == "concat").Fields.Single(field => field.Definition.Id == "right").Value);
+            Assert.True(ReadExportMarker(saved));
+
+            void EditRightOperand(string value)
+            {
+                CurrentCanvas(window).Nodes.Single(node => node.Definition.Id == "concat").Fields
+                    .Single(field => field.Definition.Id == "right").Value = value;
+                InvokeProjectAction(window, "GraphEdited"); // SourceUpdated when the bound field is edited.
+            }
+        }
+        finally { CloseProjectTestWindow(window); fixture.Delete(recursive: true); }
+    });
+
+    [Fact]
+    public Task AutosaveDoesNotReplaceAnExportAfterItsStandaloneInterfaceIsRemoved() => RunOnSta(() =>
+    {
+        var fixture = Directory.CreateTempSubdirectory("invalidated-subnet-export-");
+        var path = Path.Combine(fixture.FullName, "export.ndir");
+        var window = CreateProjectTestWindow(fixture);
+        try
+        {
+            var (_, subnet) = CreateGreetingSubnet();
+            MainWindow.ExportSubnet(path, subnet, fixture.FullName);
+            EnableFixtureAutosave(path);
+            var original = File.ReadAllText(path);
+            window.OpenProject(path);
+            ProjectEditor(window).SelectedItems!.Add(Assert.Single(CurrentCanvas(window).Nodes));
+            InvokeProjectAction(window, "ExecuteAction", "Delete"); // Same action as the Delete shortcut.
+            Assert.Empty(CurrentCanvas(window).Nodes);
+            InvokeProjectAction(window, "AutosaveDue");
+            Assert.Equal(original, File.ReadAllText(path));
+            var tab = Assert.IsType<ListBox>(window.FindName("ProjectTabs")).SelectedItem;
+            Assert.Contains("A subnet export must contain a single standalone subnet.",
+                Assert.IsType<string>(tab.GetType().GetProperty("SaveError")!.GetValue(tab)));
+        }
+        finally { CloseProjectTestWindow(window); fixture.Delete(recursive: true); }
+    });
+
+    [Fact]
+    public Task SavingANewProjectWithASoleWrapperDoesNotMakeItAnExport() => RunOnSta(() =>
+    {
+        var fixture = Directory.CreateTempSubdirectory("ordinary-wrapper-");
+        var export = Path.Combine(fixture.FullName, "export.ndir");
+        var ordinary = Path.Combine(fixture.FullName, "ordinary.ndir");
+        var window = CreateProjectTestWindow(fixture, ordinary);
+        try
+        {
+            var (_, subnet) = CreateGreetingSubnet();
+            MainWindow.ExportSubnet(export, subnet, fixture.FullName);
+            window.OpenProject(export);
+            ClickMenu(window, "New");
+            var root = CurrentCanvas(window);
+            var concat = root.Add("concat");
+            ProjectEditor(window).SelectedItems!.Add(concat);
+            ClickMenu(window, "Collapse");
+            var wrapper = Assert.Single(root.Nodes);
+            Assert.Equal(GraphPorts.Subnet, wrapper.Definition.Id);
+            root.Promote(wrapper, Assert.Single(wrapper.Network!.Nodes).InputPort("value")!, "Greeting");
+            ClickMenu(window, "Save");
+
+            Assert.False(ReadExportMarker(ordinary));
+            Assert.True(ReadExportMarker(export));
+        }
+        finally { CloseProjectTestWindow(window); fixture.Delete(recursive: true); }
+    });
+
+    private static (WorkflowGraph Root, NodeCard Subnet) CreateGreetingSubnet()
+    {
+        var root = new WorkflowGraph();
+        var subnet = root.Collapse([root.Add("concat")]);
+        var child = subnet.Network!;
+        var concat = Assert.Single(child.Nodes);
+        concat.Fields.Single(field => field.Definition.Id == "value").Value = "Hello";
+        root.Promote(subnet, concat.InputPort("value")!, "Greeting");
+        var output = child.AddBoundary(GraphPorts.Output, "Message", PortType.String, default);
+        Assert.True(child.Connect(concat.Output, output.Input));
+        root.RefreshSubnet(subnet);
+        return (root, subnet);
+    }
+
+    private static MainWindow CreateProjectTestWindow(DirectoryInfo fixture, string? savePath = null) =>
+        new(new(), startupArguments: [], shortcutPath: Path.Combine(fixture.FullName, "hotkeys.json"),
+            runElevation: new RunElevation(false, () => throw new InvalidOperationException(), _ => throw new InvalidOperationException()),
+            showDestinationFileDialog: dialog => { dialog.FileName = savePath ?? throw new InvalidOperationException(); return true; });
+
+    private static void CloseProjectTestWindow(MainWindow window)
+    {
+        foreach (var tab in Assert.IsType<ListBox>(window.FindName("ProjectTabs")).Items.Cast<object>())
+            tab.GetType().GetMethod("MarkSaved")!.Invoke(tab, ["fixture"]);
+        window.Close();
+    }
+
+    private static WorkflowGraph CurrentCanvas(MainWindow window) => Assert.IsType<WorkflowGraph>(window.DataContext);
+    private static NodifyEditor ProjectEditor(MainWindow window) => Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+    private static object? InvokeProjectAction(MainWindow window, string name, params object[] args) =>
+        typeof(MainWindow).GetMethod(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .Invoke(window, args);
+    private static void EnterProjectSubnet(MainWindow window, NodeCard subnet) =>
+        Assert.True(Assert.IsType<bool>(InvokeProjectAction(window, "EnterSubnet", subnet)));
+
+    private static bool ReadExportMarker(string path)
+    {
+        using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+        return document.RootElement.GetProperty("subnetExport").GetBoolean();
+    }
+
+    private static void EnableFixtureAutosave(string path)
+    {
+        var document = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!;
+        document["options"]!["autosave"] = true;
+        document["options"]!["automaticPreview"] = false;
+        File.WriteAllText(path, document.ToJsonString());
+    }
+
+    [Fact]
+    public Task PastingAPromotedInputRenamesItsParentFieldWithoutRewiringEitherConsumer() => RunOnSta(() =>
+    {
+        var fixture = Directory.CreateTempSubdirectory("paste-promoted-input-");
+        var path = Path.Combine(fixture.FullName, "project.ndir");
+        var window = CreateProjectTestWindow(fixture);
+        try
+        {
+            var (root, subnet) = CreateGreetingSubnet();
+            var originalId = Assert.Single(subnet.Fields).Definition.Id;
+            var supplier = root.Add("variable");
+            supplier.Value = "Live";
+            Assert.True(root.Connect(supplier.Output, subnet.InputPort(originalId)!));
+            ProjectFile.Save(path, root, new(AutomaticPreview: false));
+            window.OpenProject(path);
+            EnterProjectSubnet(window, CurrentCanvas(window).Nodes[0]);
+            var child = CurrentCanvas(window);
+            var selected = ProjectEditor(window).SelectedItems!;
+            selected.Add(child.Nodes.Single(node => node.Definition.Id == GraphPorts.Input));
+            selected.Add(child.Nodes.Single(node => node.Definition.Id == "concat"));
+            ClickMenu(window, "Copy");
+            ClickMenu(window, "Paste");
+
+            var pastedId = CheckLiveInterface(pasted: true).Last();
+            Assert.NotEqual(originalId, pastedId);
+            ClickMenu(window, "Undo");
+            Assert.Equal([originalId], CheckLiveInterface(pasted: false));
+            ClickMenu(window, "Redo");
+            Assert.Equal([originalId, pastedId], CheckLiveInterface(pasted: true));
+            ClickMenu(window, "Save");
+            ClickMenu(window, "Close");
+            window.OpenProject(path);
+            Assert.Equal([originalId, pastedId], CheckInterface(CurrentCanvas(window), pasted: true));
+
+            string[] CheckLiveInterface(bool pasted)
+            {
+                Assert.True(Assert.IsType<bool>(InvokeProjectAction(window, "LeaveSubnet")));
+                var parent = CurrentCanvas(window);
+                var ids = CheckInterface(parent, pasted);
+                EnterProjectSubnet(window, parent.Nodes[0]);
+                return ids;
+            }
+
+            string[] CheckInterface(WorkflowGraph parent, bool pasted)
+            {
+                var wrapper = parent.Nodes[0];
+                var network = wrapper.Network!;
+                var inputs = network.Nodes.Where(node => node.Definition.Id == GraphPorts.Input).ToArray();
+                var consumers = network.Nodes.Where(node => node.Definition.Id == "concat").ToArray();
+                Assert.Equal(pasted ? ["Greeting", "Greeting 2"] : new[] { "Greeting" }, inputs.Select(node => node.Boundary!.Label));
+                Assert.Equal(pasted ? ["GREETING", "GREETING 2"] : new[] { "GREETING" }, wrapper.Fields.Select(field => field.DisplayLabel));
+                Assert.Equal(inputs.Length, consumers.Length);
+                var ids = inputs.Select(node => node.Boundary!.Id).ToArray();
+                Assert.Equal(ids, wrapper.Fields.Select(field => field.Definition.Id));
+                Assert.Equal(originalId, ids[0]);
+                var parentWire = Assert.Single(parent.Links);
+                Assert.Same(parent.Nodes[1].Output, parentWire.From);
+                Assert.Same(wrapper.InputPort(originalId), parentWire.To);
+                for (var i = 0; i < inputs.Length; i++)
+                {
+                    var wire = Assert.Single(network.Links, link => link.From == inputs[i].Output);
+                    Assert.Same(consumers[i].InputPort("value"), wire.To);
+                    Assert.Equal("Hello", wrapper.Fields[i].Value);
+                }
+                return ids;
+            }
+        }
+        finally { CloseProjectTestWindow(window); fixture.Delete(recursive: true); }
+    });
+
     [Fact]
     public Task PastingSubnetInputsKeepsExportedCliNamesUnique() => RunOnSta(() =>
     {

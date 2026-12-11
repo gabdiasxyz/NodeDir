@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace NodeDir.Core;
 
 internal static class ReadTextNode
@@ -6,7 +8,8 @@ internal static class ReadTextNode
     private const string Name = "Read Text", TextOutput = "text";
     private static readonly NodeParameter AttributeName = FileAttributeValues.NameParameter with { DefaultValue = "Text", Optional = true };
 
-    public static NodeDefinition Definition { get; } = new(Id, Name, "Read file contents as text into a named attribute",
+    public static NodeDefinition Definition { get; } = new(Id, Name,
+        "Read text into a named attribute. Supports UTF-8 and BOM-tagged UTF-16/UTF-32; falls back to Windows-1252 only for invalid UTF-8 without a BOM.",
         PortType.Files, PortType.Files, [AttributeName], Evaluate,
         ExtraOutputs: [new(TextOutput, "Text", PortType.String)]);
 
@@ -33,8 +36,7 @@ internal static class ReadTextNode
             try
             {
                 using var stream = FileContentReader.Open(context, input, row, Name, "read", verifyLocalTextPath: true);
-                using var reader = new StreamReader(stream);
-                contents.Add(row, reader.ReadToEndAsync(token).GetAwaiter().GetResult());
+                contents.Add(row, ReadText(stream, token));
             }
             catch (Exception error) when (error is not PreviewDeferredException && FileSafety.IsFileError(error))
             {
@@ -48,5 +50,22 @@ internal static class ReadTextNode
             Effect = new(Name, "read", contents.Count, diagnostics), SelectionEpoch = context.FileSelectionEpoch
         };
         return FileAttributeValues.WithSeries(result, context, name, (row, _) => contents.GetValueOrDefault(row), TextOutput);
+    }
+
+    private static string ReadText(FileStream stream, CancellationToken token)
+    {
+        var encoding = FileContentReader.DetectTextEncoding(stream);
+        try { return Read(encoding); }
+        catch (DecoderFallbackException) when (encoding.Preamble.IsEmpty)
+        {
+            stream.Position = 0;
+            return Read(CodePagesEncodingProvider.Instance.GetEncoding(1252)!);
+        }
+
+        string Read(Encoding encoding)
+        {
+            using var reader = new StreamReader(stream, encoding, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
+            return reader.ReadToEndAsync(token).GetAwaiter().GetResult();
+        }
     }
 }

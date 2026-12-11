@@ -35,6 +35,8 @@ public static class FileCopy
         var fixedDestination = rowFolder is null ? ResolveDestination(folder, syntheticOnly) : default;
         var occurrences = new List<Occurrence>();
         var seenRealSources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Saved Move recipes already opt in through Require Writable Source; ordinary Copy keeps all occurrences.
+        var moveSources = requireWritableSource ? new HashSet<string>(StringComparer.OrdinalIgnoreCase) : null;
         var capturesWitnesses = captureProvenance && reservations is null && OperatingSystem.IsWindows();
         var notices = new List<Notice>();
         var sequence = new ParameterReferences.Ordinals();
@@ -47,6 +49,14 @@ public static class FileCopy
             try
             {
                 var sample = placeholders?[row] is not null;
+                // Claim the same verified entry that Remove would use, even if this row's copy later fails.
+                string? sourceKey = null;
+                if (!sample && moveSources is not null)
+                {
+                    sourceKey = VerifiedSource(source);
+                    if (!moveSources.Add(sourceKey))
+                        continue;
+                }
                 var number = sequence.Next(sample);
                 var (destinationFolder, folderKey, folderError) = rowFolder is null ? fixedDestination : ResolveDestination(rowFolder(number), sample);
                 if (!preserveRelativePaths)
@@ -70,7 +80,7 @@ public static class FileCopy
                 var targetKey = parts is null ? folderKey : VerifyNestedFolder(folderKey, parts, reservations);
                 if (parts is not null)
                     checkWatchDestination?.Invoke(targetKey);
-                var verifiedSource = preserveRelativePaths ? VerifiedSource(source) : null;
+                var verifiedSource = preserveRelativePaths ? sourceKey ?? VerifiedSource(source) : null;
                 if ((isCurrentRow?.Invoke(row, verifiedSource ?? source) ?? isCurrent?.Invoke(verifiedSource ?? source)) == false || reservations?.IsVacated(verifiedSource ?? source) == true)
                 {
                     notices.Add(new(destination, "The selected file was already renamed by an earlier node.", Skipped: false));
@@ -78,7 +88,7 @@ public static class FileCopy
                 }
                 FileIdentity.CopyWitness? witness = null;
                 FileAttributes? attributes = null;
-                var sourceKey = verifiedSource;
+                sourceKey ??= verifiedSource;
                 var plannedSource = reservations is not null && plannedSources?.Contains(source) == true;
                 if ((reservations is not null && captureProvenance) || preserveRelativePaths || requireWritableSource)
                 {

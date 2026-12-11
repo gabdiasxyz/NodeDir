@@ -965,6 +965,122 @@ public sealed class SubnetTests
     }
 
     [Theory]
+    [InlineData("move", true)]
+    [InlineData("move", false)]
+    [InlineData("debug", false)]
+    [InlineData("distinct", true)]
+    [InlineData("distinct", false)]
+    [InlineData("copy", true)]
+    [InlineData("copy", false)]
+    public void SavedMoveCopiesEachSelectedSourceOnceOnCollision(string mode, bool preview)
+    {
+        if (mode == "debug" && !OperatingSystem.IsWindows()) return;
+        var folder = Directory.CreateTempSubdirectory("ndir-move-duplicates-");
+        var journal = mode == "debug" ? new DebugFileJournal(1024 * 1024) : null;
+        try
+        {
+            var source = Path.Combine(folder.CreateSubdirectory("in").FullName, "report.txt");
+            var other = Path.Combine(folder.CreateSubdirectory("other").FullName, "report.txt");
+            var output = folder.CreateSubdirectory("out").FullName;
+            var existing = Path.Combine(output, "report.txt");
+            var first = Path.Combine(output, "report - Copy.txt");
+            var second = Path.Combine(output, "report - Copy (1).txt");
+            byte[] original = [0, 17, 255], distinct = [2, 34, 128], sentinel = [1, 9, 0];
+            File.WriteAllBytes(source, original);
+            File.WriteAllBytes(other, distinct);
+            File.WriteAllBytes(existing, sentinel);
+
+            var isCopy = mode == "copy";
+            var includesOther = mode == "distinct";
+            var selection = includesOther ? "in/report.txt\nin/report.txt\nother/report.txt" : "in/report.txt\nin/report.txt";
+            var operation = isCopy ? new SavedNode("copy", 0, 0, new() { ["value"] = "out" }) : SubnetTemplate.Move();
+            if (!isCopy) operation.Parameters["destination"] = "out";
+            operation.Parameters["rename-on-collision"] = "true";
+            var graph = new GraphData([new("select-files", 0, 0, new() { ["value"] = selection }), operation],
+                [new(0, 1, "files", isCopy ? "files" : "source")]);
+            var project = Path.Combine(folder.FullName, "workflow.ndir");
+            ProjectFile.Save(project, graph, new(), folder.FullName);
+            var (saved, _, pathBase) = ProjectFile.Load(project);
+
+            var results = preview ? WorkflowRunner.Preview(saved, folder.FullName, pathBase)
+                : WorkflowRunner.Run(saved, folder.FullName, pathBase, journal: journal);
+            Assert.Equal(includesOther ? [source, source, other] : new[] { source, source }, results[0].Files);
+            var result = results[1];
+            var copy = isCopy ? result : result.Children![2];
+            var expected = isCopy || includesOther ? new[] { first, second } : [first];
+            Assert.Equal(expected, result.Files);
+            Assert.Equal(expected, copy.Files);
+            Assert.Equal(expected.Length, copy.Effect!.Succeeded);
+            Assert.Empty(copy.Effect.Diagnostics);
+            if (!isCopy)
+            {
+                var remove = result.Children![3];
+                Assert.Equal(expected.Length, remove.Effect!.Succeeded);
+                Assert.Empty(remove.Effect.Diagnostics);
+                if (preview) Assert.Equal(includesOther ? [source, other] : new[] { source }, remove.PlannedRemovals);
+            }
+
+            var inventory = preview ? [existing] : expected.Append(existing).Order(StringComparer.Ordinal).ToArray();
+            Assert.Equal(inventory, Directory.EnumerateFileSystemEntries(output).Order(StringComparer.Ordinal));
+            Assert.Equal(sentinel, File.ReadAllBytes(existing));
+            if (preview || isCopy) Assert.Equal(original, File.ReadAllBytes(source));
+            else Assert.False(File.Exists(source));
+            if (preview || !includesOther) Assert.Equal(distinct, File.ReadAllBytes(other));
+            else Assert.False(File.Exists(other));
+            if (!preview)
+            {
+                Assert.Equal(original, File.ReadAllBytes(first));
+                if (isCopy || includesOther) Assert.Equal(includesOther ? distinct : original, File.ReadAllBytes(second));
+            }
+            if (journal is not null)
+            {
+                journal.Revert();
+                Assert.False(journal.HasChanges);
+                Assert.Equal(original, File.ReadAllBytes(source));
+                Assert.Equal(sentinel, File.ReadAllBytes(Assert.Single(Directory.EnumerateFileSystemEntries(output))));
+            }
+        }
+        finally
+        {
+            if (journal?.HasChanges == true) journal.Revert();
+            folder.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void MoveDoesNotRetryARepeatedSourceAfterItsFirstCopyFails()
+    {
+        var folder = Directory.CreateTempSubdirectory("ndir-move-first-copy-");
+        try
+        {
+            var source = Path.Combine(folder.FullName, "report.txt");
+            var blocked = Path.Combine(folder.FullName, "out0");
+            File.WriteAllText(source, "original");
+            File.WriteAllText(blocked, "not a directory");
+            var move = SubnetTemplate.Move();
+            move.Parameters["destination"] = Path.Combine(folder.FullName, "out{#}");
+            move.Parameters["rename-on-collision"] = "true";
+            var graph = new GraphData([new("select-files", 0, 0, new() { ["value"] = "report.txt\nreport.txt" }), move],
+                [new(0, 1, "files", "source")]);
+
+            foreach (var preview in new[] { true, false })
+            {
+                var result = preview ? WorkflowRunner.Preview(graph, folder.FullName, folder.FullName)[1]
+                    : WorkflowRunner.Run(graph, folder.FullName, folder.FullName)[1];
+                Assert.Empty(result.Files);
+                Assert.Equal(0, result.Children![2].Effect!.Succeeded);
+                Assert.False(Assert.Single(result.Children[2].Effect!.Diagnostics).Skipped);
+                Assert.Equal(0, result.Children[3].Effect!.Succeeded);
+                Assert.Empty(result.Children[3].PlannedRemovals);
+                Assert.Equal(new[] { blocked, source }, Directory.EnumerateFileSystemEntries(folder.FullName).Order(StringComparer.Ordinal));
+                Assert.Equal("original", File.ReadAllText(source));
+                Assert.Equal("not a directory", File.ReadAllText(blocked));
+            }
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void MoveRetriesDoNotCopyReadOnlySources(bool renameOnCollision)

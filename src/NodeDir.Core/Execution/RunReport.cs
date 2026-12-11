@@ -40,7 +40,7 @@ public sealed class RunReport(TextWriter standardOutput, TextWriter diagnostics)
                 failed = true;
             }
             else
-                ReportValue(output, node.Port.Type, name);
+                ReportNamedOutput(output, node.Port.Type, name);
             if (output.Warning is { } warning && output.Notice is null)
                 diagnostics.WriteLine($"{name}: {warning}");
         }
@@ -119,7 +119,7 @@ public sealed class RunReport(TextWriter standardOutput, TextWriter diagnostics)
             if (activeWarning is { } warning && result is { Children: null, Notice: null })
                 diagnostics.WriteLine($"{name}: {warning}");
             if (prefix.Length == 0 && node.Kind == GraphPorts.Output && result is { Error: null, IsInactive: false })
-                ReportValue(result, node.Port!.Type, name);
+                ReportNamedOutput(result, node.Port!.Type, name);
             var effect = result.Effect;
             if (effect is not null)
                 standardOutput.WriteLine($"{name}: {effect.Succeeded} {effect.Verb}.");
@@ -157,6 +157,14 @@ public sealed class RunReport(TextWriter standardOutput, TextWriter diagnostics)
             diagnostics.WriteLine($"{name}: {warning}");
         ReportValue(result, type, name + " / Result");
         return failed || failures > 0;
+    }
+
+    private void ReportNamedOutput(NodeResult result, PortType type, string name)
+    {
+        if (type is PortType.String or PortType.Number or PortType.Boolean && result is { Scalar: null, Series.Rows.Count: 0 })
+            standardOutput.WriteLine($"{name}: 0 values output.");
+        else
+            ReportValue(result, type, name);
     }
 
     private void ReportValue(NodeResult result, PortType type, string name)

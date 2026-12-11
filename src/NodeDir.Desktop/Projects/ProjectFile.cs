@@ -4,16 +4,20 @@ namespace NodeDir.Desktop;
 
 internal static class ProjectFile
 {
-    public static (WorkflowGraph Graph, ProjectOptions Options) Load(string path)
+    public static (WorkflowGraph Graph, ProjectOptions Options) Load(string path) => Load(path, out _);
+
+    public static (WorkflowGraph Graph, ProjectOptions Options) Load(string path, out bool subnetExport)
     {
         var (data, options, _) = Core.ProjectFile.Load(path);
+        subnetExport = data.IsSubnetExport;
         var graph = new WorkflowGraph();
         data.Insert(graph, default);
         return (graph, options);
     }
 
     public static GraphData Save(string path, WorkflowGraph graph, ProjectOptions options, string? pathBase = null,
-        bool preserveAlias = true) => Core.ProjectFile.Save(path, graph.CaptureData(), options, pathBase, preserveAlias);
+        bool preserveAlias = true, bool subnetExport = false) =>
+        Core.ProjectFile.Save(path, graph.CaptureData(), options, pathBase, preserveAlias, subnetExport);
 }
 
 internal static class GraphPresentation

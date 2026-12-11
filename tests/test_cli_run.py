@@ -123,6 +123,75 @@ class ProjectRunTests(unittest.TestCase):
         self.assertIn('Output: Result (node 1.2): literal  {##} $(1 + 2)=end', self.startup_cli(env, 'run', self.project,
                       '--allow-open-with', '--param', 'example-parameter=literal  {##} $(1 + 2)=end'))
 
+    def test_promoted_set_attribute_default_expands_masks_but_cli_override_is_literal(self):
+        mask = 'tag-{##}'
+        second = self.source / 'second.txt'
+        second.write_bytes(b'second contents')
+        tag = {'kind': 'input', 'parameters': {'set-default': 'true', 'default-value': mask},
+               'port': {'id': 'tag', 'label': 'Tag', 'type': 'String'}}
+        output = {'kind': 'output', 'parameters': {},
+                  'port': {'id': 'result', 'label': 'Tags', 'type': 'String'}}
+        before = self.save([node('goto', './input'), node('sort', 'System.FileName', descending='false'), tag,
+                            node('set-attribute', 'dormant', attribute='Tag', type='String'),
+                            {'kind': 'read-attribute', 'parameters': {'attribute': 'Tag', 'type': 'String'}}, output],
+                           [link(0, 1), link(1, 3), link(2, 3, 'port', 'value'), link(3, 4),
+                            link(4, 5, 'attribute', 'port')], version=4)
+        env = self.startup_environment()
+        for args, values in [((), ('tag-00', 'tag-01')), (('--param', f'tag={mask}'), (mask, mask))]:
+            with self.subTest(args=args):
+                result = self.run_cli('run', self.project, *args, env=env)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual([f'Output: Tags (node 6): {path}: {value}'
+                                  for path, value in zip((self.original, second), values)],
+                                 [line for line in result.stdout.splitlines() if line.startswith('Output: ')])
+                self.assertEqual(before, self.project.read_bytes())
+
+    def test_named_outputs_distinguish_empty_series_from_inactive_outputs(self):
+        def output(name, type_name):
+            return {'kind': 'output', 'parameters': {},
+                    'port': {'id': name.lower().replace(' ', '-'), 'label': name, 'type': type_name}}
+
+        env = self.startup_environment()
+        for exported in (False, True):
+            for active in (True, False):
+                with self.subTest(exported=exported, active=active):
+                    branch = {'kind': 'branch', 'parameters': {'condition': str(active).lower()}}
+                    nodes = [node('goto', './input'), branch, node('filter-by-extension', '.none')]
+                    links = [link(0, 1), link(1, 2, 'true')]
+                    expected = []
+
+                    def add_output(source, port, label, type_name, text):
+                        position = len(nodes)
+                        nodes.append(output(label, type_name))
+                        links.append(link(source, position, port, 'port'))
+                        expected.append(f'Output: {label} (node {"1." if exported else ""}{position + 1}): {text}')
+
+                    for type_name in ('String', 'Number', 'Boolean'):
+                        reader = len(nodes)
+                        nodes.append({'kind': 'read-attribute', 'parameters': {'attribute': 'Tag', 'type': type_name}})
+                        links.append(link(2, reader))
+                        add_output(reader, 'attribute', f'Empty {type_name}', type_name, '0 values output.')
+                    add_output(2, 'files', 'Empty Files', 'Files', '0 files output.')
+                    if not active:
+                        expected.clear()
+                    reader = len(nodes)
+                    nodes.extend([{'kind': 'read-text', 'parameters': {}}, {'kind': 'count-files', 'parameters': {}}])
+                    links.extend([link(0, reader), link(0, reader + 1)])
+                    add_output(reader, 'text', 'Text', 'String', f'{self.original}: original contents')
+                    add_output(reader + 1, 'value', 'Count', 'Number', '1')
+
+                    if exported:
+                        nodes = [{'kind': 'subnet', 'name': 'Exported', 'parameters': {},
+                                  'network': {'nodes': nodes, 'links': links}}]
+                        links = []
+                    before = self.save(nodes, links, version=4, subnetExport=exported)
+                    result = self.run_cli('run', self.project, env=env)
+                    self.assertEqual(0, result.returncode, result.stderr)
+                    self.assertEqual('', result.stderr)
+                    self.assertCountEqual(expected, [line for line in result.stdout.splitlines()
+                                                     if line.startswith('Output: ')])
+                    self.assertEqual(before, self.project.read_bytes())
+
     def test_sole_subnet_interface_respects_save_intent_and_legacy_names(self):
         private = {'kind': 'input', 'parameters': {'set-default': 'true', 'default-value': 'saved'},
                    'port': {'id': 'private', 'label': 'Private', 'type': 'String'}}

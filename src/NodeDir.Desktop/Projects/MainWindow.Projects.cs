@@ -166,9 +166,9 @@ public partial class MainWindow
 
     private static ProjectTab LoadProjectTab(string path)
     {
-        var (graph, options) = ProjectFile.Load(path);
+        var (graph, options) = ProjectFile.Load(path, out var subnetExport);
         return new ProjectTab(Path.GetFileNameWithoutExtension(path), graph)
-            { Path = path, Options = options, PreviewAuthorized = false };
+            { Path = path, Options = options, IsSubnetExport = subnetExport, PreviewAuthorized = false };
     }
 
     private ProjectTab? FindProject(string path) => _projects.FirstOrDefault(t =>
@@ -188,7 +188,7 @@ public partial class MainWindow
         {
             var dialog = new SaveFileDialog { Filter = ProjectFilter, DefaultExt = ".ndir", AddExtension = true,
                 FileName = tab.Name, OverwritePrompt = true };
-            if (dialog.ShowDialog(this) != true)
+            if (_showDestinationFileDialog(dialog) != true)
                 return false;
             path = dialog.FileName;
         }
@@ -200,7 +200,8 @@ public partial class MainWindow
                 throw new InvalidDataException("That project is already open in another tab.");
             var previousFolder = ProjectFolder(tab);
             var working = ProjectFile.Save(path, tab.Graph, tab.Options, previousFolder,
-                preserveAlias: string.Equals(path, tab.Path, StringComparison.OrdinalIgnoreCase));
+                preserveAlias: string.Equals(path, tab.Path, StringComparison.OrdinalIgnoreCase),
+                subnetExport: tab.IsSubnetExport);
             if (!string.Equals(previousFolder, Path.GetDirectoryName(path), StringComparison.OrdinalIgnoreCase))
             {
                 _applyingSavedPaths = true;
@@ -396,7 +397,8 @@ public partial class MainWindow
                     label = $"{suffix} {port.Label}";
             }
         }
-        return node with { Port = port with { Id = id, Label = label, Parameter = port.Parameter is { } p ? p with { Id = id } : null } };
+        return node with { Port = port with { Id = id, Label = label,
+            Parameter = port.Parameter is { } p ? p with { Id = id, Label = label } : null } };
     }
 
     private void DeleteSelection()
@@ -433,6 +435,7 @@ public partial class MainWindow
         public string Name { get; private set; } = name;
         public string Title => Dirty ? Name + " *" : Name;
         public string? Path { get; set; }
+        public bool IsSubnetExport { get; init; }
         public WorkflowGraph Graph { get; set; } = graph;
         public List<HistorySnapshot> Undo { get; } = [];
         public List<HistorySnapshot> Redo { get; } = [];
