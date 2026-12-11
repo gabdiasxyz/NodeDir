@@ -2,7 +2,7 @@ namespace NodeDir.Core;
 
 // A reference can read attached data only from the selection occurrence being evaluated.
 // This deliberately does not look up paths or calculate file properties.
-internal readonly record struct ExpressionRow(NodeResult Selection, int Index, int Epoch = 0)
+internal readonly record struct ExpressionRow(NodeResult Selection, int Index, int Epoch = 0, object? Generation = null)
 {
     private ExpressionRow[]? Additional { get; init; }
 
@@ -22,19 +22,20 @@ internal readonly record struct ExpressionRow(NodeResult Selection, int Index, i
 
     internal ExpressionRow? Merge(ExpressionRow other)
     {
-        if (ReferenceEquals(Selection, other.Selection) && Index == other.Index && Additional is null && other.Additional is null)
-            return this;
         var path = Selection.Files[Index];
         if (!StringComparer.Ordinal.Equals(path, other.Selection.Files[other.Index]) ||
             Selection.IsPlaceholderAt(Index) != other.Selection.IsPlaceholderAt(other.Index) ||
             !ReferenceEquals(Selection.PlaceholderAt(Index)?.Occurrence, other.Selection.PlaceholderAt(other.Index)?.Occurrence) ||
             !ReferenceEquals(Selection.FileOccurrenceAt(Index), other.Selection.FileOccurrenceAt(other.Index)))
             return null;
-        var left = Selection.FileEpochAt(Index, Epoch);
-        var right = other.Selection.FileEpochAt(other.Index, other.Epoch);
-        // Different snapshots cannot establish a shared row without consulting path state.
-        if (left != right)
+        // Generation stamps were captured by the producers. Without both stamps,
+        // retain the conservative snapshot check (including for synthetic rows).
+        if (Generation is not null && other.Generation is not null
+            ? !ReferenceEquals(Generation, other.Generation)
+            : Selection.FileEpochAt(Index, Epoch) != other.Selection.FileEpochAt(other.Index, other.Epoch))
             return null;
+        if (ReferenceEquals(Selection, other.Selection) && Index == other.Index && Additional is null && other.Additional is null)
+            return this;
         var selection = Selection;
         var index = Index;
         var additional = Additional?.ToList() ?? [];

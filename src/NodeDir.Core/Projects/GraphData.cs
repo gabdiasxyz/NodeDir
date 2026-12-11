@@ -109,7 +109,9 @@ public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
                 case GraphPorts.Input or GraphPorts.Output:
                     if (node.Network is not null || node.Name is not null || node.Port is not { } port ||
                         string.IsNullOrWhiteSpace(port.Id) || string.IsNullOrWhiteSpace(port.Label) || !Enum.IsDefined(port.Type) ||
-                        !boundaries.Add((node.Kind, port.Id)) || (port.Parameter is { } p &&
+                        !boundaries.Add((node.Kind, port.Id)) ||
+                        (port.DefaultFromPromotion && (node.Kind != GraphPorts.Input || port.Type != PortType.String)) ||
+                        (port.Parameter is { } p &&
                         (node.Kind != GraphPorts.Input || port.Type is PortType.IterationFailures || port.Type.IsFileFlow() || p.Id != port.Id || p.Type != port.Type || p.AcceptsAnyValueType ||
                          string.IsNullOrWhiteSpace(p.Label) || p.DefaultValue is null || !p.AcceptsChoiceValue(p.DefaultValue) || !p.Connectable ||
                          ((p.IsProjectPath || p.IsExecutable) && p.Type != PortType.String) ||

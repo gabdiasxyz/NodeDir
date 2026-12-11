@@ -22,6 +22,7 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
     internal IReadOnlyDictionary<string, ParameterReferences.Part[]> StringTemplates { get; init; } = new Dictionary<string, ParameterReferences.Part[]>();
     internal IReadOnlyDictionary<string, ParameterReferences.RowTemplate> RowTemplates { get; init; } = new Dictionary<string, ParameterReferences.RowTemplate>();
     internal int FileSelectionEpoch { get; init; }
+    internal Func<string, int, object?>? FileGeneration { get; init; }
     internal Func<string, string>? FileKey { get; init; }
     internal Func<string, int, bool>? IsPreviewTreeEmpty { get; init; }
     internal int CurrentEpoch { get; init; }

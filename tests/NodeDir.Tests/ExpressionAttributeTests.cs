@@ -128,6 +128,86 @@ public sealed class ExpressionAttributeTests : IDisposable
             }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SavedCompareMatchesTheSameRowAcrossAnIndependentRename(bool conflicting)
+    {
+        var input = MakeFile("input", "a.txt", "alpha");
+        var side = MakeFile("other", "side.txt", "side data");
+        var renamed = Path.Combine(Folder, "other", "renamed.txt");
+        var graph = Save([Source("input"), Set("Tag", "marked"), Node("read-text"),
+            Source("other"), Node("rename", ("value", "^side$"), ("replacement", "renamed")),
+            Source("input"), Set("Tag", conflicting ? "different" : "marked"), Node("read-text"),
+            Node("compare", ("type", "String"), ("value", "alpha"), ("right", "alpha"),
+                ("condition", "[Tag] = 'marked' and [InputA] = [InputB]"))],
+            [Files(0, 1), Files(1, 2), Files(3, 4), Files(5, 6), Files(6, 7),
+                new(2, 8, "text", "value"), new(7, 8, "text", "right")]);
+
+        Check(WorkflowRunner.Preview(graph, Folder, Folder));
+        Assert.Equal("side data", File.ReadAllText(side));
+        Assert.False(File.Exists(renamed));
+        Check(WorkflowRunner.Run(graph, Folder, Folder));
+        Assert.False(File.Exists(side));
+        Assert.Equal("side data", File.ReadAllText(renamed));
+        Assert.Equal("alpha", File.ReadAllText(input));
+
+        void Check(IReadOnlyDictionary<int, NodeResult> results)
+        {
+            Assert.Equal(renamed, Assert.Single(results[4].Files));
+            Assert.Equal("alpha", Assert.Single(results[2].Ports["text"].Series!.Rows).Value);
+            Assert.Equal("alpha", Assert.Single(results[7].Ports["text"].Series!.Rows).Value);
+            if (conflicting)
+            {
+                Assert.Null(results[8].Series);
+                Assert.Contains("Conflicting attached values for [Tag]", results[8].Error);
+            }
+            else
+            {
+                Assert.Null(results[8].Error);
+                Assert.Equal(true, Assert.Single(results[8].Series!.Rows).Value);
+            }
+        }
+    }
+
+    [Fact]
+    public void SavedCompareDoesNotMergeRowsBeforeAndAfterSamePathReplacement()
+    {
+        var original = MakeFile("input", "a.txt", "original");
+        var replacement = MakeFile("input", "b.txt", "replacement");
+        var moved = Path.Combine(Folder, "input", "moved.txt");
+        var graph = Save([Node("select-files", ("value", "input/a.txt")), Set("Tag", "marked"),
+            Node("read-attribute", ("attribute", "Tag"), ("type", "String")),
+            Node("rename", ("value", "^a$"), ("replacement", "moved")),
+            Node("select-files", ("value", "input/b.txt")), Node("rename", ("value", "^b$"), ("replacement", "a")),
+            Set("Tag", "marked"), Node("read-attribute", ("attribute", "Tag"), ("type", "String")),
+            Node("compare", ("type", "String"), ("value", "marked"), ("right", "marked"),
+                ("condition", "[Tag] = 'marked' and [InputA] = [InputB]"))],
+            [Files(0, 1), Files(1, 2), Files(0, 3), Files(4, 5), Files(5, 6), Files(6, 7),
+                new(2, 8, "attribute", "value"), new(7, 8, "attribute", "right")]);
+
+        Check(WorkflowRunner.Preview(graph, Folder, Folder));
+        Assert.Equal("original", File.ReadAllText(original));
+        Assert.Equal("replacement", File.ReadAllText(replacement));
+        Assert.False(File.Exists(moved));
+        Check(WorkflowRunner.Run(graph, Folder, Folder));
+        Assert.Equal("original", File.ReadAllText(moved));
+        Assert.Equal("replacement", File.ReadAllText(original));
+        Assert.False(File.Exists(replacement));
+
+        void Check(IReadOnlyDictionary<int, NodeResult> results)
+        {
+            foreach (var reader in new[] { 2, 7 })
+            {
+                var row = Assert.Single(results[reader].Ports["attribute"].Series!.Rows);
+                Assert.Equal(original, row.SourcePath);
+                Assert.Equal("marked", row.Value);
+            }
+            Assert.Null(results[8].Series);
+            Assert.Contains("unambiguous file row", results[8].Error);
+        }
+    }
+
     [Fact]
     public void SavedGenericTemplatesUseTheActualRowAcrossFilesAndValueSeries()
     {

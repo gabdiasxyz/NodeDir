@@ -66,17 +66,27 @@ internal sealed partial class WorkflowEvaluation
             var data = _data;
             var inputs = _inputs;
             var values = data.ParameterValues;
-            bool IsPromotedLiteral(string id) => (data.Definition.RowSequenceExpressions?.Contains(id) == true || data.Node.Kind == "rename" ||
-                (data.Node.Kind, id) is ("copy" or "set-attribute", "value") or (CompareNode.Id, ValueOperation.Left or ValueOperation.Right)) &&
-                inputs.TryGetValue(id, out var signal) && signal.AuthoredInputDefault;
-            if (data.Definition.Parameters.Any(parameter => IsPromotedLiteral(parameter.Id)))
+            HashSet<string>? authored = null;
+            foreach (var parameter in data.Definition.Parameters)
+                if (inputs.TryGetValue(parameter.Id, out var signal) && signal.DefaultSource != InputDefaultSource.None &&
+                    (FormatsLegacyInputDefault(parameter.Id) ||
+                     signal.DefaultSource == InputDefaultSource.PromotedField && values.FormatsInputDefault(parameter)))
+                    (authored ??= []).Add(parameter.Id);
+
+            // Older saves did not distinguish a promoted field from a manually entered
+            // Input default. Preserve the receiving fields that already interpreted both.
+            bool FormatsLegacyInputDefault(string id) => data.Definition.RowSequenceExpressions?.Contains(id) == true ||
+                data.Node.Kind == "rename" || (data.Node.Kind, id) is
+                    ("copy" or "set-attribute", "value") or (CompareNode.Id, ValueOperation.Left or ValueOperation.Right);
+
+            bool IsAuthored(string id) => authored?.Contains(id) == true;
+            if (authored is not null)
             {
                 // Root promotion moves a saved field's text to Input. Resolve it in the
                 // receiving field's grammar and reference scope, not as an ordinal-zero scalar.
                 var parameters = new Dictionary<string, string>(data.Node.Parameters);
-                foreach (var parameter in data.Definition.Parameters)
-                    if (IsPromotedLiteral(parameter.Id))
-                        parameters[parameter.Id] = _parameters[parameter.Id];
+                foreach (var id in authored)
+                    parameters[id] = _parameters[id];
                 values = new(data.Node with { Parameters = parameters }, data.Definition.Parameters);
             }
             foreach (var parameter in data.Definition.Parameters)
@@ -85,7 +95,7 @@ internal sealed partial class WorkflowEvaluation
                     data.ReferencedParameters?.Contains(parameter.Id) == false)
                     continue;
                 var replacementField = values.Syntax(parameter.Id) is ParameterReferences.Grammar.RenameReplacement or ParameterReferences.Grammar.RegexReplacement;
-                if (inputs.TryGetValue(parameter.Id, out var input) && !IsPromotedLiteral(parameter.Id))
+                if (inputs.TryGetValue(parameter.Id, out var input) && !IsAuthored(parameter.Id))
                 {
                     if (_seriesInputs.ContainsKey(parameter.Id) || _rowTemplates.ContainsKey(parameter.Id))
                         continue;
@@ -95,7 +105,7 @@ internal sealed partial class WorkflowEvaluation
                         templates.Add(parameter.Id, ParameterReferences.Opaque(_parameters[parameter.Id]));
                     continue;
                 }
-                var parts = values.Resolve(parameter.Id, id => !IsPromotedLiteral(id) && inputs.TryGetValue(id, out var signal)
+                var parts = values.Resolve(parameter.Id, id => !IsAuthored(id) && inputs.TryGetValue(id, out var signal)
                     ? ReferenceParts(data, id, signal, data.Definition.RowSequenceExpressions?.Contains(parameter.Id) == true) : null);
                 if (ParameterReferences.HasRows(parts) && data.Definition.FileRowTemplates?.Contains(parameter.Id) == true)
                 {

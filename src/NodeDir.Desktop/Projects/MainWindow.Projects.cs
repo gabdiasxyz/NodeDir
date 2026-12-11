@@ -408,7 +408,7 @@ public partial class MainWindow
             node.Port is { Parameter: { } parameter } port && !wiredDefaults.Contains(port.Id) &&
             node.Parameters.GetValueOrDefault(InputNode.SetDefault) != "true" &&
             string.IsNullOrEmpty(node.Parameters.GetValueOrDefault(InputNode.DefaultValue))
-                ? node with { Port = port with { Parameter = null }, Parameters = new(node.Parameters)
+                ? node with { Port = port with { Parameter = null, DefaultFromPromotion = port.Type == PortType.String }, Parameters = new(node.Parameters)
                     { [InputNode.SetDefault] = "true", [InputNode.DefaultValue] = parameter.DefaultValue } }
                 : node).ToArray() };
         var converted = Core.ProjectFile.ConvertClipboardRootFolders(wrapper, inherited);

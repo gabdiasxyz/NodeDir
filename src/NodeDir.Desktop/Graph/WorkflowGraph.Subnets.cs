@@ -74,7 +74,8 @@ public sealed partial class WorkflowGraph
         if (Depth == 0 && kind == GraphPorts.Input)
             ProjectParameterNames.Add(InputNames(), label);
         var port = new BoundaryPort(Depth == 0 ? NewPortId() : parameter?.Id ?? NewPortId(), label, type,
-            Depth == 0 ? null : parameter);
+            Depth == 0 ? null : parameter)
+        { DefaultFromPromotion = Depth == 0 && parameter is not null && type == PortType.String };
         Dictionary<string, string> settings = new();
         if (Depth == 0 && parameter is not null)
             settings[InputNode.DefaultValue] = parameter.DefaultValue;

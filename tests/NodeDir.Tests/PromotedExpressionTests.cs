@@ -218,6 +218,198 @@ public sealed class PromotedExpressionTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("direct", true)]
+    [InlineData("root", true)]
+    [InlineData("nested", true)]
+    [InlineData("wired", false)]
+    [InlineData("cli", false)]
+    [InlineData("wired-default", false)]
+    public void SavedContainsRoutesFilesUsingTheSelectedSearchTemplate(string source, bool authored)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(_folder, "input")).FullName;
+        var a = Path.Combine(folder, "a.txt");
+        var b = Path.Combine(folder, "b.txt");
+        File.WriteAllText(a, "alpha");
+        File.WriteAllText(b, "beta");
+        const string expression = "$([Tag])";
+        var contains = Node("contains", ("search", source == "direct" ? expression : "dormant"));
+        var nodes = new List<SavedNode> { Node("goto", ("value", "input")), SetAttribute("Tag", "alpha"), Node("read-text"), contains,
+            Node("split", ("value", "")), Node("copy", ("value", "matched")), Node("copy", ("value", "unmatched")) };
+        var links = new List<SavedLink> { new(0, 1, "files", "files"), new(1, 2, "files", "files"), new(1, 4, "files", "files"),
+            new(4, 5, "matched", "files"), new(4, 6, "unmatched", "files") };
+        if (source == "nested")
+        {
+            nodes[3] = Node("subnet", ("query", expression)) with { Name = "Nested Contains", Network = new([
+                Input("text", PortType.String), Promoted("query"), contains, Output("matches", PortType.Boolean)],
+                [new(0, 2, "port", "value"), new(1, 2, "port", "search"), new(2, 3, "value", "port")]) };
+            links.AddRange([new(2, 3, "text", "text"), new(3, 4, "matches", "condition")]);
+        }
+        else
+        {
+            links.AddRange([new(2, 3, "text", "value"), new(3, 4, "value", "condition")]);
+            AddSelector(source, "search", expression, 3, nodes, links);
+        }
+        var graph = RoundTrip([.. nodes], [.. links]);
+        if (source == "cli") Override(graph, 7, expression);
+
+        var preview = WorkflowRunner.Preview(graph, _folder, _folder);
+        Check(preview);
+        Assert.False(Directory.Exists(Path.Combine(_folder, "matched")));
+        Assert.False(Directory.Exists(Path.Combine(_folder, "unmatched")));
+        Check(WorkflowRunner.Run(graph, _folder, _folder));
+        var copiedA = Path.Combine(_folder, authored ? "matched" : "unmatched", "a.txt");
+        Assert.Equal("alpha", File.ReadAllText(copiedA));
+        Assert.False(File.Exists(Path.Combine(_folder, authored ? "unmatched" : "matched", "a.txt")));
+        Assert.Equal("beta", File.ReadAllText(Path.Combine(_folder, "unmatched", "b.txt")));
+        Assert.Equal("alpha", File.ReadAllText(a));
+        Assert.Equal("beta", File.ReadAllText(b));
+
+        void Check(IReadOnlyDictionary<int, NodeResult> results)
+        {
+            var predicate = source == "nested" ? results[3].Ports["matches"] : results[3];
+            Assert.Null(predicate.Error);
+            Assert.Equal(new IComparable?[] { authored, false }, predicate.Series!.Rows.Select(row => row.Value));
+            Assert.Null(results[4].Error);
+            Assert.Equal(authored ? new[] { a } : [], results[4].Files);
+            Assert.Equal(authored ? new[] { b } : [a, b], results[4].Ports["unmatched"].Files);
+            Assert.Equal(authored ? 1 : 2, results[6].Effect?.Succeeded);
+            if (authored) Assert.Equal(1, results[5].Effect?.Succeeded);
+        }
+    }
+
+    [Theory]
+    [InlineData("direct", true)]
+    [InlineData("root", true)]
+    [InlineData("nested", true)]
+    [InlineData("wired", false)]
+    [InlineData("cli", false)]
+    public void SavedExtractJsonFieldSelectsTheKeyBeforeRenaming(string source, bool authored)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(_folder, "input")).FullName;
+        const string first = """{"first":"red","$([Pick])":"decoy-a"}""";
+        const string second = """{"second":"blue","$([Pick])":"decoy-b"}""";
+        File.WriteAllText(Path.Combine(folder, "a.json"), first);
+        File.WriteAllText(Path.Combine(folder, "b.json"), second);
+        const string expression = "$([Pick])";
+        var extract = Node("extract-json-field", ("field", source == "direct" ? expression : "dormant"), ("attribute", "Name"));
+        var nodes = new List<SavedNode> { Node("goto", ("value", "input")), SetAttribute("Pick", "$(if([Row Index] = 0, 'first', 'second'))"),
+            extract, Node("rename", ("value", "^.+$"), ("replacement", "$([Name])")) };
+        var links = new List<SavedLink> { new(0, 1, "files", "files") };
+        ConfigureFileSelector(source, "field", expression, 2, nodes, links);
+        links.Add(new(2, 3, "files", "files"));
+        var graph = RoundTrip([.. nodes], [.. links]);
+        if (source == "cli") Override(graph, 4, expression);
+        var names = authored ? new[] { "red.json", "blue.json" } : ["decoy-a.json", "decoy-b.json"];
+
+        Check(WorkflowRunner.Preview(graph, _folder, _folder));
+        Assert.Equal(new[] { "a.json", "b.json" }, Inventory(folder));
+        Assert.Equal(first, File.ReadAllText(Path.Combine(folder, "a.json")));
+        Assert.Equal(second, File.ReadAllText(Path.Combine(folder, "b.json")));
+        Check(WorkflowRunner.Run(graph, _folder, _folder));
+        Assert.Equal(names.Order(), Inventory(folder));
+        Assert.Equal(first, File.ReadAllText(Path.Combine(folder, names[0])));
+        Assert.Equal(second, File.ReadAllText(Path.Combine(folder, names[1])));
+
+        void Check(IReadOnlyDictionary<int, NodeResult> results)
+        {
+            var extraction = source == "nested" ? results[2].Children![2] : results[2];
+            Assert.Null(extraction.Error);
+            Assert.Empty(extraction.Effect!.Diagnostics);
+            Assert.Equal(2, extraction.Effect.Succeeded);
+            Assert.Null(results[3].Error);
+            Assert.Empty(results[3].Effect!.Diagnostics);
+            Assert.Equal(names, results[3].Files.Select(Path.GetFileName));
+        }
+    }
+
+    [Theory]
+    [InlineData("direct", true)]
+    [InlineData("root", true)]
+    [InlineData("nested", true)]
+    [InlineData("wired", false)]
+    [InlineData("cli", false)]
+    public void SavedReadAttributeUsesEachRowsSelectedName(string source, bool authored)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(_folder, "input")).FullName;
+        File.WriteAllText(Path.Combine(folder, "a.txt"), "one");
+        File.WriteAllText(Path.Combine(folder, "b.txt"), "two");
+        const string expression = "$([Pick])";
+        var reader = Node("read-attribute", ("attribute", source == "direct" ? expression : "dormant"));
+        var nodes = new List<SavedNode> { Node("goto", ("value", "input")), SetAttribute("First", "red"), SetAttribute("Second", "blue"),
+            SetAttribute("Pick", "$(if([Row Index] = 0, 'First', 'Second'))"), reader };
+        var links = new List<SavedLink> { new(0, 1, "files", "files"), new(1, 2, "files", "files"), new(2, 3, "files", "files") };
+        ConfigureFileSelector(source, "attribute", expression, 4, nodes, links);
+        var graph = RoundTrip([.. nodes], [.. links]);
+        if (source == "cli") Override(graph, 5, expression);
+        foreach (var results in new[] { WorkflowRunner.Preview(graph, _folder, _folder), WorkflowRunner.Run(graph, _folder, _folder) })
+        {
+            var read = source == "nested" ? results[4].Children![2] : results[4];
+            Assert.Null(read.Error);
+            var attribute = read.Ports["attribute"];
+            Assert.Null(attribute.Error);
+            Assert.Equal(new[] { "a.txt", "b.txt" }, attribute.Series!.Rows.Select(row => Path.GetFileName(row.SourcePath)));
+            Assert.Equal(authored ? new IComparable?[] { "red", "blue" } : [null, null], attribute.Series.Rows.Select(row => row.Value));
+        }
+    }
+
+    [Fact]
+    public void SavedRootDefaultsPreserveLiteralContentsAndDistinctPathGrammars()
+    {
+        const string literalFolder = "input-{#}-$(2+3)";
+        const string copyFolder = "copy-{##}-$(2+3)";
+        const string contents = "$(2+3) {##}";
+        var input = Directory.CreateDirectory(Path.Combine(_folder, literalFolder)).FullName;
+        File.WriteAllText(Path.Combine(input, "a.txt"), "one");
+        File.WriteAllText(Path.Combine(input, "b.txt"), "two");
+        var decoy = Directory.CreateDirectory(Path.Combine(_folder, "input-0-5")).FullName;
+        File.WriteAllText(Path.Combine(decoy, "a.txt"), "decoy");
+        var graph = RoundTrip([RootDefault("input-folder", literalFolder, promoted: true), Node("goto"),
+            RootDefault("copy-folder", copyFolder, promoted: true), Node("copy"),
+            RootDefault("contents", contents, promoted: true), Node("write-text-file", ("value", "literal.txt"))],
+            [new(0, 1, "port", "value"), new(1, 3, "files", "files"), new(2, 3, "port", "value"), new(4, 5, "port", "contents")]);
+        var expected = new[] { Path.Combine(_folder, "copy-00-$(2+3)", "a.txt"), Path.Combine(_folder, "copy-01-$(2+3)", "b.txt") };
+        var written = Path.Combine(_folder, "literal.txt");
+        var preview = WorkflowRunner.Preview(graph, _folder, _folder);
+        Assert.Equal(expected, preview[3].Files);
+        Assert.Equal(written, Assert.Single(preview[5].Files));
+        Assert.All(expected.Append(written), path => Assert.False(File.Exists(path)));
+        var run = WorkflowRunner.Run(graph, _folder, _folder);
+        Assert.Equal(expected, run[3].Files);
+        Assert.Equal(new[] { "one", "two" }, expected.Select(File.ReadAllText));
+        Assert.Equal(contents, File.ReadAllText(written));
+        Assert.Equal(new[] { "copy-00-$(2+3)", "copy-01-$(2+3)", "input-0-5", literalFolder }.Order(),
+            Directory.EnumerateDirectories(_folder).Select(Path.GetFileName).Order());
+    }
+
+    private static void ConfigureFileSelector(string source, string field, string expression, int index, List<SavedNode> nodes, List<SavedLink> links)
+    {
+        links.Add(new(index - 1, index, "files", "files"));
+        if (source == "nested")
+            nodes[index] = Node("subnet", ("selector", expression)) with { Name = "Nested File Selector", Network = new([
+                Input("files", PortType.Files), Promoted("selector"), nodes[index], Output("files", PortType.Files)],
+                [new(0, 2, "port", "files"), new(1, 2, "port", field), new(2, 3, "files", "port")]) };
+        else AddSelector(source, field, expression, index, nodes, links);
+    }
+
+    private static void AddSelector(string source, string field, string expression, int index, List<SavedNode> nodes, List<SavedLink> links)
+    {
+        if (source == "direct") return;
+        links.Add(new(nodes.Count, index, source == "wired" ? "value" : "port", field));
+        if (source == "wired-default")
+        {
+            links.Add(new(nodes.Count + 1, nodes.Count, "port", "default-value"));
+            nodes.Add(RootDefault("selector", "dormant", promoted: true));
+            nodes.Add(RootDefault("data", expression, promoted: true));
+            return;
+        }
+        nodes.Add(source == "wired" ? Node("build-string", ("value", "$" + expression)) : RootDefault("selector", expression, promoted: true));
+    }
+
+    private static string?[] Inventory(string folder) => Directory.EnumerateFiles(folder).Select(Path.GetFileName).Order().ToArray();
+    private static SavedNode SetAttribute(string name, string value) => Node("set-attribute", ("attribute", name), ("value", value));
+    private static SavedNode Input(string id, PortType type) => Node("input") with { Port = new(id, id, type) };
+
     private GraphData RegexGraph(string source, string pattern, string replacement)
     {
         var input = Directory.CreateDirectory(Path.Combine(_folder, "input"));
@@ -273,11 +465,18 @@ public sealed class PromotedExpressionTests : IDisposable
         graph.Nodes[index] = node with { CliInput = ProjectInputs.Parse(node.Port!, value, _folder, cli: true) };
     }
 
-    private static SavedNode Node(string kind, params (string Id, string Value)[] parameters) =>
-        new(kind, 0, 0, parameters.ToDictionary(parameter => parameter.Id, parameter => parameter.Value));
+    private static SavedNode Node(string kind, params (string Id, string Value)[] parameters)
+    {
+        var values = parameters.ToDictionary(parameter => parameter.Id, parameter => parameter.Value);
+        if (NodeRegistry.Contains(kind))
+            foreach (var field in NodeRegistry.Get(kind).Parameters.Where(field => !field.Optional))
+                values.TryAdd(field.Id, field.DefaultValue);
+        return new(kind, 0, 0, values);
+    }
 
-    private static SavedNode RootDefault(string id, string value) => Node("input", ("set-default", "true"), ("default-value", value)) with
-    { Port = new(id, id, PortType.String) };
+    private static SavedNode RootDefault(string id, string value, bool promoted = false) =>
+        Node("input", ("set-default", "true"), ("default-value", value)) with
+        { Port = new(id, id, PortType.String) { DefaultFromPromotion = promoted } };
 
     private static SavedNode Promoted(string id) => Node("input") with { Port = new(id, id, PortType.String, new(id, id, PortType.String, "")) };
 

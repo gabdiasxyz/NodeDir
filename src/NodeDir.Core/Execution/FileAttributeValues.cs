@@ -40,6 +40,8 @@ internal static class FileAttributeValues
         try
         {
             var rows = new ValueRow[result.Files.Count];
+            var generations = new object?[rows.Length];
+            var epoch = context.FileSelectionEpoch;
             for (var i = 0; i < rows.Length; i++)
             {
                 context.CancellationToken.ThrowIfCancellationRequested();
@@ -49,9 +51,11 @@ internal static class FileAttributeValues
                     PlaceholderOccurrence = result.PlaceholderAt(i)?.Occurrence, FileOccurrence = result.FileOccurrenceAt(i),
                     FileEpoch = result.FileEpochs?[i]
                 };
+                // Do not resolve a key for a synthetic or unreadable source row.
+                if (!rows[i].IsPlaceholder && rows[i].Value is not null)
+                    generations[i] = context.FileGeneration?.Invoke(rows[i].SourcePath, rows[i].FileEpoch ?? epoch);
             }
-            var epoch = context.FileSelectionEpoch;
-            attribute = new([]) { Series = new(name, rows) { SourceEpoch = epoch, ExpressionRows = i => new(result, i, epoch) } };
+            attribute = new([]) { Series = new(name, rows) { SourceEpoch = epoch, ExpressionRows = i => new(result, i, epoch, generations[i]) } };
         }
         catch (Exception error) when (error is FormatException or ArithmeticException)
         {

@@ -578,24 +578,32 @@ public sealed class ProjectTests
         }
     });
 
-    [Fact]
-    public Task PastingAPromotedInputAtRootKeepsItsEnabledLocalDefaultAfterSave() => RunOnSta(() =>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task PastingAPromotedInputAtRootPreservesTheSelectedDefaultSyntaxAfterSave(bool useLocalDefault) => RunOnSta(() =>
     {
         var fixture = Directory.CreateTempSubdirectory("clipboard-local-default-");
         var source = Path.Combine(fixture.FullName, "export.ndir");
         var target = Path.Combine(fixture.FullName, "root.ndir");
         var window = CreateProjectTestWindow(fixture, target);
         const string local = "Local literal {##} $(2+3)";
+        const string parent = "Parent template {##} $(2+3)";
+        var expected = useLocalDefault ? local : "Parent template 00 5";
         try
         {
-            var (root, subnet) = CreateGreetingSubnet();
+            var (_, subnet) = CreateGreetingSubnet();
             var originalInput = subnet.Network!.Nodes.Single(node => node.Definition.Id == GraphPorts.Input);
-            originalInput.Fields.Single(field => field.Definition.Id == "set-default").Value = "true";
-            originalInput.Fields.Single(field => field.Definition.Id == "default-value").Value = local;
+            subnet.Fields.Single().Value = parent;
+            if (useLocalDefault)
+            {
+                originalInput.Fields.Single(field => field.Definition.Id == "set-default").Value = "true";
+                originalInput.Fields.Single(field => field.Definition.Id == "default-value").Value = local;
+            }
             MainWindow.ExportSubnet(source, subnet, fixture.FullName);
             var original = File.ReadAllBytes(source);
             var exported = ProjectFile.Load(source).Graph;
-            Assert.Equal(local, exported.CaptureRun(fixture.FullName, default, fixture.FullName)()[Assert.Single(exported.Nodes)].Scalar);
+            Assert.Equal(expected, exported.CaptureRun(fixture.FullName, default, fixture.FullName)()[Assert.Single(exported.Nodes)].Scalar);
 
             window.OpenProject(source);
             EnterProjectSubnet(window, Assert.Single(CurrentCanvas(window).Nodes));
@@ -613,12 +621,35 @@ public sealed class ProjectTests
             Assert.NotEqual(originalInput.Boundary!.Id, input.Boundary.Id);
             Assert.Null(input.Boundary.Parameter);
             Assert.Equal("true", input.Fields.Single(field => field.Definition.Id == "set-default").Value);
-            Assert.Equal(local, input.Fields.Single(field => field.Definition.Id == "default-value").Value);
+            Assert.Equal(useLocalDefault ? local : parent, input.Fields.Single(field => field.Definition.Id == "default-value").Value);
             var output = Assert.Single(reopened.Nodes, node => node.Definition.Id == GraphPorts.Output);
-            Assert.Equal(local, reopened.CaptureRun(fixture.FullName, default, fixture.FullName)()[output].Scalar);
+            Assert.Equal(expected, reopened.CaptureRun(fixture.FullName, default, fixture.FullName)()[output].Scalar);
             Assert.Equal(original, File.ReadAllBytes(source));
         }
         finally { CloseProjectTestWindow(window); fixture.Delete(recursive: true); }
+    });
+
+    [Fact]
+    public Task RootPromotionPreservesTheReceivingTextGrammarAfterSave() => RunOnSta(() =>
+    {
+        var fixture = Directory.CreateTempSubdirectory("root-promoted-template-");
+        try
+        {
+            var path = Path.Combine(fixture.FullName, "project.ndir");
+            var graph = new WorkflowGraph();
+            var concat = graph.Add("concat");
+            var field = concat.Fields.Single(field => field.Definition.Id == "value");
+            field.Value = "Template {##} $(2+3)";
+            graph.PromoteRoot(field);
+            var input = Assert.Single(graph.Nodes, node => node.Definition.Id == GraphPorts.Input);
+            input.Fields.Single(field => field.Definition.Id == "set-default").Value = "true";
+            ProjectFile.Save(path, graph, new(AutomaticPreview: false), fixture.FullName);
+
+            var reopened = ProjectFile.Load(path).Graph;
+            var receiver = Assert.Single(reopened.Nodes, node => node.Definition.Id == "concat");
+            Assert.Equal("Template 00 5", reopened.CaptureRun(fixture.FullName, default, fixture.FullName)()[receiver].Scalar);
+        }
+        finally { fixture.Delete(recursive: true); }
     });
 
     [Theory]

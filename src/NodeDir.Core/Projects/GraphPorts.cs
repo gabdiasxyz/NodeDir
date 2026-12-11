@@ -1,6 +1,11 @@
 namespace NodeDir.Core;
 
-public sealed record BoundaryPort(string Id, string Label, PortType Type, NodeParameter? Parameter = null);
+public sealed record BoundaryPort(string Id, string Label, PortType Type, NodeParameter? Parameter = null)
+{
+    // A promoted field keeps its receiving grammar when moved into a String Input default.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool DefaultFromPromotion { get; init; }
+}
 public sealed record GraphPort(string Id, string Label, PortType Type, NodeParameter? Parameter = null,
     Func<IReadOnlyDictionary<string, string>, PortType>? ResolveType = null, bool AcceptsAnyType = false, bool AcceptsAnyValueType = false);
 

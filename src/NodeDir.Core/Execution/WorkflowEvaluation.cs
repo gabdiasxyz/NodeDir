@@ -9,9 +9,10 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
     private readonly FileEntryKeys _keys = new();
     private PathReservations? _preview;
     private Action<string>? _checkWatchDestination;
-    private readonly Dictionary<string, int> _lastChange = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, PreviewChange> _previewChanges = new(StringComparer.OrdinalIgnoreCase);
-    private sealed record PreviewChange(int Epoch, bool ChangesContents, PreviewChange? Previous);
+
+    private static readonly object InitialFileGeneration = new();
+    private readonly Dictionary<string, FileChange> _fileChanges = new(StringComparer.OrdinalIgnoreCase);
+    private sealed record FileChange(int Epoch, bool ChangesContents, FileChange? Previous);
     private readonly HashSet<string> _changedFolders = new(StringComparer.OrdinalIgnoreCase);
     private int _epoch;
     private bool _deferredMutation;
@@ -43,7 +44,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         if (previewTriggers.Length > 0)
             return PreviewWatchEvents(graph, plan, previewTriggers, hasRouting, watchPaths!);
         var results = conditional || graph.HasLoops ? RunConditional(new(plan, watchNode: watch?.Node)) : Run(plan, new Dictionary<string, Signal>()).Results;
-        if (execute && _lastChange.Count > 0)
+        if (execute && _fileChanges.Count > 0)
             RunReport.ProjectNamedFileGroups(graph, results, IsCurrent);
         return results;
     }
@@ -375,7 +376,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         void Push(int node) => pending.Push(new(node));
 
         void Complete(Settings data, NodeResult result, int epoch, Dictionary<string, Signal>? outputs = null, MutationAncestry? ancestry = null,
-            ParameterReferences.Part[]? template = null, bool scalarRenderFailed = false, bool authoredInputDefault = false)
+            ParameterReferences.Part[]? template = null, bool scalarRenderFailed = false, InputDefaultSource defaultSource = InputDefaultSource.None)
         {
             var frame = pending.Pop();
             results.Add(frame.Node, scalarRenderFailed ? result with { Error = null } : result);
@@ -385,7 +386,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                 var ordinary = i == 0 ? result : result.Ports.GetValueOrDefault(port.Id) ?? new NodeResult([], result.Error, result.Warning)
                 { PreviewDeferred = result.PreviewDeferred };
                 values.Add((frame.Node, port.Id), outputs?.GetValueOrDefault(port.Id) ?? new(ordinary.WithoutNotice().WithoutPreviewEffects(), epoch,
-                    ancestry, template, scalarRenderFailed, authoredInputDefault));
+                    ancestry, template, scalarRenderFailed, defaultSource));
             }
         }
 
@@ -399,7 +400,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                     (node.Parameters.GetValueOrDefault(InputNode.SetDefault) == "true" ? InputLiteral(node)
                         : external.GetValueOrDefault(id) ?? RequiredInput(node));
                 Complete(data, signal.Result.AsSelection(), signal.Epoch, ancestry: signal.Ancestry, template: signal.Template,
-                    scalarRenderFailed: signal.ScalarRenderFailed, authoredInputDefault: signal.AuthoredInputDefault);
+                    scalarRenderFailed: signal.ScalarRenderFailed, defaultSource: signal.DefaultSource);
                 return;
             }
             if (node.Kind == GraphPorts.Output)
@@ -429,7 +430,11 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
     }
 
     private Signal InputLiteral(SavedNode node) => ParseInputLiteral(node.Port!,
-        node.Parameters.GetValueOrDefault(InputNode.DefaultValue, "")) with { AuthoredInputDefault = node.Port!.Type == PortType.String };
+        node.Parameters.GetValueOrDefault(InputNode.DefaultValue, "")) with
+    {
+        DefaultSource = node.Port!.Type != PortType.String ? InputDefaultSource.None :
+            node.Port.DefaultFromPromotion ? InputDefaultSource.PromotedField : InputDefaultSource.LocalLiteral
+    };
 
     private static Signal RequiredInput(SavedNode node) => new(new([], $"Input '{node.Port!.Label}' requires a value."), 0);
 
@@ -528,6 +533,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                 StringTemplates = templates,
                 RowTemplates = bindings.RowTemplates,
                 FileSelectionEpoch = file?.Epoch ?? _epoch,
+                FileGeneration = FileGenerationAt,
                 CurrentEpoch = _epoch,
                 IsCurrentAtEpoch = IsCurrent,
                 IsVisibleAtEpoch = observe ? isCurrent : null,
@@ -568,11 +574,10 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                 foreach (var path in result.InvalidatedPaths)
                 {
                     var key = _keys.GetKey(path);
-                    if (_lastChange.GetValueOrDefault(key) == _epoch)
+                    var previous = _fileChanges.GetValueOrDefault(key);
+                    if (previous?.Epoch == _epoch)
                         continue;
-                    if (!execute)
-                        _previewChanges[key] = new(_epoch, _preview!.HasPlannedContentChange(key), _previewChanges.GetValueOrDefault(key));
-                    _lastChange[key] = _epoch;
+                    _fileChanges[key] = new(_epoch, !execute && _preview!.HasPlannedContentChange(key), previous);
                 }
             }
             if (!execute && result.Effect is not null)
@@ -615,15 +620,15 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         {
             if (after >= through)
                 return false;
-            for (var change = _previewChanges.GetValueOrDefault(_keys.GetKey(path)); change is not null && change.Epoch > after; change = change.Previous)
+            for (var change = _fileChanges.GetValueOrDefault(_keys.GetKey(path)); change is not null && change.Epoch > after; change = change.Previous)
                 if (change.Epoch <= through)
                     return true;
             return false;
         }
 
-        PreviewChange? LatestObservedChange(string path, int after = 0)
+        FileChange? LatestObservedChange(string path, int after = 0)
         {
-            if (ancestry is null || _previewChanges.GetValueOrDefault(_keys.GetKey(path)) is not { } change || change.Epoch <= after)
+            if (ancestry is null || _fileChanges.GetValueOrDefault(_keys.GetKey(path)) is not { } change || change.Epoch <= after)
                 return null;
             ancestorEpochs ??= ancestry.CollectEpochs();
             for (; change is not null && change.Epoch > after; change = change.Previous)
@@ -642,7 +647,18 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             ? "Some selected files were already renamed by an earlier node." : null };
     }
 
-    private bool IsCurrent(string file, int epoch) => _lastChange.GetValueOrDefault(_keys.GetKey(file)) <= epoch;
+    private bool IsCurrent(string file, int epoch) => (_fileChanges.GetValueOrDefault(_keys.GetKey(file))?.Epoch ?? 0) <= epoch;
+
+    private object FileGenerationAt(string path, int epoch)
+    {
+        if (_fileChanges.Count == 0)
+            return InitialFileGeneration;
+        // A still-visible Preview row can precede a later mutation on a sibling branch.
+        var change = _fileChanges.GetValueOrDefault(_keys.GetKey(path));
+        while (change is not null && change.Epoch > epoch)
+            change = change.Previous;
+        return change ?? InitialFileGeneration;
+    }
 
     private IReadOnlyList<string> ReadPreviewFolder(string folder)
     {
@@ -730,7 +746,8 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         }
     }
     private sealed record Signal(NodeResult Result, int Epoch, MutationAncestry? Ancestry = null,
-        ParameterReferences.Part[]? Template = null, bool ScalarRenderFailed = false, bool AuthoredInputDefault = false);
+        ParameterReferences.Part[]? Template = null, bool ScalarRenderFailed = false, InputDefaultSource DefaultSource = InputDefaultSource.None);
+    private enum InputDefaultSource { None, LocalLiteral, PromotedField }
 
     // Follow the signals actually consumed, including across subnet ports and active routes.
     // This is separate from row epochs and the shared filesystem state used by every writer.

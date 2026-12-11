@@ -479,6 +479,15 @@ public static class ParameterReferences
         internal bool Formats(NodeParameter parameter) => parameter.Type == PortType.String && parameter.Choices is null &&
             Syntax(parameter.Id) is not (Grammar.Condition or Grammar.Literal) &&
             (node.Kind != "variable" || node.VariableType == PortType.String);
+
+        // A promoted default can stand in for an authored text field. Path wires
+        // normally carry literal operands; Copy's promoted destination already has its
+        // own mask and rebasing contract. Build String and Run Tool have separate authored
+        // templates whose wired arguments (and Run Tool's output path) stay data.
+        internal bool FormatsInputDefault(NodeParameter parameter) => Formats(parameter) &&
+            (!IsPathField(parameter.Id) || (node.Kind, parameter.Id) == ("copy", "value")) &&
+            node.Kind is not (BuildStringNode.Id or RunToolNode.Id);
+
         internal Grammar Syntax(string id) => _grammars.TryGetValue(id, out var grammar) ? grammar :
             _grammars[id] = FindSyntax(node, id);
 

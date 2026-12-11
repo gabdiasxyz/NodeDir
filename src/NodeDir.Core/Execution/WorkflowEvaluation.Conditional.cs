@@ -170,8 +170,7 @@ internal sealed partial class WorkflowEvaluation
             token.ThrowIfCancellationRequested();
             // Every simulation starts from the same disk, with no effects from its peers.
             _preview = new(_keys);
-            _lastChange.Clear();
-            _previewChanges.Clear();
+            _fileChanges.Clear();
             _changedFolders.Clear();
             _epoch = 0;
             _deferredMutation = false;
@@ -869,7 +868,7 @@ internal sealed partial class WorkflowEvaluation
                     yield return fallback;
                     Complete(fallback.Signal with { Result = fallback.Signal.Result.AsSelection(),
                         Ancestry = MutationAncestry.Combine(new[] { fallback.Signal.Ancestry, toggleSignal?.Ancestry }),
-                        AuthoredInputDefault = false });
+                        DefaultSource = InputDefaultSource.None });
                 }
                 else Complete(InputLiteral(data.Node) with { Ancestry = toggleSignal?.Ancestry });
             }
@@ -1038,7 +1037,8 @@ internal sealed partial class WorkflowEvaluation
                     value = value.AsSelection();
                 scope.Values.Add((index, id), signal with { Result = value.WithoutNotice().WithoutPreviewEffects(),
                     Epoch = value.SelectionEpoch ?? signal.Epoch, Template = i == 0 ? signal.Template : null,
-                    ScalarRenderFailed = i == 0 && signal.ScalarRenderFailed, AuthoredInputDefault = i == 0 && signal.AuthoredInputDefault });
+                    ScalarRenderFailed = i == 0 && signal.ScalarRenderFailed,
+                    DefaultSource = i == 0 ? signal.DefaultSource : InputDefaultSource.None });
             }
         }
     }
@@ -1062,10 +1062,9 @@ internal sealed partial class WorkflowEvaluation
             _checkWatchDestination = _checkWatchDestination,
             _inspectingPreviewParameter = true
         };
-        foreach (var (path, epoch) in _lastChange)
-            inspection._lastChange.Add(path, epoch);
-        foreach (var (path, change) in _previewChanges)
-            inspection._previewChanges.Add(path, change);
+
+        foreach (var (path, change) in _fileChanges)
+            inspection._fileChanges.Add(path, change);
         inspection._changedFolders.UnionWith(_changedFolders);
         inspection._deferredFileChanges.UnionWith(_deferredFileChanges);
 
