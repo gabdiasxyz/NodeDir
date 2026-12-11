@@ -8,6 +8,8 @@
     <PackageReference Include="Nodify" Version="7.3.0" />
     <InternalsVisibleTo Include="NodeDir.Desktop.Tests" />
     <Resource Include="Assets\NodeDir.ico" />
+    <None Include="..\ThirdPartyNotices\NCalc-LICENSE.txt" Link="licenses\NCalc-LICENSE.txt" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\ThirdPartyNotices\NCalc.Parser-THIRD-PARTY-NOTICES.txt" Link="licenses\NCalc.Parser-THIRD-PARTY-NOTICES.txt" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <PropertyGroup>

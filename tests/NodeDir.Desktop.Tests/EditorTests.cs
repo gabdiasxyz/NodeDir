@@ -63,7 +63,7 @@ public sealed class EditorTests
             var goTo = graph.Add(NodeKind.GoTo);
             goTo.Value = "input";
             var split = graph.Add("split");
-            split.Value = "Extension == .png";
+            split.Value = "[Extension] = '.png'";
             var merge = graph.Add("file-set-operations");
             var copy = graph.Add(NodeKind.Copy);
             copy.Value = "out";
@@ -1677,6 +1677,91 @@ public sealed class EditorTests
         Assert.Equal(label, AutomationName(button));
         button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
     }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public Task AddBoundaryUsesPortTypeSelectedInDialog(bool nested, bool input) => RunOnSta(() =>
+    {
+        var scheme = VisualScheme.Presets.Single(preset => preset.Name == (nested ? "Light" : "Dark")).Scheme;
+        var window = new MainWindow(new(VisualScheme: scheme), startupArguments: []) { ShowInTaskbar = false };
+        try
+        {
+            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
+            var subnet = nested ? graph.AddSaved(SubnetTemplate.Move(), default) : null;
+            window.Show();
+            window.UpdateLayout();
+            if (subnet is not null)
+            {
+                var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+                var card = Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(subnet));
+                card.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                    { RoutedEvent = Control.MouseDoubleClickEvent });
+                graph = Assert.IsType<WorkflowGraph>(subnet.Network);
+                Assert.Same(graph, window.DataContext);
+            }
+            var previous = graph.Nodes.ToArray();
+            var label = input ? "Input" : "Output";
+            window.OpenNodePalette(new Point(80, 100));
+            Assert.IsType<TextBox>(window.FindName("NodeSearch")).Text = label;
+            var inspect = window.Dispatcher.InvokeAsync(() =>
+            {
+                var dialog = Assert.Single(window.OwnedWindows.OfType<SettingsDialog>(), item => item.IsVisible);
+                try
+                {
+                    Assert.Equal($"Add {label}", dialog.Title);
+                    var type = Assert.Single(VisualDescendants(dialog).OfType<ComboBox>());
+                    Assert.Equal(PortType.Files, type.SelectedItem);
+                    // The preset chooser uses the native control with the active scheme's item template.
+                    Assert.Same(dialog.FindResource("SchemeChoiceLabel"), type.ItemTemplate);
+                    var text = Assert.Single(VisualDescendants(type).OfType<TextBlock>(), item => item.Text == "Files");
+                    Assert.Same(dialog.FindResource("UiText"), text.Foreground);
+                    var useKeyboard = nested == input;
+                    if (useKeyboard)
+                    {
+                        WithUnmodifiedInput(() => PressNativeKey(0x09, 0x0F)); // Tab
+                        Assert.True(type.IsKeyboardFocused);
+                        WithUnmodifiedInput(() => PressNativeKey(0x73, 0x3E)); // F4
+                    }
+                    else
+                    {
+                        var toggle = Assert.Single(VisualDescendants(type).OfType<ToggleButton>());
+                        MoveMouseTo(toggle);
+                        MouseButtonInput(toggle, MouseButton.Left, pressed: true);
+                        MouseButtonInput(toggle, MouseButton.Left, pressed: false);
+                    }
+                    var popup = Assert.IsType<Popup>(type.Template.FindName("PART_Popup", type));
+                    PumpUntil(dialog.Dispatcher, () => popup.IsOpen && PresentationSource.FromVisual(popup.Child) is not null &&
+                        type.ItemContainerGenerator.ContainerFromItem(PortType.Files) is ComboBoxItem { IsHighlighted: true });
+                    if (useKeyboard)
+                    {
+                        WithUnmodifiedInput(() => PressNativeKey(0x28, 0x150)); // Down
+                        WithUnmodifiedInput(() => PressNativeKey(0x0D, 0x1C)); // Enter
+                    }
+                    else
+                    {
+                        var item = Assert.IsType<ComboBoxItem>(type.ItemContainerGenerator.ContainerFromItem(PortType.String));
+                        item.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                            { RoutedEvent = UIElement.MouseLeftButtonUpEvent, Source = item });
+                    }
+                    Assert.Equal(PortType.String, type.SelectedItem);
+                    Assert.False(type.IsDropDownOpen);
+                    dialog.PrimaryAction.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                }
+                finally { if (dialog.IsVisible) dialog.Close(); }
+            }, DispatcherPriority.ApplicationIdle);
+            ClickPaletteRow(Assert.IsType<ListBox>(window.FindName("NodeMatches")), label);
+            Assert.True(inspect.Task.IsCompleted);
+            inspect.Task.GetAwaiter().GetResult();
+            var boundary = Assert.Single(graph.Nodes.Except(previous));
+            Assert.Equal(input ? GraphPorts.Input : GraphPorts.Output, boundary.Definition.Id);
+            Assert.Equal(PortType.String, (input ? boundary.Output : boundary.Input).Type);
+            Assert.Equal(PortType.String, boundary.CaptureNode().Port?.Type);
+        }
+        finally { CloseDiscardingEdits(window); }
+    });
 
     [Fact]
     public void PaletteFoldersAssignEachNodeAndBuiltInTemplateExactlyOnce()

@@ -1,5 +1,6 @@
 {
   "version": 4,
+  "subnetExport": false,
   "options": {},
   "graph": {
     "nodes": [
@@ -10,7 +11,7 @@
             {"kind": "input", "x": 0, "y": 0, "parameters": {}, "port": {"id": "source", "label": "DOC/DOCX in", "type": "Files"}},
             {"kind": "input", "x": 0, "y": 450, "parameters": {}, "port": {"id": "destination", "label": "Output folder", "type": "String", "parameter": {"id": "destination", "label": "Output folder", "type": "String", "defaultValue": "", "isFolder": true}}},
             {"kind": "read-property", "x": 245, "y": 130, "parameters": {"value": "FileName", "attribute": "DocumentName", "type": "String", "raw-path": "true"}},
-            {"kind": "split", "x": 510, "y": 0, "parameters": {"value": "DocumentName matches (?i)\\.docx?\\z"}},
+            {"kind": "split", "x": 510, "y": 0, "parameters": {"value": "[DocumentName] like '%.doc' or [DocumentName] like '%.docx'"}},
             {"kind": "regex-replace", "x": 510, "y": 215, "parameters": {"value": "", "pattern": "(?i)\\.docx?\\z", "replacement": ".pdf"}},
             {"kind": "build-path", "x": 510, "y": 450, "parameters": {"base": "", "relative": ""}},
             {"kind": "build-string", "x": 790, "y": 230, "parameters": {"value": "{InputA}\\{InputB}", "input-a": "", "input-a-type": "String", "input-b": "", "input-b-type": "String"}},

@@ -843,7 +843,7 @@ internal sealed partial class WorkflowEvaluation
                 else Complete(InputLiteral(data.Node) with { Ancestry = toggleSignal?.Ancestry });
             }
             else if (scope.Parent is null)
-                Complete(ProjectInput(data.Node));
+                Complete(RequiredInput(data.Node));
             else
             {
                 var parent = scope.Parent.Plan.Nodes[scope.ParentIndex];

@@ -980,7 +980,7 @@ public sealed class AttributeTests : IDisposable
             var graph = new GraphData([
                 new("goto", 0, 0, new() { ["value"] = folder.FullName }),
                 new("read-attribute", 0, 0, new() { ["attribute"] = name, ["type"] = "String" }),
-                new("split", 0, 0, new() { ["value"] = $"{name} == custom" }),
+                new("split", 0, 0, new() { ["value"] = $"[{name}] == 'custom'" }),
                 new("set-attribute", 0, 0, new() { ["attribute"] = name, ["type"] = "String", ["value"] = "custom" }),
                 new("remove-attribute", 0, 0, new() { ["attribute"] = name })
             ], [new(0, 1, "files", "files"), new(0, 2, "files", "files"), new(0, 3, "files", "files"), new(3, 4, "files", "files")]);
@@ -1008,7 +1008,7 @@ public sealed class AttributeTests : IDisposable
                 new("read-property", 0, 0, new() { ["value"] = "System.FileExtension", ["attribute"] = "Extension" }),
                 new("concat", 0, 0, new() { ["value"] = "prefix", ["right"] = "" }),
                 new("set-attribute", 0, 0, new() { ["attribute"] = "Tag", ["type"] = "String", ["value"] = "default" }),
-                new("split", 0, 0, new() { ["value"] = "Tag == prefix.png" })
+                new("split", 0, 0, new() { ["value"] = "Tag == 'prefix.png'" })
             ], [new(0, 1, "files", "files"), new(0, 2, "files", "files"), new(2, 3, "attribute", "right"),
                 new(1, 4, "files", "files"), new(3, 4, "value", "value"), new(4, 5, "files", "files")]);
             var results = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName);
@@ -1067,7 +1067,7 @@ public sealed class AttributeTests : IDisposable
             Rename("^a$", "archived"), Node("goto", ("value", source)),
             copy ? Node("copy", ("value", target)) : Rename("^b$", "a"),
             Node("concat", ("value", ""), ("right", "!")), SetTag(""),
-            Node("split", ("value", "Tag == old!")), Node("remove")
+            Node("split", ("value", "Tag == 'old!'")), Node("remove")
         ], [FileLink(0, 1), FileLink(1, 2), FileLink(2, 3), FileLink(1, 4), FileLink(copy ? 5 : 0, 6),
             new(3, 7, "attribute", "value"), FileLink(6, 8), new(7, 8, "value", "value"), FileLink(8, 9),
             new(9, 10, "matched", "files")]);
@@ -1139,10 +1139,10 @@ public sealed class AttributeTests : IDisposable
 
     [Theory]
     [InlineData("value", "{#}0", new[] { "false", "10", "20" }, 0, "Invalid JSON Value")]
-    [InlineData("value", "-$(1 - {#})", new[] { "-1", "-0", "false" }, 2, "Invalid JSON Value")]
-    [InlineData("value", "$(12 / {#})", new[] { "false", "12", "6" }, 0, "divide by zero")]
-    [InlineData("field", "flag$((12 / {#}) * 0)", new[] { "false", "true", "true" }, 0, "divide by zero")]
-    [InlineData("source-attribute", "Json$((12 / {#}) * 0)", new[] { "false", "true", "true" }, 0, "divide by zero")]
+    [InlineData("value", "-$(1 - [Row Index])", new[] { "-1", "-0", "false" }, 2, "Invalid JSON Value")]
+    [InlineData("value", "$(12 / [Row Index])", new[] { "false", "12", "6" }, 0, "divide by zero")]
+    [InlineData("field", "flag$((12 / [Row Index]) * 0)", new[] { "false", "true", "true" }, 0, "divide by zero")]
+    [InlineData("source-attribute", "Json$((12 / [Row Index]) * 0)", new[] { "false", "true", "true" }, 0, "divide by zero")]
     public void SavedEditJsonFileIsolatesInvalidParameterRows(string parameter, string template, string[] expected, int failed, string diagnostic)
     {
         var files = new[] { FileIn("input", "a.json"), FileIn("input", "b.json"), FileIn("input", "c.json") };

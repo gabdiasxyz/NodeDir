@@ -42,7 +42,7 @@ public class PlaceholderParityTests
     {
         using var fixture = new Fixture();
         var real = fixture.File("input", "real.txt");
-        var graph = new GraphData([Node("goto", "input"), Node("split", "System.FileExtension == .txt"), new("remove", 0, 0, new())],
+        var graph = new GraphData([Node("goto", "input"), Node("split", "[System.FileExtension] == '.txt'"), new("remove", 0, 0, new())],
             [new(0, 1, "files", "files"), new(1, 2, "matched", "files")]);
         foreach (var result in new[] { WorkflowRunner.Preview(graph, fixture.Root, fixture.Root), WorkflowRunner.Run(graph, fixture.Root, fixture.Root) })
         {
@@ -138,7 +138,7 @@ public class PlaceholderParityTests
         Directory.CreateDirectory(Path.Combine(fixture.Root, "input"));
         var real = fixture.File("stage", "shared.txt");
         var graph = new GraphData([Node("watch-folder", "input"), Node("copy", "stage"), Node("goto", "stage"), Append(),
-            Node("copy", "backup"), Set("set-placeholder-attribute", "Tag", "sample"), Node("split", "Tag == sample"),
+            Node("copy", "backup"), Set("set-placeholder-attribute", "Tag", "sample"), Node("split", "Tag == 'sample'"),
             Append(), Rename("fresh")],
             [new(0, 1, "files", "files"), new(1, 3, "files", "files"), new(2, 3, "files", "files-b"), new(3, 4, "files", "files"),
                 new(4, 5, "copied-sources", "files"), new(5, 6, "files", "files"), new(6, 7, "matched", "files"),

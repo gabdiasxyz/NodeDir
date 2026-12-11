@@ -168,9 +168,11 @@ public static class ParameterReferences
         for (var i = 0; i < text.Length; i++)
         {
             if (expressions && text.AsSpan(i).StartsWith("$$(", StringComparison.Ordinal)) i += 2;
-                        else if (expressions && text.AsSpan(i).StartsWith("$(", StringComparison.Ordinal))
+            else if (expressions && text.AsSpan(i).StartsWith("$(", StringComparison.Ordinal))
             {
-                var (endExpression, _) = StringExpression.Parse(text, i);
+                int endExpression;
+                try { endExpression = NativeExpression.Boundary(text, i + 2, template: true) + 1; }
+                catch (FormatException) { return null; }
                 probe ??= text.ToCharArray();
                 probe[i] = '0';
                 probe.AsSpan(i + 1, endExpression - i - 1).Fill(' ');
@@ -216,7 +218,7 @@ public static class ParameterReferences
             {
                 var bound = template.Bind(row, first, (series, value) =>
                     (value.FileEpoch ?? series.SourceEpoch) == (row.FileEpoch ?? first.SourceEpoch));
-                rows[i] = row with { Value = bound is null ? null : Format(bound, number) };
+                rows[i] = row with { Value = bound is null ? null : Format(bound, number, token) };
             }
             catch (FormatException error) when (hasExpressions)
             {
@@ -339,9 +341,9 @@ public static class ParameterReferences
 
     internal static bool HasExpression(IEnumerable<Part> parts) => parts.Any(part => part.Kind == PartKind.Expression);
 
-    internal static string Format(Part[] parts, int number = 0) => new Render(number).Format(parts);
+    internal static string Format(Part[] parts, int number = 0, CancellationToken token = default) => new Render(number, token).Format(parts);
 
-    private sealed class Render(int number)
+    private sealed class Render(int number, CancellationToken token)
     {
         internal const int MaxOutput = 4 * 1024 * 1024;
         private const int MaxPrograms = 4096;
@@ -379,7 +381,7 @@ public static class ParameterReferences
             if (_computed.TryGetValue(program, out var value)) return value;
             if (_computed.Count >= MaxPrograms)
                 throw new FormatException($"String template exceeds {MaxPrograms} expressions.");
-            value = program.Expression.Evaluate(slot => Operand(program.Arguments[slot], depth + 1), program.ArgumentTypes);
+            value = program.Expression.Evaluate(slot => Operand(program.Arguments[slot], depth + 1), program.ArgumentTypes, token);
             if (_computed.Count >= MaxPrograms)
                 throw new FormatException($"String template exceeds {MaxPrograms} expressions.");
             _remaining -= value.Length;
@@ -396,8 +398,8 @@ public static class ParameterReferences
             foreach (var part in argument)
             {
                 var piece = Text(part, depth);
-                if (piece.Length > StringExpression.MaxValueLength - text.Length)
-                    throw new FormatException($"String expression value exceeds {StringExpression.MaxValueLength} characters.");
+                if (piece.Length > NativeExpression.MaxValueLength - text.Length)
+                    throw new FormatException($"String expression value exceeds {NativeExpression.MaxValueLength} characters.");
                 text.Append(piece);
             }
             return text.ToString();
@@ -413,16 +415,17 @@ public static class ParameterReferences
         internal int Next(bool sample) => sample ? _sample++ : _real++;
     }
 
-    internal static string Replace(Regex regex, string text, Part[] parts, int number = 0)
+    internal static string Replace(Regex regex, string text, Part[] parts, int number = 0, CancellationToken token = default)
     {
         if (parts.All(part => part.Kind == PartKind.Syntax)) return regex.Replace(text, Format(parts));
-        var render = new Render(number);
+        var render = new Render(number, token);
         if (!HasExpression(parts)) return regex.Replace(text, match => string.Concat(parts.Select(part => Replacement(match, part))));
         var output = new StringBuilder();
         var end = 0;
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
         for (var match = regex.Match(text); match.Success; match = match.NextMatch())
         {
+            token.ThrowIfCancellationRequested();
             // NextMatch has its own timeout; also bound the entire replacement scan.
             if (regex.MatchTimeout != Regex.InfiniteMatchTimeout && System.Diagnostics.Stopwatch.GetElapsedTime(started) > regex.MatchTimeout)
                 throw new RegexMatchTimeoutException(text, regex.ToString(), regex.MatchTimeout);
@@ -600,7 +603,7 @@ public static class ParameterReferences
                             if (Reference(part.Text) is not { } target)
                             {
                                 if (expressionArgument)
-                                    throw new FormatException($"Unknown parameter reference {{{part.Text}}} in string expression.");
+                                    throw new FormatException($"Unknown parameter reference [{part.Text}] in string expression.");
                                 if (node.Kind == BuildStringNode.Id && BuildStringNode.IsInputReference(part.Text))
                                     throw new FormatException($"Unknown parameter reference {{{part.Text}}}.");
                                 return [part];

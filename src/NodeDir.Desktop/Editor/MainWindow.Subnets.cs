@@ -168,9 +168,14 @@ public partial class MainWindow
     private NodeCard? CreateBoundary(string kind, Point location)
     {
         var label = new TextBox { Text = kind == GraphPorts.Input ? "Input" : "Output", Margin = new Thickness(0, 4, 0, 8) };
-        var type = new ComboBox { ItemsSource = Enum.GetValues<PortType>(), SelectedItem = PortType.Files, Margin = new Thickness(0, 4, 0, 0) };
+        var type = new ComboBox
+        {
+            ItemsSource = Enum.GetValues<PortType>(), SelectedItem = PortType.Files,
+            Margin = new Thickness(0, 4, 0, 0), MinHeight = 28, MaxDropDownHeight = 240
+        };
         label.SetResourceReference(StyleProperty, "DialogInput");
-        type.SetResourceReference(StyleProperty, "DialogComboBox");
+        // Match the Visual Scheme chooser without replacing WPF's native dropdown template.
+        type.SetResourceReference(ItemsControl.ItemTemplateProperty, "SchemeChoiceLabel");
         var panel = new StackPanel();
         panel.Children.Add(new TextBlock { Text = "Port label" });
         panel.Children.Add(label);

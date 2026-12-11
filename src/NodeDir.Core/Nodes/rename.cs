@@ -46,7 +46,7 @@ public static class FileRename
             try
             {
                 var effective = regex ?? Compile(rowPattern!(number));
-                names[i] = (ParameterReferences.Replace(effective, stem, parts, number), dotfile ? "" : Path.GetExtension(leaf));
+                names[i] = (ParameterReferences.Replace(effective, stem, parts, number, token), dotfile ? "" : Path.GetExtension(leaf));
             }
             catch (FormatException error) { nameErrors[i] = error.Message; }
         }

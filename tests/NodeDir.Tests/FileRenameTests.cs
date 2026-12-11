@@ -25,12 +25,47 @@ public sealed class FileRenameTests : IDisposable
         Assert.False(File.Exists(source));
     }
 
+    [Theory]
+    [InlineData("9007199254740993 / 1 = 9007199254740992", "distinct")]
+    [InlineData("1 / 3 = 0.3333333333333333333333333333", "equal")]
+    [InlineData("9007199254740993 / 1.0 = 9007199254740993", "equal")]
+    [InlineData("(2147483647 + 1) * 2 = 4294967296", "equal")]
+    public void SavedRenameUsesDecimalArithmeticBeforeChoosingAName(string condition, string expectedName)
+    {
+        var folder = _sandbox.CreateSubdirectory("files");
+        var source = Path.Combine(folder.FullName, "source.txt");
+        var bytes = new byte[] { 0, 0xBB, 0xFF };
+        File.WriteAllBytes(source, bytes);
+        var expected = Path.Combine(folder.FullName, expectedName + ".txt");
+        var graph = new GraphData([new("goto", 0, 0, new() { ["value"] = "files" }),
+            new("rename", 0, 0, new() { ["value"] = "^source$", ["replacement"] = "$(if(" + condition + ", 'equal', 'distinct'))" })],
+            [new(0, 1, "files", "files")]);
+        var path = Target("decimal.ndir");
+        ProjectFile.Save(path, graph, new(), _sandbox.FullName);
+        var saved = ProjectFile.Load(path);
+        var preview = WorkflowRunner.Preview(saved.Graph, saved.Folder, saved.Folder)[1];
+        Assert.Null(preview.Error);
+        Assert.Equal(expected, Assert.Single(preview.Files));
+        Assert.Equal(1, preview.Effect!.Succeeded);
+        Assert.Empty(preview.Effect.Diagnostics);
+        Assert.Equal(source, Assert.Single(Directory.GetFiles(folder.FullName)));
+        Assert.Equal(bytes, File.ReadAllBytes(source));
+
+        var run = WorkflowRunner.Run(saved.Graph, saved.Folder, saved.Folder)[1];
+        Assert.Null(run.Error);
+        Assert.Equal(preview.Files, run.Files);
+        Assert.Equal(1, run.Effect!.Succeeded);
+        Assert.Empty(run.Effect.Diagnostics);
+        Assert.Equal(expected, Assert.Single(Directory.GetFiles(folder.FullName)));
+        Assert.Equal(bytes, File.ReadAllBytes(expected));
+    }
+
     [Fact]
     public void PromotedRenameReplacementKeepsNumberingEscapesAndReferences()
     {
         var source = Add("A.txt");
         const string pattern = "^(A)$";
-        var subnet = new SavedNode("subnet", 0, 0, new() { ["replacement"] = "$1{###}-{{###}}-{Suffix}-$({#}+1 .. '$1')", ["suffix"] = "$1{{###}}" },
+        var subnet = new SavedNode("subnet", 0, 0, new() { ["replacement"] = "$1{###}-{{###}}-{Suffix}-$(([Row Index] + 1) + '$1')", ["suffix"] = "$1{{###}}" },
             Name: "Rename recipe", Network: new([
                 new("input", 0, 0, new(), Port: new("files", "Files", PortType.Files)),
                 new("input", 0, 0, new(), Port: new("replacement", "Replacement", PortType.String,

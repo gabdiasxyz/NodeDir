@@ -52,7 +52,7 @@ internal sealed partial class WorkflowEvaluation
             }
             if (!enabled)
             {
-                if (port.Parameter is null)
+                if (!exportedSubnet || port.Parameter is null)
                     throw new InvalidDataException($"Missing required project parameter '{key}'.");
             }
             else if (!data.Links.Any(link => link.To == index && link.Target == InputNode.DefaultValue) &&
@@ -85,7 +85,7 @@ internal sealed partial class WorkflowEvaluation
                 try
                 {
                     string Operand(string id, string type) => scope.Source(index, id) is { } source
-                        ? ResolveWatchOperand(source, label, type) : ParameterReferences.Format(data.ParameterValues.Resolve(id, _ => null));
+                        ? ResolveWatchOperand(source, label, type) : ParameterReferences.Format(data.ParameterValues.Resolve(id, _ => null), token: token);
                     var location = WatchFolderNode.ResolveFolder(Operand(WatchFolderNode.Folder, "String"), pathBase, preview);
                     label = "New Files Only";
                     var newOnly = bool.Parse(Operand(WatchFolderNode.NewFilesOnly, "Boolean"));

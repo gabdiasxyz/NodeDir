@@ -83,7 +83,7 @@ internal static class ValueOperation
                         (referenced.FileEpoch ?? series.SourceEpoch) == (source.FileEpoch ?? first.SourceEpoch) ||
                         context.IsCurrentAssociation(source.SourcePath, referenced.FileEpoch ?? series.SourceEpoch,
                             source.FileEpoch ?? first.SourceEpoch));
-                    value = parts is null ? null : ParameterReferences.Format(parts, ordinal);
+                    value = parts is null ? null : ParameterReferences.Format(parts, ordinal, context.CancellationToken);
                 }
                 else if (templates[i] is not null)
                     value = source.Value;

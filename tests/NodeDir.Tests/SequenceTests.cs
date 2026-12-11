@@ -9,11 +9,13 @@ public sealed class SequenceTests : IDisposable
     public void Dispose() => _folder.Delete(recursive: true);
 
     [Theory]
-    [InlineData("$(2 .. 3) / $(2 + 3 * 4) / $((4 % 3) == 1)", "23 / 14 / true")]
-    [InlineData("$(2..3+4..'!') / $(1.5e1 / 2 >= 7.5)", "27! / true")]
-    [InlineData("$(('a)' .. \"b\" .. true) == 'a)btrue') / $(8 / 2 - -1 > 4)", "true / true")]
-    [InlineData("{{#}}-$( {##} + 2 )-$(false .. '!' .. 4)", "{#}-2-false!4")]
-    [InlineData("$({##} .. '!') / $({##} == 0)", "00! / true")]
+    [InlineData("prefix-$(if(2 in (1, 2, 3), Pow(2, 3), 0))-{##}", "prefix-8-00")]
+    [InlineData("$(if(true, 'escaped \\')', 1 / 0))", "escaped ')")]
+    [InlineData("$('' + 2 + 3) / $(2 + 3 * 4) / $((4 % 3) = 1)", "23 / 14 / true")]
+    [InlineData("$('' + 2 + (3 + 4) + '!') / $(1.5e1 / 2 >= 7.5)", "27! / true")]
+    [InlineData("$(('a)' + \"b\" + if(true, 'true', 'false')) = 'a)btrue') / $(8 / 2 - -1 > 4)", "true / true")]
+    [InlineData("{{#}}-$([Row Index] + 2)-$(if(false, 'true', 'false') + '!' + 4)", "{#}-2-false!4")]
+    [InlineData("{##}! / $([Row Index] = 0)", "00! / true")]
     public void AuthoredStringExpressionsRenderInPreviewAndRun(string template, string expected)
     {
         var graph = new GraphData([new("variable", 0, 0, new() { ["value"] = template }, VariableType: PortType.String)], []);
@@ -24,13 +26,92 @@ public sealed class SequenceTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("$([InputA] * 2 + 2)", "202")]
+    [InlineData("$(2 + [InputA] * 1)", "102")]
+    [InlineData("$(-[InputA] / 4 % 6)", "-1")]
+    [InlineData("$([InputA])/$('' + [InputA] + 2)/$([InputA] = 100)/$([InputA] = '1e2')", "1e2/1e22/false/true")]
+    public void ExplicitStringCoercesOnlyInNumericOperations(string template, string expected)
+    {
+        var graph = new GraphData([
+            new("build-string", 0, 0, new() { ["value"] = template, ["input-a-type"] = "String", ["input-a"] = "1e2" })], []);
+        var path = Path.Combine(Folder, "numeric-text.ndir");
+        ProjectFile.Save(path, graph, new(), Folder);
+        var saved = ProjectFile.Load(path);
+        foreach (var result in new[] { WorkflowRunner.Preview(saved.Graph, Folder, saved.Folder)[0], WorkflowRunner.Run(saved.Graph, Folder, saved.Folder)[0] })
+        {
+            Assert.Null(result.Error);
+            Assert.Equal(expected, result.Scalar);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SavedSplitRoutesLongTextWithoutChangingInputFiles(bool compare)
+    {
+        var files = _folder.CreateSubdirectory("files").FullName;
+        var match = Path.Combine(files, "matched.txt");
+        var other = Path.Combine(files, "unmatched.txt");
+        var sample = new string('x', 70000) + "needle";
+        File.WriteAllText(match, sample);
+        File.WriteAllText(other, "alpha");
+        var originals = new[] { match, other }.ToDictionary(p => p, File.ReadAllBytes);
+        var nodes = new SavedNode[] {
+            new("goto", 0, 0, new() { ["value"] = "files" }),
+            new("read-text", 0, 0, new()),
+            compare ? new("compare", 0, 0, new() { ["type"] = "String", ["right"] = "ww", ["condition"] = "InputA > InputB" }) :
+                new("set-attribute", 0, 0, new() { ["attribute"] = "Tag", ["type"] = "String" }),
+            new("split", 0, 0, new() { ["value"] = compare ? "" : "[Tag] like '%needle%'" })
+        };
+        var links = compare ? new SavedLink[] { new(0, 1, "files", "files"), new(1, 2, "text", "value"),
+            new(0, 3, "files", "files"), new(2, 3, "value", "condition") } :
+            [new(0, 1, "files", "files"), new(0, 2, "files", "files"), new(1, 2, "text", "value"), new(2, 3, "files", "files")];
+        foreach (var node in nodes)
+            foreach (var field in GraphPorts.Describe(node).Parameters.Where(p => !p.Optional))
+                node.Parameters.TryAdd(field.Id, field.DefaultValue);
+        var path = Path.Combine(Folder, "long-text.ndir");
+        ProjectFile.Save(path, new(nodes, links), new(), Folder);
+        var saved = ProjectFile.Load(path);
+        Check(WorkflowRunner.Preview(saved.Graph, Folder, saved.Folder)[3]);
+        Check(WorkflowRunner.Run(saved.Graph, Folder, saved.Folder)[3]);
+
+        void Check(NodeResult result)
+        {
+            Assert.Null(result.Error);
+            Assert.Null(result.Warning);
+            Assert.Equal(match, Assert.Single(result.Files));
+            Assert.Equal(other, Assert.Single(result.Ports["unmatched"].Files));
+            Assert.Equal(originals.Keys.Order(), Directory.GetFiles(files).Order());
+            foreach (var (file, bytes) in originals) Assert.Equal(bytes, File.ReadAllBytes(file));
+        }
+    }
+
+    [Theory]
+    [InlineData("$(if(true, [InputA], '') like '%needle%')", "true", null)]
+    [InlineData("$(if(true, [InputA], ''))", null, "65536 characters")]
+    [InlineData("$(([InputA] + '') = '')", null, "65536 characters")]
+    [InlineData("$(EscapeLike([InputA]) = '')", null, "65536 characters")]
+    [InlineData("$([InputA] like '0123456789012345678901234567890123456789012345678901234567890123')", null, "matching work limit")]
+    public void LongOperandsKeepOutputAndMatchingBudgets(string template, string? value, string? error)
+    {
+        var graph = new GraphData([new("build-string", 0, 0, new() {
+            ["value"] = template, ["input-a-type"] = "String", ["input-a"] = new string('x', 70000) + "needle" })], []);
+        foreach (var result in new[] { WorkflowRunner.Preview(graph, Folder, Folder)[0], WorkflowRunner.Run(graph, Folder, Folder)[0] })
+        {
+            Assert.Equal(value, result.Scalar);
+            if (error is null) Assert.Null(result.Error);
+            else Assert.Contains(error, result.Error);
+        }
+    }
+
     [Fact]
     public void BuildStringKeepsStringSpellingAndUsesExplicitTypesForEquality()
     {
         var graph = new GraphData([
             new("variable", 0, 0, new() { ["value"] = "0007" }),
             new("build-string", 0, 0, new() {
-                ["value"] = "$({InputA} .. ':' .. {InputB})/$({InputA} == '0007')/$({InputA} == 7)/$({InputA} + 2)/$({InputB} == true)/$({InputC} == 7)/$({InputD} == true)",
+                ["value"] = "$([InputA] + ':' + [InputB])/$([InputA] = '0007')/$([InputA] = 7)/$([InputC] + 2)/$([InputB] = true)/$([InputC] = 7)/$([InputD] = true)",
                 ["input-a-type"] = "String", ["input-a"] = "", ["input-b-type"] = "String", ["input-b"] = "TRUE",
                 ["input-c-type"] = "Number", ["input-c"] = "0007", ["input-d-type"] = "Boolean", ["input-d"] = "true" })],
             [new(0, 1, "value", "input-a")]);
@@ -89,15 +170,15 @@ public sealed class SequenceTests : IDisposable
     }
 
     [Theory]
-    [InlineData("1 / (1 - {#})", new[] { "a.txt", "c.txt" }, "b.txt", false, false)]
-    [InlineData("1 / {#}", new[] { "b.txt", "c.txt" }, "a.txt", false, false)]
-    [InlineData("1 / {#}", new[] { "b.txt", "c.txt" }, "a.txt", true, false)]
-    [InlineData("1 / {#}", new[] { "b.txt", "c.txt" }, "a.txt", true, true)]
+    [InlineData("1 / (1 - [Row Index])", new[] { "a.txt", "c.txt" }, "b.txt", false, false)]
+    [InlineData("1 / [Row Index]", new[] { "b.txt", "c.txt" }, "a.txt", false, false)]
+    [InlineData("1 / [Row Index]", new[] { "b.txt", "c.txt" }, "a.txt", true, false)]
+    [InlineData("1 / [Row Index]", new[] { "b.txt", "c.txt" }, "a.txt", true, true)]
     public void RenameKeepsSuccessfulRowsWhenAnExpressionFails(string expression, string[] successful, string failed, bool promoted, bool conditional)
     {
         var directory = _folder.CreateSubdirectory("files").FullName;
         foreach (var name in new[] { "a.txt", "b.txt", "c.txt" }) File.WriteAllText(Path.Combine(directory, name), name);
-        var rename = new SavedNode("rename", 0, 0, new() { ["value"] = "^.+$", ["replacement"] = "$0-$({#} + 10)-$(" + expression + ")" });
+        var rename = new SavedNode("rename", 0, 0, new() { ["value"] = "^.+$", ["replacement"] = "$0-$([Row Index] + 10)-$(" + expression + ")" });
         var target = promoted ? PromoteTextParameter(rename, "replacement") : rename;
         if (conditional)
         {
@@ -142,9 +223,9 @@ public sealed class SequenceTests : IDisposable
     }
 
     [Theory]
-    [InlineData("1 / (1 - {#})", new[] { "a.txt", "c.txt" }, "b.txt", false)]
-    [InlineData("1 / {#}", new[] { "b.txt", "c.txt" }, "a.txt", false)]
-    [InlineData("1 / {#}", new[] { "b.txt", "c.txt" }, "a.txt", true)]
+    [InlineData("1 / (1 - [Row Index])", new[] { "a.txt", "c.txt" }, "b.txt", false)]
+    [InlineData("1 / [Row Index]", new[] { "b.txt", "c.txt" }, "a.txt", false)]
+    [InlineData("1 / [Row Index]", new[] { "b.txt", "c.txt" }, "a.txt", true)]
     public void ReplaceTextKeepsWritesWhenAnAttributeNameExpressionFails(string expression, string[] successful, string failed, bool promoted)
     {
         var directory = _folder.CreateSubdirectory("files").FullName;
@@ -193,7 +274,7 @@ public sealed class SequenceTests : IDisposable
         File.WriteAllText(fallback, "fake application");
         var graph = new GraphData([
             new("goto", 0, 0, new() { ["value"] = "files" }),
-            new("subnet", 0, 0, new() { ["text"] = "unused-$(1 / {#}).exe" }, Name: "Application text", Network: new([
+            new("subnet", 0, 0, new() { ["text"] = "unused-$(1 / [Row Index]).exe" }, Name: "Application text", Network: new([
                 new("input", 0, 0, new(), Port: new("text", "Text", PortType.String, new("text", "Text", PortType.String, ""))),
                 new("output", 0, 0, new(), Port: new("result", "Result", PortType.String))], [new(0, 1, "port", "port")])),
             new("open-with", 0, 0, new() { ["application"] = fallback })],
@@ -329,7 +410,7 @@ public sealed class SequenceTests : IDisposable
         var graph = new GraphData([
             new("variable", 0, 0, new() { ["value"] = "5" }, VariableType: PortType.Number),
             new("variable", 0, 0, new() { ["value"] = "$$(2 + 3) {{InputA}}" }),
-            new("build-string", 0, 0, new() { ["value"] = "$( {InputA} + 3 ) / $({InputB} .. '!') / $({InputC} == true)",
+            new("build-string", 0, 0, new() { ["value"] = "$( {InputA} + 3 ) / $([InputB] + '!') / $({InputC} == true)",
                 ["input-a-type"] = "Number", ["input-a"] = "2", ["input-b-type"] = "String", ["input-b"] = "unused",
                 ["input-c-type"] = "Boolean", ["input-c"] = "true" })],
             [new(0, 2, "value", "input-a"), new(1, 2, "value", "input-b")]);
@@ -357,7 +438,7 @@ public sealed class SequenceTests : IDisposable
             new("sort", 0, 0, new() { ["value"] = "System.FileName", ["descending"] = "false" }),
             new("select-range", 0, 0, new() { ["value"] = "0", ["end"] = "1" }),
             new("read-text", 0, 0, new()),
-            new("build-string", 0, 0, new() { ["value"] = "$({InputA} + {InputB})-{##}",
+            new("build-string", 0, 0, new() { ["value"] = "$([InputA] + [InputB])-{##}",
                 ["input-a-type"] = "String", ["input-a"] = "", ["input-b-type"] = "String", ["input-b"] = "" })],
             [new(0, 1, "files", "files"), new(1, 2, "files", "files"), new(0, 3, "files", "files"),
              new(3, 4, "files", "files"), new(4, 5, "files", "files"), new(2, 6, "text", "input-a"), new(5, 6, "text", "input-b")]);
@@ -366,7 +447,7 @@ public sealed class SequenceTests : IDisposable
             Assert.Null(result.Error);
             var rows = Assert.IsType<ValueSeries>(result.Series).Rows;
             Assert.Equal(new[] { "c.txt", "b.txt", "a.txt" }, rows.Select(row => Path.GetFileName(row.SourcePath)));
-            Assert.Equal(new object?[] { null, "4-01", "2-02" }, rows.Select(row => row.Value));
+            Assert.Equal(new object?[] { null, "22-01", "11-02" }, rows.Select(row => row.Value));
         }
     }
 
@@ -376,6 +457,32 @@ public sealed class SequenceTests : IDisposable
         var template = "$(" + new string('(', 40) + "1" + new string(')', 41);
         var graph = new GraphData([new("variable", 0, 0, new() { ["value"] = template })], []);
         Assert.Contains("nesting exceeds", WorkflowRunner.Preview(graph, Folder, Folder)[0].Error);
+    }
+
+    [Theory]
+    [InlineData("$(1 .. 2)", "Invalid NCalc expression")]
+    [InlineData("$({##} + 1)", "Unknown parameter reference")]
+    [InlineData("$(UnknownFunction())", "UnknownFunction")]
+    [InlineData("$((1, 2))", "scalar value")]
+    public void StringExpressionReportsInvalidOrUnsupportedForms(string template, string error)
+    {
+        var graph = new GraphData([new("variable", 0, 0, new() { ["value"] = template })], []);
+        foreach (var result in new[] { WorkflowRunner.Preview(graph, Folder, Folder)[0], WorkflowRunner.Run(graph, Folder, Folder)[0] })
+        {
+            Assert.Null(result.Scalar);
+            Assert.Contains(error, result.Error);
+        }
+    }
+
+    [Fact]
+    public void StringExpressionBoundsAuthoredSourceAndIntermediateResults()
+    {
+        var graph = new GraphData([new("variable", 0, 0, new() { ["value"] = "$('" + new string('x', 4096) + "')" })], []);
+        Assert.Contains("4096 characters", WorkflowRunner.Preview(graph, Folder, Folder)[0].Error);
+
+        graph = new([new("build-string", 0, 0, new() { ["value"] = "$(EscapeLike([InputA]) = 'unused')",
+            ["input-a-type"] = "String", ["input-a"] = new string('%', 40000) })], []);
+        Assert.Contains("65536 characters", WorkflowRunner.Preview(graph, Folder, Folder)[0].Error);
     }
 
     [Theory]

@@ -8,6 +8,7 @@ namespace NodeDir.Core;
 
 public static class ProjectFile
 {
+    private const int CurrentVersion = 4;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         WriteIndented = true,
@@ -41,32 +42,20 @@ public static class ProjectFile
     private static (GraphData Graph, ProjectOptions Options, string? Alias) ParseDocument(string text)
     {
         var file = JsonSerializer.Deserialize<Document>(text, Json);
-        if (file is not { Version: 3 or 4, Graph: not null, Options: not null })
-            throw new InvalidDataException("Unsupported or invalid NodeDir project.");
-        var graph = RestoreLegacySplitInputs(file.Graph);
+        if (file is null)
+            throw new InvalidDataException("Invalid NodeDir project.");
+        if (file.Version != CurrentVersion)
+            throw new InvalidDataException($"Unsupported NodeDir project version. Expected version {CurrentVersion}.");
+        if (file.Options is null || file.Graph is null)
+            throw new InvalidDataException("Invalid NodeDir project: options and graph are required.");
+        if (file.SubnetExport is not bool subnetExport)
+            throw new InvalidDataException("Invalid NodeDir project: a Boolean subnetExport marker is required.");
+
+        var graph = file.Graph;
         graph.Validate();
-        // Before the marker existed, valid sole-wrapper exports and ordinary saves could
-        // be identical. Keep the legacy CLI interface unless the child could not expose it.
-        var subnetExport = file.SubnetExport ?? (graph.StandaloneSubnet is { } child && ProjectParameterNames.InvalidLabel(child) is null);
-        if (file.SubnetExport == true)
+        if (subnetExport)
             ValidateSubnetExport(graph);
         return (graph with { IsSubnetExport = subnetExport }, file.Options, file.Alias);
-    }
-
-    private static GraphData RestoreLegacySplitInputs(GraphData graph)
-    {
-        if (graph.Nodes is null || graph.Links is null)
-            return graph; // The shared validator reports malformed documents.
-        var legacyTargets = graph.Links.Where(link => link?.Target == SplitNode.Expression).Select(link => link.To).ToHashSet();
-        return graph with
-        {
-            Nodes = graph.Nodes.Select((node, index) => node switch
-            {
-                { Network: { } child } => node with { Network = RestoreLegacySplitInputs(child) },
-                { Kind: SplitNode.Id } when legacyTargets.Contains(index) => node with { LegacySplitExpressionInput = true },
-                _ => node!
-            }).ToArray()
-        };
     }
 
     public static GraphData Save(string path, GraphData graph, ProjectOptions options, string? pathBase = null,
@@ -82,10 +71,8 @@ public static class ProjectFile
         var paths = new ProjectPaths(graph);
         var working = paths.Working(sourceFolder, folder);
         var data = PinConnectedPropertyTypes(paths.Store(working, folder));
-        var version = data.Nodes.Any(n => n.Kind == GraphPorts.Subnet || n.Kind == "remove") ||
-            data.Links.Any(l => l.Source == "copied-sources") ? 4 : 3;
         WithWriteLock(path, () => WriteAtomically(path,
-            JsonSerializer.Serialize(new Document(version, options, data, preserveAlias ? ReadAlias(path) : null, subnetExport), Json)));
+            JsonSerializer.Serialize(new Document(CurrentVersion, options, data, preserveAlias ? ReadAlias(path) : null, subnetExport), Json)));
         return working;
     }
 

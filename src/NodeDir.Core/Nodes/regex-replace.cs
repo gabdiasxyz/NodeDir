@@ -20,7 +20,7 @@ internal static class RegexReplaceNode
             try
             {
                 var regex = pattern(number);
-                return parts is null ? regex.Replace((string)values[0], replacement) : ParameterReferences.Replace(regex, (string)values[0], parts, number);
+                return parts is null ? regex.Replace((string)values[0], replacement) : ParameterReferences.Replace(regex, (string)values[0], parts, number, context.CancellationToken);
             }
             catch (RegexMatchTimeoutException) { throw new FormatException("The regular expression took too long to match."); }
         }, placeholderErrorWarning: "The regular expression took too long to match some placeholder values.");

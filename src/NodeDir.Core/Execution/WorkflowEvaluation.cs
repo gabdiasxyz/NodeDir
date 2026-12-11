@@ -61,8 +61,6 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         token.ThrowIfCancellationRequested();
         var loopTypes = GraphPorts.ResolveInferredTypes(graph);
         var incomingParameters = graph.Links.ToLookup(link => link.To, link => link.Target);
-        var booleanSplits = graph.Links.Where(link => link.Target == SplitNode.Condition && graph.Nodes[link.To].Kind == SplitNode.Id)
-            .Select(link => link.To).ToHashSet();
         var nodes = graph.Nodes.Select((node, index) =>
         {
             var definition = GraphPorts.Describe(node);
@@ -80,8 +78,6 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                 var needed = referenced.SelectMany(id => settings.ParameterValues.WiredDependencies(id, wired.Contains)).ToHashSet();
                 inputs = inputs.Where(port => referenced.Contains(port.Id) || needed.Contains(port.Id)).ToArray();
             }
-            if (node.LegacySplitExpressionInput && booleanSplits.Contains(index))
-                inputs = inputs.Where(port => port.Id != SplitNode.Expression).ToArray();
             if (child is { DormantInputs.Count: > 0 })
             {
                 var wired = incomingParameters[index].ToHashSet();
@@ -103,8 +99,8 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         // Ownership is separate from dependency traversal. Removing a dormant wire
         // must not promote its supplier (or that supplier's inputs) to a Run root.
         var dormantLinks = graph.Links.Where(link => watchLinks.Contains(link) ||
-            (link.Target == SplitNode.Expression && booleanSplits.Contains(link.To)) ||
-            (BuildStringNode.HasDynamicInputs(nodes[link.To].Node.Kind) && !nodes[link.To].Inputs.Any(port => port.Id == link.Target)) ||
+            ((nodes[link.To].Node.Kind == CompareNode.Id || BuildStringNode.HasDynamicInputs(nodes[link.To].Node.Kind)) &&
+             !nodes[link.To].Inputs.Any(port => port.Id == link.Target)) ||
             nodes[link.To].Child?.DormantInputs.Contains(link.Target) == true &&
             !nodes[link.To].Inputs.Any(port => port.Id == link.Target)).ToHashSet();
         // Propagate dormancy through Input boundaries, but not preview-only exclusions:
@@ -372,7 +368,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                 var id = node.Port!.Id;
                 var signal = node.CliInput is { } cli ? new Signal(cli, 0) : incoming?.GetValueOrDefault(id) ??
                     (node.Parameters.GetValueOrDefault(InputNode.SetDefault) == "true" ? InputLiteral(node)
-                        : external.GetValueOrDefault(id) ?? ProjectInput(node));
+                        : external.GetValueOrDefault(id) ?? RequiredInput(node));
                 Complete(data, signal.Result.AsSelection(), signal.Epoch, ancestry: signal.Ancestry, template: signal.Template,
                     scalarRenderFailed: signal.ScalarRenderFailed, authoredInputDefault: signal.AuthoredInputDefault);
                 return;
@@ -406,9 +402,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
     private Signal InputLiteral(SavedNode node) => ParseInputLiteral(node.Port!,
         node.Parameters.GetValueOrDefault(InputNode.DefaultValue, "")) with { AuthoredInputDefault = node.Port!.Type == PortType.String };
 
-    private Signal ProjectInput(SavedNode node) => node.Port!.Parameter is { } legacy
-        ? ParseInputLiteral(node.Port, legacy.DefaultValue)
-        : new(new([], $"Input '{node.Port.Label}' requires a value."), 0);
+    private static Signal RequiredInput(SavedNode node) => new(new([], $"Input '{node.Port!.Label}' requires a value."), 0);
 
     private Signal ParseInputLiteral(BoundaryPort port, string text)
     {

@@ -15,10 +15,6 @@ public sealed record SavedNode(string Kind, double X, double Y, Dictionary<strin
 
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public double? Width { get; init; }
-
-    // In-memory compatibility mode for a saved project that predates the Boolean input.
-    [System.Text.Json.Serialization.JsonIgnore]
-    internal bool LegacySplitExpressionInput { get; init; }
 }
 public sealed record SavedLink(int From, int To, string Source, string Target);
 public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
@@ -60,6 +56,8 @@ public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
         var dependencies = new int[Nodes.Length];
         foreach (var link in Links)
         {
+            if (link is { Target: SplitNode.Expression } && (uint)link.To < Nodes.Length && Nodes[link.To].Kind == SplitNode.Id)
+                throw new InvalidDataException("Split does not accept a wire into its saved condition. Use the literal condition or connect a Boolean.");
             if (link is not { Source: not null, Target: not null } || (uint)link.From >= Nodes.Length ||
                 (uint)link.To >= Nodes.Length || !outputs[link.From].TryGetValue(link.Source, out var source) ||
                 !inputs[link.To].TryGetValue(link.Target, out var target) ||
@@ -119,9 +117,13 @@ public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
                          (p.IsZipPath && (p.IsExecutable || p.IsFilePath)) || (p.IsExecutable && p.IsFilePath) ||
                          (p.Type == PortType.Boolean && p.DefaultValue is not ("true" or "false")))))
                         throw InvalidNode();
-                    if (depth == 0 && node.Kind == GraphPorts.Input &&
-                        (ProjectInputs.Name(port.Label) is not { Length: > 0 } name || !projectInputs.Add(name)))
-                        throw new InvalidDataException($"Input '{port.Label}' has an empty or duplicate CLI parameter name.");
+                    if (depth == 0 && node.Kind == GraphPorts.Input)
+                    {
+                        if (port.Parameter is not null)
+                            throw new InvalidDataException($"A root Input ('{port.Label}') must use Set Default and Default Value, not subnet parameter metadata.");
+                        if (ProjectInputs.Name(port.Label) is not { Length: > 0 } name || !projectInputs.Add(name))
+                            throw new InvalidDataException($"Input '{port.Label}' has an empty or duplicate CLI parameter name.");
+                    }
                     break;
                 default:
                     if (!NodeRegistry.Contains(node.Kind) || node.Network is not null || node.Port is not null || node.Name is not null)

@@ -11,7 +11,7 @@ internal static class BuildStringNode
     private const string Value = "value";
 
     internal static NodeDefinition Definition { get; } = new(Id, "Build String",
-        "Build a string from a template. Add typed inputs and use {InputA} or expressions such as $({InputA} + 1).",
+        "Build a string from a template. Use {InputA} for text or an NCalc expression such as $([InputA] + 1) with a Number input.",
         null, PortType.String, [ValueOperation.Operand(Value, "Value Expression", PortType.String) with { Connectable = false, Multiline = true }],
         context => ValueOperation.Apply(context, [Value], values => values[0]), PrimaryOutput: new(Value, "Value", PortType.String))
     {

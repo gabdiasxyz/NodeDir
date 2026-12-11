@@ -3,6 +3,8 @@
   <ItemGroup>
     <ProjectReference Include="..\NodeDir.Core\NodeDir.Core.csproj" />
     <None Update="README.md" Pack="true" PackagePath="/" />
+    <None Include="..\ThirdPartyNotices\NCalc-LICENSE.txt" Link="licenses\NCalc-LICENSE.txt" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\ThirdPartyNotices\NCalc.Parser-THIRD-PARTY-NOTICES.txt" Link="licenses\NCalc.Parser-THIRD-PARTY-NOTICES.txt" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <PropertyGroup>

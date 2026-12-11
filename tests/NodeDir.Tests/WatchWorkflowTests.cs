@@ -349,21 +349,17 @@ public sealed class WatchWorkflowTests : IDisposable
         File.WriteAllText(arrival, "arrived");
         File.WriteAllText(PathFor("source/static.txt"), "fixture");
         var loop = Guid.NewGuid();
-        var count = new BoundaryPort("count", "Count", PortType.Number,
-            new("count", "Count", PortType.Number, "17"));
         var graph = new GraphData([
             Node("watch-folder", "inbox"),
             new("for-each-in", 0, 0, new(), LoopId: loop),
             new("for-each-metadata", 0, 0, new(), LoopId: loop),
             new("for-each-out", 0, 0, new(), LoopId: loop),
-            Node("copy", "direct"), new("count-files", 0, 0, new()),
-            new("input", 0, 0, new() { ["set-default"] = "true" }, Port: count),
-            new("build-string", 0, 0, new() { ["value"] = "via-default-{InputA}", ["input-a"] = "0", ["input-a-type"] = "Number" }),
-            Node("goto", "source"), Node("copy", "unused"),
-            new("variable", 0, 0, new() { ["value"] = enabled ? "true" : "false" }, PortType.Boolean)],
+            Node("copy", "direct"), SelectedArrivalCount(enabled),
+            new("build-string", 0, 0, new() { ["value"] = "via-default-$([InputA])", ["input-a"] = "0", ["input-a-type"] = "Number" }),
+            Node("goto", "source"), Node("copy", "unused")],
             [new(0, 1, "files", "items"), new(1, 3, "item", "result"), new(1, 4, "item", "files"),
-                new(1, 5, "item", "files"), new(5, 6, "value", "default-value"), new(10, 6, "value", "set-default"),
-                new(6, 7, "port", "input-a"), new(7, 9, "value", "value"), new(8, 9, "files", "files")]);
+                new(1, 5, "item", "arrival"), new(5, 6, "result", "input-a"),
+                new(6, 8, "value", "value"), new(7, 8, "files", "files")]);
         graph.Validate();
 
         var run = EvaluateArrival(graph, 0, arrival, inbox);
@@ -371,7 +367,7 @@ public sealed class WatchWorkflowTests : IDisposable
         Assert.Equal("arrived", File.ReadAllText(PathFor("direct/arrival.txt")));
         Assert.False(File.Exists(PathFor("via-default-17/static.txt")),
             "The loop body copied a static selection through a disabled arrival edge.");
-        Assert.Equal(enabled, run.ContainsKey(9));
+        Assert.Equal(enabled, run.ContainsKey(8));
         if (enabled)
             Assert.Equal("fixture", File.ReadAllText(PathFor("via-default-1/static.txt")));
     }
@@ -388,44 +384,51 @@ public sealed class WatchWorkflowTests : IDisposable
         File.WriteAllText(arrival, "arrived");
         File.WriteAllText(PathFor("source/arrival.txt"), "fixture");
         var loop = Guid.NewGuid();
-        var count = new BoundaryPort("count", "Count", PortType.Number,
-            new("count", "Count", PortType.Number, "17"));
         var folder = enabled ? "shared-1" : "shared-17";
         var graph = new GraphData([
             Node("watch-folder", "inbox"),
             new("for-each-in", 0, 0, new(), LoopId: loop),
             new("for-each-metadata", 0, 0, new(), LoopId: loop),
             new("for-each-out", 0, 0, new(), LoopId: loop),
-            Node("copy", "unused"), new("count-files", 0, 0, new()),
-            new("input", 0, 0, new() { ["set-default"] = "true" }, Port: count),
-            new("build-string", 0, 0, new() { ["value"] = "shared-{InputA}", ["input-a"] = "0", ["input-a-type"] = "Number" }),
-            Node("goto", "source"), Node("copy", folder),
-            new("variable", 0, 0, new() { ["value"] = enabled ? "true" : "false" }, PortType.Boolean)],
-            [new(0, 1, "files", "items"), new(1, 3, "item", "result"), new(1, 9, "item", "files"),
-                new(1, 5, "item", "files"), new(5, 6, "value", "default-value"), new(10, 6, "value", "set-default"),
-                new(6, 7, "port", "input-a"), new(7, 4, "value", "value"), new(8, 4, "files", "files")]);
+            Node("copy", "unused"), SelectedArrivalCount(enabled),
+            new("build-string", 0, 0, new() { ["value"] = "shared-$([InputA])", ["input-a"] = "0", ["input-a-type"] = "Number" }),
+            Node("goto", "source"), Node("copy", folder)],
+            [new(0, 1, "files", "items"), new(1, 3, "item", "result"), new(1, 8, "item", "files"),
+                new(1, 5, "item", "arrival"), new(5, 6, "result", "input-a"),
+                new(6, 4, "value", "value"), new(7, 4, "files", "files")]);
         var destination = PathFor($"{folder}/arrival.txt");
         var preview = WorkflowRunner.Preview(graph, _root, _root, watchPlaceholders: samples);
         Assert.False(Directory.Exists(PathFor(folder)));
         var run = EvaluateArrival(graph, 0, arrival, inbox);
 
         Assert.Equal(enabled ? "fixture" : "arrived", File.ReadAllText(destination));
-        var winner = enabled ? 4 : 9;
+        var winner = enabled ? 4 : 8;
         Assert.Equal(destination, Assert.Single(preview[winner].Files));
         Assert.True(preview[winner].IsFilePlannedAt(0));
         Assert.Equal(preview[winner].Files, run[winner].Files);
         foreach (var results in new[] { preview, run })
             if (enabled)
-                Assert.Empty(results[9].Files);
+                Assert.Empty(results[8].Files);
             else
                 Assert.False(results.ContainsKey(4));
         if (samples.Length > 0)
         {
-            var sampleCopy = preview[3].Iterations[0].Nodes[9];
+            var sampleCopy = preview[3].Iterations[0].Nodes[8];
             Assert.Equal(PathFor($"{folder}/sample.txt"), Assert.Single(sampleCopy.Files));
             Assert.True(sampleCopy.IsPlaceholderAt(0));
         }
     }
+
+    private static SavedNode SelectedArrivalCount(bool enabled) => new(GraphPorts.Subnet, 0, 0,
+        new() { ["count"] = "17" }, Name: "Selected arrival count", Network: new([
+            new(GraphPorts.Input, 0, 0, new(), Port: new("arrival", "Arrival", PortType.Files)),
+            new("count-files", 0, 0, new()),
+            new(GraphPorts.Input, 0, 0, new() { ["set-default"] = "true" },
+                Port: new("count", "Count", PortType.Number, new("count", "Count", PortType.Number, "17"))),
+            new("variable", 0, 0, new() { ["value"] = enabled ? "true" : "false" }, PortType.Boolean),
+            new(GraphPorts.Output, 0, 0, new(), Port: new("result", "Result", PortType.Number))],
+            [new(0, 1, "port", "files"), new(1, 2, "value", "default-value"),
+                new(3, 2, "value", "set-default"), new(2, 4, "port", "port")]));
 
     [Theory]
     [InlineData(false)]
@@ -1138,16 +1141,18 @@ public sealed class WatchWorkflowTests : IDisposable
 
     private static GraphData WatchWithFolderDefault(string? toggle, bool effectfulSelector = false) => new([
         Node("watch-folder", "unused"),
-        new("input", 0, 0, new() { ["set-default"] = toggle is null ? "false" : "true" },
-            Port: new("folder", "Folder", PortType.String, new("folder", "Folder", PortType.String, "input", IsFolder: true))),
-        Node("create-folder", "must-not-create"),
-        .. (toggle is null ? [] : new SavedNode[] { effectfulSelector
-            ? new("compare", 0, 0, new() { ["type"] = "String", ["value"] = "", ["right"] = "", ["condition"] = "InputA == 'unreachable'" })
-            : new("variable", 0, 0, new() { ["value"] = toggle }, PortType.Boolean) }),
-    ], [new(1, 0, "port", "value"), new(2, 1, "value", "default-value"),
-        .. (toggle is null ? [] : new SavedLink[] { new(3, 1, "value", "set-default") }),
-        .. (effectfulSelector ? new SavedLink[] { new(2, 3, "value", "value") } : []),
-    ]);
+        new(GraphPorts.Subnet, 0, 0, new() { ["folder"] = "input" }, Name: "Watch location", Network: new([
+            new(GraphPorts.Input, 0, 0, new() { ["set-default"] = toggle is null ? "false" : "true" },
+                Port: new("folder", "Folder", PortType.String, new("folder", "Folder", PortType.String, "input", IsFolder: true))),
+            new(GraphPorts.Output, 0, 0, new(), Port: new("path", "Path", PortType.String)),
+            Node("create-folder", "must-not-create"),
+            .. (toggle is null ? [] : new SavedNode[] { effectfulSelector
+                ? new("compare", 0, 0, new() { ["type"] = "String", ["value"] = "", ["right"] = "", ["condition"] = "[InputA] == 'unreachable'" })
+                : new("variable", 0, 0, new() { ["value"] = toggle }, PortType.Boolean) }),
+        ], [new(0, 1, "port", "port"), new(2, 0, "value", "default-value"),
+            .. (toggle is null ? [] : new SavedLink[] { new(3, 0, "value", "set-default") }),
+            .. (effectfulSelector ? new SavedLink[] { new(2, 3, "value", "value") } : []),
+        ]))], [new(1, 0, "path", "value")]);
 
     [Fact]
     public async Task WatchPathRejectsAnEffectfulSupplierWithoutExecutingIt()

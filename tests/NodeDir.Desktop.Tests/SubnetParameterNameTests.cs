@@ -70,14 +70,14 @@ public sealed class SubnetParameterNameTests
     }
 
     [Fact]
-    public void LegacyNestedNamesCanSaveAsAProjectButCannotReplaceAStandaloneExport()
+    public void PrivateDuplicateInputNamesCannotReplaceAStandaloneExport()
     {
-        var folder = Directory.CreateTempSubdirectory("legacy-subnet-");
+        var folder = Directory.CreateTempSubdirectory("private-subnet-");
         try
         {
             var (root, parent, subnet, child) = CreateNestedSubnet(1);
             child.AddBoundary(GraphPorts.Input, "Left", PortType.String, default);
-            child.AddBoundary(GraphPorts.Input, "lE!Ft (legacy)", PortType.String, default);
+            child.AddBoundary(GraphPorts.Input, "lE!Ft (duplicate)", PortType.String, default);
             parent.RefreshSubnet(subnet);
             var projectPath = Path.Combine(folder.FullName, "project.ndir");
             ProjectFile.Save(projectPath, root, new());
@@ -85,12 +85,12 @@ public sealed class SubnetParameterNameTests
             var reopened = Assert.Single(reopenedWrapper.Network!.Nodes);
             Assert.Equal(Inputs(child), Inputs(reopened.Network!));
 
-            // The wrapper itself exposes no Inputs: deeper legacy labels aren't its CLI interface.
+            // The wrapper itself exposes no Inputs: deeper private labels aren't its CLI interface.
             var exportPath = Path.Combine(folder.FullName, "export.ndir");
             MainWindow.ExportSubnet(exportPath, reopenedWrapper, folder.FullName);
             var previousExport = File.ReadAllBytes(exportPath);
             var error = Assert.Throws<InvalidDataException>(() => MainWindow.ExportSubnet(exportPath, reopened, folder.FullName));
-            Assert.Contains("Input 'lE!Ft (legacy)' has an empty or duplicate CLI parameter name.", error.Message);
+            Assert.Contains("Input 'lE!Ft (duplicate)' has an empty or duplicate CLI parameter name.", error.Message);
             Assert.Equal(previousExport, File.ReadAllBytes(exportPath));
         }
         finally { folder.Delete(recursive: true); }

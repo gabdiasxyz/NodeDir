@@ -9,6 +9,56 @@ public sealed class ValueTests
     private static string Folder => Path.GetTempPath();
 
     [Fact]
+    public void NativeCompareConditionDrivesBranchWithoutDemandingUnusedOperand()
+    {
+        using var folder = new PredicateFixture();
+        Directory.CreateDirectory(Path.Combine(folder.Path, "input"));
+        File.WriteAllText(Path.Combine(folder.Path, "input", "fixture.txt"), "source");
+        var graph = new GraphData([
+            new("goto", 0, 0, new() { ["value"] = "input" }),
+            new("copy", 0, 0, new() { ["value"] = "unused" }),
+            new("count-files", 0, 0, new()),
+            new("compare", 0, 0, new() { ["value"] = "3", ["right"] = "0", ["condition"] = "InputA in (1, 3) and !false" }),
+            new("branch", 0, 0, new() { ["condition"] = "false" }),
+            new("copy", 0, 0, new() { ["value"] = "matched" }),
+            new("copy", 0, 0, new() { ["value"] = "unmatched" })],
+            [new(0, 1, "files", "files"), new(1, 2, "files", "files"), new(2, 3, "value", "right"),
+             new(0, 4, "files", "files"), new(3, 4, "value", "condition"), new(4, 5, "true", "files"), new(4, 6, "false", "files")]);
+        var path = Path.Combine(folder.Path, "native-compare.ndir");
+        ProjectFile.Save(path, graph, new(), folder.Path);
+        graph = ProjectFile.Load(path).Graph;
+        var preview = WorkflowRunner.Preview(graph, folder.Path, folder.Path);
+        Assert.Equal("true", preview[3].Scalar);
+        Assert.False(Directory.Exists(Path.Combine(folder.Path, "matched")));
+        var run = WorkflowRunner.Run(graph, folder.Path, folder.Path);
+        Assert.Equal("true", run[3].Scalar);
+        Assert.Equal("source", File.ReadAllText(Path.Combine(folder.Path, "matched", "fixture.txt")));
+        Assert.False(Directory.Exists(Path.Combine(folder.Path, "unused")));
+        Assert.False(Directory.Exists(Path.Combine(folder.Path, "unmatched")));
+    }
+
+    [Fact]
+    public void NativeSplitConditionUsesTypedAttributesAndRoutesMissingRows()
+    {
+        using var folder = new PredicateFixture();
+        File.WriteAllText(Path.Combine(folder.Path, "a.txt"), "0003");
+        File.WriteAllBytes(Path.Combine(folder.Path, "b.txt"), [0xEF, 0xBB, 0xBF, 0xFF]);
+        var graph = new GraphData([
+            new("goto", 0, 0, new() { ["value"] = "." }),
+            new("read-text", 0, 0, new()),
+            new("set-attribute", 0, 0, new() { ["attribute"] = "Score.Text", ["type"] = "String", ["value"] = "" }),
+            new("split", 0, 0, new() { ["value"] = "[Score.Text] in ('0003', '0004') and [Score.Text] like '00%'" })],
+            [new(0, 1, "files", "files"), new(0, 2, "files", "files"), new(1, 2, "text", "value"), new(2, 3, "files", "files")]);
+        foreach (var results in new[] { WorkflowRunner.Preview(graph, folder.Path, folder.Path), WorkflowRunner.Run(graph, folder.Path, folder.Path) })
+        {
+            Assert.Null(results[3].Error);
+            Assert.Equal("a.txt", Path.GetFileName(Assert.Single(results[3].Files)));
+            Assert.Equal("b.txt", Path.GetFileName(Assert.Single(results[3].Ports["unmatched"].Files)));
+            Assert.Contains("missing 'Score.Text'", results[3].Warning);
+        }
+    }
+
+    [Fact]
     public void SavedCompareUsesOnlyConditionOperandsAndTheirTemplateDependencies()
     {
         using var folder = new PredicateFixture();
@@ -375,7 +425,7 @@ public sealed class ValueTests
         var graph = new GraphData([node, new("variable", 0, 0, new() { ["value"] = "not a number" }, PortType.Number)],
             [new(1, 0, "value", "right")]);
         var preview = WorkflowRunner.Preview(graph, Folder, Folder);
-        Assert.NotNull(preview[1].Error);
+        Assert.False(preview.ContainsKey(1));
         Assert.Null(preview[0].Error);
         Assert.Equal("true", preview[0].Scalar);
     }

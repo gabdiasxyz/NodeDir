@@ -128,7 +128,7 @@ public sealed class ProjectTests
             using (var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(file)))
             {
                 var root = document.RootElement;
-                Assert.Equal(3, root.GetProperty("version").GetInt32());
+                Assert.Equal(4, root.GetProperty("version").GetInt32());
                 var saved = root.GetProperty("graph");
                 var nodes = saved.GetProperty("nodes");
                 Assert.Equal("goto", nodes[0].GetProperty("kind").GetString());
@@ -983,7 +983,7 @@ public sealed class ProjectTests
             condition.Value = "false";
             var renamed = graph.Add("rename-attribute");
             var split = graph.Add("split");
-            split.Value = "Attribute == local";
+            split.Value = "Attribute == 'local'";
             var copy = graph.Add("copy");
             copy.Value = "output";
             Assert.Null(split.InputPort("value"));
@@ -999,7 +999,7 @@ public sealed class ProjectTests
             ProjectFile.Save(path, graph, new(), folder.FullName);
             var reopened = ProjectFile.Load(path).Graph;
             var reopenedSplit = reopened.Nodes[4];
-            Assert.Equal("Attribute == local", reopenedSplit.Value);
+            Assert.Equal("Attribute == 'local'", reopenedSplit.Value);
             Assert.Equal(Core.PortType.Boolean, reopened.Nodes[3].Output.Type);
             Assert.Equal(Core.PortType.Boolean, reopenedSplit.InputPort("condition")!.Type);
             var result = reopened.Capture(folder.FullName, pathBase: folder.FullName)();
@@ -1013,54 +1013,6 @@ public sealed class ProjectTests
             Assert.Equal(original, Assert.Single(result[reopenedSplit].Files));
         }
         finally { folder.Delete(recursive: true); }
-    });
-
-    [Fact]
-    public Task LegacySplitExpressionWireIsReportedWithoutOpeningOrImportingAPartialGraph() => RunOnSta(() =>
-    {
-        var fixture = Directory.CreateTempSubdirectory("nodedir-legacy-split-wire-");
-        var window = new MainWindow();
-        try
-        {
-            var incompatible = Path.Combine(fixture.FullName, "Legacy Wire.ndir");
-            var supported = Path.Combine(fixture.FullName, "Legacy Literal.ndir");
-            const string expression = "Tag == keep";
-            var split = new Core.SavedNode("split", 0, 0, new() { ["value"] = expression });
-            var subnet = new Core.SavedNode("subnet", 0, 0, new(), Name: "Legacy Split", Network: new([
-                new("variable", 0, 0, new() { ["value"] = expression }), split
-            ], [new(0, 1, "value", "value")]));
-            WriteLegacy(incompatible, 4, new([subnet], []));
-            WriteLegacy(supported, 3, new([split], []));
-
-            Assert.Single(Core.ProjectFile.Load(incompatible).Graph.Nodes[0].Network!.Links);
-            window.OpenProjects([incompatible, supported]);
-
-            Assert.Equal(2, Assert.IsType<ListBox>(window.FindName("ProjectTabs")).Items.Count);
-            var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
-            var literal = Assert.Single(graph.Nodes);
-            Assert.Equal(expression, literal.Value);
-            Assert.Null(literal.InputPort("value"));
-            var message = Assert.IsType<Run>(window.FindName("ErrorBannerMessage")).Text;
-            Assert.Contains("Could not open Legacy Wire.ndir", message);
-            Assert.Contains("Split", message);
-            Assert.Contains("String", message);
-
-            var error = Assert.Throws<InvalidDataException>(() => MainWindow.ImportSubnet(incompatible, graph, default, fixture.FullName));
-            Assert.Contains("Split", error.Message);
-            Assert.Same(literal, Assert.Single(graph.Nodes));
-            Assert.Empty(graph.Links);
-        }
-        finally { window.Close(); fixture.Delete(recursive: true); }
-
-        static void WriteLegacy(string path, int version, Core.GraphData graph)
-        {
-            var json = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
-            json.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
-            File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(new
-            {
-                Version = version, Options = new Core.ProjectOptions(AutomaticPreview: false), Graph = graph
-            }, json));
-        }
     });
 
     [Fact]
@@ -1184,7 +1136,7 @@ public sealed class ProjectTests
             using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
             Assert.Equal(new[] { "graph", "options", "subnetExport", "version" }, document.RootElement.EnumerateObject().Select(p => p.Name).Order());
             Assert.False(document.RootElement.GetProperty("subnetExport").GetBoolean());
-            Assert.Equal(3, document.RootElement.GetProperty("version").GetInt32());
+            Assert.Equal(4, document.RootElement.GetProperty("version").GetInt32());
 
             WorkflowGraph Current() => Assert.IsType<WorkflowGraph>(window.DataContext);
             void Click(string tag) => ClickMenu(window, tag);

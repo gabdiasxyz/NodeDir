@@ -26,8 +26,6 @@ public sealed class NodeCard : INotifyPropertyChanged
 
     internal NodeCard(SavedNode node, WorkflowGraph? network)
     {
-        if (node.LegacySplitExpressionInput)
-            throw new InvalidDataException("NodeDir Desktop does not support legacy String wires into Split's Expression (value) field.");
         Definition = GraphPorts.Describe(node);
         if (node.Width is double width && double.IsFinite(width))
             _committedWidth = Math.Clamp(width, DefaultWidth, MaxWidth);

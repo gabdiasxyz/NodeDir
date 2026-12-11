@@ -653,11 +653,9 @@ public sealed class SubnetTests
     }
 
     [Theory]
-    [InlineData(true, false, false)]
-    [InlineData(false, false, false)]
-    [InlineData(true, true, false)]
-    [InlineData(true, false, true)]
-    public void SavedLegacySplitOnlyDemandsTheSubnetExpressionSupplierWhenUsed(bool connectBoolean, bool shareExpression, bool nestedAndQueued)
+    [InlineData("TrUe", "false", false)]
+    [InlineData("FaLsE", "true", true)]
+    public void SavedSplitUsesTypedBooleanInsteadOfItsLiteralCondition(string condition, string literal, bool nestedAndQueued)
     {
         var folder = Directory.CreateTempSubdirectory("ndir-split-subnet-");
         try
@@ -665,56 +663,40 @@ public sealed class SubnetTests
             var input = folder.CreateSubdirectory("input");
             var file = Path.Combine(input.FullName, "sample.txt");
             File.WriteAllText(file, "sample");
-            const string expression = "Tag == keep";
-            var destination = Path.Combine(folder.FullName, expression);
             var subnet = new SavedNode("subnet", 0, 0, new(), Name: "Split files", Network: new([
-                Boundary("input", "files", PortType.Files), Boundary("input", "expression", PortType.String),
-                new("variable", 0, 0, new() { ["value"] = "true" }, VariableType: PortType.Boolean),
-                new("split", 0, 0, new() { ["value"] = "Tag == other" }), Boundary("output", "matched", PortType.Files),
-                .. (shareExpression ? new[] { Boundary("output", "text", PortType.String) } : [])
-            ], [new(0, 3, "port", "files"), new(1, 3, "port", "value"), new(3, 4, "matched", "port"),
-                .. (connectBoolean ? new SavedLink[] { new(2, 3, "value", "condition") } : []),
-                .. (shareExpression ? new SavedLink[] { new(1, 5, "port", "port") } : [])]));
+                Boundary("input", "files"),
+                new("variable", 0, 0, new() { ["value"] = condition }, VariableType: PortType.Boolean),
+                new("split", 0, 0, new() { ["value"] = literal }),
+                Boundary("output", "matched"), Boundary("output", "unmatched")
+            ], [new(0, 2, "port", "files"), new(1, 2, "value", "condition"),
+                new(2, 3, "matched", "port"), new(2, 4, "unmatched", "port")]));
             if (nestedAndQueued)
                 subnet = new("subnet", 0, 0, new(), Name: "Route files", Network: new([
-                    Boundary("input", "files", PortType.Files), Boundary("input", "expression", PortType.String),
-                    new("branch", 0, 0, new() { ["condition"] = "true" }), subnet, Boundary("output", "matched", PortType.Files)
-                ], [new(0, 2, "port", "files"), new(2, 3, "true", "files"), new(1, 3, "port", "expression"), new(3, 4, "matched", "port")]));
+                    Boundary("input", "files"), new("branch", 0, 0, new() { ["condition"] = "true" }),
+                    subnet, Boundary("output", "matched"), Boundary("output", "unmatched")
+                ], [new(0, 1, "port", "files"), new(1, 2, "true", "files"),
+                    new(2, 3, "matched", "port"), new(2, 4, "unmatched", "port")]));
             var graph = new GraphData([
-                new("create-folder", 0, 0, new() { ["value"] = expression }),
-                new("regex", 0, 0, new() { ["value"] = "", ["pattern"] = "Tag == keep$", ["group"] = "0" }),
-                new("goto", 0, 0, new() { ["value"] = "input" }),
-                new("set-attribute", 0, 0, new() { ["attribute"] = "Tag", ["value"] = "keep", ["type"] = "String" }),
-                subnet, .. (nestedAndQueued ? new SavedNode[] { new("run-queue", 0, 0, new() { ["value"] = "-1" }) } : [])
-            ], [new(0, 1, "value", "value"), new(1, 4, "value", "expression"), new(2, 3, "files", "files"),
-                .. (nestedAndQueued ? new SavedLink[] { new(3, 5, "files", "files"), new(5, 4, "files", "files") }
-                    : [new(3, 4, "files", "files")])]);
+                new("goto", 0, 0, new() { ["value"] = "input" }), subnet,
+                .. (nestedAndQueued ? new SavedNode[] { new("run-queue", 0, 0, new() { ["value"] = "-1" }) } : [])
+            ], nestedAndQueued ? [new(0, 2, "files", "files"), new(2, 1, "files", "files")] : [new(0, 1, "files", "files")]);
             var path = Path.Combine(folder.FullName, "recipe.ndir");
-            var json = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)
-            {
-                Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() }
-            };
-            // Load the legacy wire from disk, as the editor no longer creates it.
-            File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(new { Version = 4, Options = new ProjectOptions(), Graph = graph }, json));
+            ProjectFile.Save(path, graph, new(), folder.FullName);
             var loaded = ProjectFile.Load(path);
-            var supplierNeeded = !connectBoolean || shareExpression;
-            var preview = WorkflowRunner.Preview(loaded.Graph, loaded.Folder, loaded.Folder);
-            Assert.Equal(supplierNeeded, preview.ContainsKey(0));
-            if (supplierNeeded)
-                Assert.Equal(1, preview[0].Effect?.Succeeded);
-            Assert.Equal([file], preview[4].Ports["matched"].Files);
-            Assert.False(Directory.Exists(destination));
-
-            var run = WorkflowRunner.Run(loaded.Graph, loaded.Folder, loaded.Folder);
-            Assert.Equal(supplierNeeded, run.ContainsKey(0));
-            Assert.Equal(supplierNeeded, Directory.Exists(destination));
-            Assert.Equal([file], run[4].Ports["matched"].Files);
-            if (shareExpression)
-                Assert.Equal(expression, run[4].Ports["text"].Scalar);
+            var (selected, other) = literal == "false" ? ("matched", "unmatched") : ("unmatched", "matched");
+            foreach (var results in new[] { WorkflowRunner.Preview(loaded.Graph, loaded.Folder, loaded.Folder),
+                WorkflowRunner.Run(loaded.Graph, loaded.Folder, loaded.Folder) })
+            {
+                var routed = results[1];
+                Assert.Null(routed.Ports[selected].Error);
+                Assert.Null(routed.Ports[other].Error);
+                Assert.Equal(file, Assert.Single(routed.Ports[selected].Files));
+                Assert.Empty(routed.Ports[other].Files);
+            }
         }
         finally { folder.Delete(recursive: true); }
 
-        static SavedNode Boundary(string kind, string id, PortType type) => new(kind, 0, 0, new(), Port: new(id, id, type));
+        static SavedNode Boundary(string kind, string id) => new(kind, 0, 0, new(), Port: new(id, id, PortType.Files));
     }
 
     [Fact]

@@ -115,7 +115,7 @@ internal sealed partial class WorkflowEvaluation
                 if (sequence && data.Definition.RowSequenceExpressions?.Contains(parameter.Id) == true && ParameterReferences.HasExpression(parts))
                     _parameters.Remove(parameter.Id);
                 else
-                    _parameters[parameter.Id] = ParameterReferences.Format(parts);
+                    _parameters[parameter.Id] = ParameterReferences.Format(parts, token: token);
                 if (replacementField || sequence)
                     templates.Add(parameter.Id, parts);
             }
@@ -152,7 +152,7 @@ internal sealed partial class WorkflowEvaluation
                 result = new([], Warning: warning) { Series = series };
             else
             {
-                try { result = new([], Scalar: ParameterReferences.Format(template)); }
+                try { result = new([], Scalar: ParameterReferences.Format(template, token: token)); }
                 catch (FormatException error) when (ParameterReferences.HasSequence(template) && ParameterReferences.HasExpression(template))
                 {
                     // A scalar still fails at ordinal zero. Row-aware consumers can use the parsed

@@ -36,8 +36,8 @@ class ProjectRunTests(unittest.TestCase):
         self.output = self.folder / 'output'
         self.project = self.folder / 'file workflow.ndir'
 
-    def save(self, nodes, links, version=3, **metadata):
-        self.project.write_text(json.dumps({'version': version, 'options': {}, **metadata,
+    def save(self, nodes, links, version=4, **metadata):
+        self.project.write_text(json.dumps({'version': version, 'options': {}, 'subnetExport': False, **metadata,
                                             'graph': {'nodes': nodes, 'links': links}}), encoding='utf-8')
         return self.project.read_bytes()
 
@@ -80,7 +80,7 @@ class ProjectRunTests(unittest.TestCase):
         subnet = {'kind': 'subnet', 'name': 'Exported', 'parameters': {}, 'network': {
             'nodes': [source, node('copy', './output'), export],
             'links': [link(0, 1, 'port'), link(1, 2, 'files', 'port')]}}
-        self.save([subnet], [], version=4)
+        self.save([subnet], [], version=4, subnetExport=True)
         env = self.startup_environment()
         self.startup_cli(env, 'startup-schedule', self.project, '--param', 'source=input', code=0)
         config, = (Path(env['NODEDIR_CLI_HOME']) / 'startup').glob('*.json')
@@ -115,7 +115,7 @@ class ProjectRunTests(unittest.TestCase):
                   'port': {'id': 'result', 'label': 'Result', 'type': 'String'}}
         subnet = {'kind': 'subnet', 'name': 'Exported', 'parameters': {'prefix': 'outer  value'},
                   'network': {'nodes': [inside, output], 'links': [link(0, 1, 'port', 'port')]}}
-        self.save([subnet], [], version=4)
+        self.save([subnet], [], version=4, subnetExport=True)
         env = self.startup_environment()
         details = self.startup_cli(env, 'show-components', self.project, '--detailed')
         self.assertIn('example-parameter (Input "Example Parameter (Value between 0 and 1)" from Output: Result)', details)
@@ -308,22 +308,17 @@ class ProjectRunTests(unittest.TestCase):
                           f'  {self.original}', 'Run finished.'], result.stdout.splitlines())
         self.assertEqual(before, self.project.read_bytes())
 
-    def test_sole_subnet_interface_respects_save_intent_and_legacy_names(self):
+    def test_sole_subnet_interface_respects_explicit_save_intent(self):
         private = {'kind': 'input', 'parameters': {'set-default': 'true', 'default-value': 'saved'},
                    'port': {'id': 'private', 'label': 'Private', 'type': 'String'}}
-        duplicate = {**private, 'port': {**private['port'], 'id': 'legacy', 'label': 'Pr!ivate (legacy)'}}
+        duplicate = {**private, 'port': {**private['port'], 'id': 'duplicate', 'label': 'Pr!ivate (duplicate)'}}
         subnet = {'kind': 'subnet', 'name': 'Wrapper', 'parameters': {}, 'network': {
             'nodes': [private, node('goto', './input'), node('copy', './output')], 'links': [link(1, 2)]}}
         with_duplicate = {**subnet, 'network': {**subnet['network'], 'nodes': [*subnet['network']['nodes'], duplicate]}}
         env = self.startup_environment()
-        for case, wrapper, metadata, public in (
-            ('ordinary', subnet, {'subnetExport': False}, False),
-            ('legacy ordinary', with_duplicate, {}, False),
-            ('export', subnet, {'subnetExport': True}, True),
-            ('legacy export', subnet, {}, True),
-        ):
-            with self.subTest(case=case):
-                before = self.save([wrapper], [], version=4, **metadata)
+        for public in (False, True):
+            with self.subTest(subnet_export=public):
+                before = self.save([subnet], [], version=4, subnetExport=public)
                 self.startup_cli(env, 'is-valid', self.project)
                 details = self.startup_cli(env, 'show-components', self.project)
                 self.assertEqual(public, 'private (Input' in details, details)
@@ -348,7 +343,7 @@ class ProjectRunTests(unittest.TestCase):
                 with self.subTest(command=command, case=case):
                     result = self.run_cli(command, self.project, env=env)
                     self.assertEqual(1, result.returncode, result.stderr)
-                    self.assertIn("Input 'Pr!ivate (legacy)' has an empty or duplicate CLI parameter name.", result.stderr)
+                    self.assertIn("Input 'Pr!ivate (duplicate)' has an empty or duplicate CLI parameter name.", result.stderr)
                     self.assert_no_effects(before)
 
     def test_exported_subnet_runs_independent_copy_when_sole_export_is_inactive(self):
@@ -358,7 +353,7 @@ class ProjectRunTests(unittest.TestCase):
         nodes = [node('goto', './input'), branch, export, node('copy', './output')]
         subnet = {'kind': 'subnet', 'name': 'Exported', 'parameters': {}, 'network': {
             'nodes': nodes, 'links': [link(0, 1), link(1, 2, 'true', 'port'), link(0, 3)]}}
-        before = self.save([subnet], [], version=4)
+        before = self.save([subnet], [], version=4, subnetExport=True)
 
         result = self.run_cli('run', self.project, env=self.startup_environment())
 

@@ -98,8 +98,6 @@ public static class GraphPorts
                 Name = $"{definition.Name}: {port.Label}",
                 Parameters = node.Kind == Input ? InputNode.Defaults(port.Type) : []
             };
-        if (node.Kind == SplitNode.Id && node.LegacySplitExpressionInput)
-            return definition with { Parameters = [definition.Parameters[0] with { Connectable = true }] };
         if (!definition.Parameters.Any(p => p.TypeSelector is not null) && definition.PrimaryInput?.ResolveType is null && definition.PrimaryOutput?.ResolveType is null &&
             definition.ExtraOutputs?.Any(p => p.ResolveType is not null) != true)
             return definition;

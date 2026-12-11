@@ -369,7 +369,7 @@ public sealed class ProjectTests
             var path = Path.Combine(folder.FullName, "promoted.ndir");
             File.WriteAllText(path, $$$"""
                 {
-                  "version": 4, "options": {}, "graph": {
+                  "version": 4, "options": {}, "subnetExport": false, "graph": {
                     "nodes": [{"kind": "subnet", "name": "Example", "parameters": {}, "network": {
                       "nodes": [{"kind": "input", "parameters": {}, "port": {
                         "id": "setting", "label": "Setting", "type": "{{{type}}}", "parameter": {
@@ -523,7 +523,7 @@ public sealed class ProjectTests
         var path = Path.Combine(fixture.Folder.FullName, "null-link.ndir");
         File.WriteAllText(path, """
             {
-              "version": 4, "options": {}, "graph": {
+              "version": 4, "options": {}, "subnetExport": false, "graph": {
                 "nodes": [{"kind": "throw-message", "parameters": {"severity": "0", "message": ""}}],
                 "links": [null]
               }
@@ -540,7 +540,7 @@ public sealed class ProjectTests
         var path = Path.Combine(fixture.Folder.FullName, "polymorphic.ndir");
         File.WriteAllText(path, """
             {
-              "version": 4, "options": {}, "graph": {
+              "version": 4, "options": {}, "subnetExport": false, "graph": {
                 "nodes": [{"kind": "subnet", "name": "Example", "parameters": {"setting": "text"}, "network": {
                   "nodes": [{"kind": "input", "parameters": {}, "port": {
                     "id": "setting", "label": "Setting", "type": "String", "parameter": {
@@ -782,7 +782,7 @@ public sealed class ProjectTests
             else
             {
                 File.WriteAllText(path, $$$"""
-                    {"version": 3, "options": {}, "graph": {"nodes": [
+                    {"version": 4, "options": {}, "subnetExport": false, "graph": {"nodes": [
                       {"kind": "create-folder", "parameters": {"value": "{{{operand}}}"}}
                     ], "links": []}}
                     """);

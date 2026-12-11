@@ -78,7 +78,7 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
     internal string Value(NodeParameter parameter, int number = 0) => HasSequence(parameter.Id)
         ? Value(parameter.Id, number) : parameters.GetValueOrDefault(parameter.Id, parameter.DefaultValue);
     internal string Value(string id, int number) => StringTemplates.TryGetValue(id, out var parts)
-        ? ParameterReferences.Format(parts, number) : Value(id);
+        ? ParameterReferences.Format(parts, number, CancellationToken) : Value(id);
     internal bool HasSequence(string id) => StringTemplates.TryGetValue(id, out var parts) && ParameterReferences.HasSequence(parts);
     internal bool HasSequenceExpression(string id) => StringTemplates.TryGetValue(id, out var parts) &&
         ParameterReferences.HasExpression(parts) && ParameterReferences.HasSequence(parts);
@@ -104,7 +104,7 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
         };
         var parts = template.Bind(target, null, (series, value) => IsCurrentAssociation(target.SourcePath,
             value.FileEpoch ?? series.SourceEpoch, selection.FileEpochAt(row, FileSelectionEpoch)));
-        return parts is null ? null : ParameterReferences.Format(parts, number);
+        return parts is null ? null : ParameterReferences.Format(parts, number, CancellationToken);
     }
     internal int[] SequenceNumbers(NodeResult selection, IReadOnlyList<int>? rows = null)
     {

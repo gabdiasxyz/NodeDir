@@ -1,13 +1,10 @@
-using System.Globalization;
-using System.Text.RegularExpressions;
-
 namespace NodeDir.Core;
 
 internal static class SplitNode
 {
     public const string Id = "split", Expression = "value", Condition = "condition", Matched = "matched", Unmatched = "unmatched";
 
-    public static NodeDefinition Definition { get; } = new(Id, "Split", "Partition files by connected Booleans or by a named attribute expression",
+    public static NodeDefinition Definition { get; } = new(Id, "Split", "Partition files by connected Booleans or an NCalc condition, e.g. [System.FileExtension] = '.txt'",
         PortType.Files, PortType.Files, [new(Expression, "CONDITION", PortType.String, "", Connectable: false)], Evaluate,
         ExtraInputs: [new(Condition, "Boolean", PortType.Boolean)],
         PrimaryOutput: new(Matched, "Matched", PortType.Files), ExtraOutputs: [new(Unmatched, "Unmatched", PortType.Files)]);
@@ -18,69 +15,67 @@ internal static class SplitNode
             return new([], "Connect a file list to Split.");
         if (context.ExtraInputs?.GetValueOrDefault(Condition) is { } condition)
             return EvaluateBoolean(context, input, condition);
-        var parts = context.Value(Expression).Trim().Split((char[]?)null, 3, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (parts is not [var property, var op, var value] || op is not ("==" or "!=" or ">" or ">=" or "<" or "<=" or "contains" or "matches"))
-            return new([], "Use PROPERTY OPERATOR VALUE. Operators: ==, !=, >, >=, <, <=, contains, matches.");
-        if (value.Length >= 2 && value[0] == '"' && value[^1] == '"')
-            value = value[1..^1];
-
+        var expression = NativeExpression.Parse(context.Value(Expression), context.CancellationToken);
+        var properties = expression.Names.Select(name => (Name: name, Real: input.HasRealAttribute(name),
+            Intrinsic: PlaceholderFile.SupportsPathProperty(name))).ToArray();
         var rows = context.ReadFileRows();
-        var hasRealAttribute = input.HasRealAttribute(property);
-        var intrinsic = PlaceholderFile.SupportsPathProperty(property);
         var hasSamples = rows.Any(input.IsPlaceholderAt);
-        var unknown = $"Unknown file attribute: {property}. Define it upstream with Read Property or Set Attribute.";
-        if (!hasRealAttribute && (!hasSamples || (!intrinsic && !input.HasAttribute(property))))
-            return new([], unknown);
-
-        Regex? regex = null;
-        if (op == "matches")
-        {
-            try { regex = new(value, RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(200)); }
-            catch (ArgumentException) { return new([], "Invalid regular expression in Split condition."); }
-        }
+        foreach (var property in properties)
+            if (!property.Real && (!hasSamples || (!property.Intrinsic && !input.HasAttribute(property.Name))))
+                return new([], Unknown(property.Name));
 
         var matched = new List<int>();
         var unmatched = new List<int>();
-        var missing = false;
-        var unknownForReal = false;
+        var missing = new HashSet<string>(StringComparer.Ordinal);
+        string? unknownForReal = null;
         var invalidSample = false;
-        try
+        var values = new Dictionary<string, IComparable>(StringComparer.Ordinal);
+        foreach (var row in rows)
         {
-            foreach (var row in rows)
+            context.CancellationToken.ThrowIfCancellationRequested();
+            var sample = input.IsPlaceholderAt(row);
+            values.Clear();
+            var missingRow = false;
+            var undeclaredRow = false;
+            foreach (var property in properties)
             {
-                context.CancellationToken.ThrowIfCancellationRequested();
-                var sample = input.IsPlaceholderAt(row);
-                if (!sample && !hasRealAttribute)
+                if (!sample && !property.Real)
                 {
                     // An undeclared attribute on Run exposes neither port, not even Unmatched.
-                    unknownForReal = true;
-                    continue;
+                    unknownForReal ??= Unknown(property.Name);
+                    undeclaredRow = true;
+                    break;
                 }
-                var actual = input.AttributeAt(property, row);
-                if (sample && actual is null && intrinsic)
-                    actual = PlaceholderFile.PathProperty(input.Files[row], property);
+                var actual = input.AttributeAt(property.Name, row);
+                if (sample && actual is null && property.Intrinsic)
+                    actual = PlaceholderFile.PathProperty(input.Files[row], property.Name);
                 if (actual is null)
                 {
-                    missing = true;
-                    unmatched.Add(row);
+                    missing.Add(property.Name);
+                    missingRow = true;
                 }
-                else
-                {
-                    try { (Matches(actual, op, value, regex) ? matched : unmatched).Add(row); }
-                    catch (Exception error) when (sample && error is FormatException or RegexMatchTimeoutException)
-                    {
-                        invalidSample = true;
-                    }
-                }
+                else values.Add(property.Name, actual);
             }
+            if (undeclaredRow) continue;
+            if (missingRow)
+            {
+                unmatched.Add(row);
+                continue;
+            }
+            try
+            {
+                (expression.EvaluateBoolean(name => values[name], context.CancellationToken) ? matched : unmatched).Add(row);
+            }
+            catch (FormatException) when (sample) { invalidSample = true; }
+            catch (FormatException error) { return new([], $"'{Path.GetFileName(input.Files[row])}': {error.Message}"); }
         }
-        catch (FormatException error) { return new([], error.Message); }
-        catch (RegexMatchTimeoutException) { return new([], "The Split regular expression took too long to match."); }
 
-        var warning = missing ? $"Files missing '{property}' were sent to Unmatched." : null;
-        var unknownWarning = unknownForReal ? $"{unknown} Real files were not routed." : null;
+        var warning = missing.Count == 0 ? null : $"Files missing '{string.Join("', '", missing)}' were sent to Unmatched.";
+        var unknownWarning = unknownForReal is null ? null : $"{unknownForReal} Real files were not routed.";
         var sampleWarning = invalidSample ? "Some placeholder values could not be compared and were not routed." : null;
         return Partition(context, rows, matched, unmatched, warning, unknownWarning, sampleWarning);
+
+        static string Unknown(string property) => $"Unknown file attribute: {property}. Define it upstream with Read Property or Set Attribute.";
     }
 
     private static NodeResult EvaluateBoolean(NodeContext context, NodeResult input, NodeResult condition)
@@ -153,25 +148,5 @@ internal static class SplitNode
         Ports = new Dictionary<string, NodeResult> { [Unmatched] = context.SelectionRows(rows, unmatched, warnings) }
     };
 
-    private static bool Matches(IComparable actual, string op, string expected, Regex? regex)
-    {
-        if (op is "contains" or "matches")
-        {
-            if (actual is not string text)
-                throw new FormatException($"'{op}' requires a text property.");
-            return regex?.IsMatch(text) ?? text.Contains(expected, StringComparison.OrdinalIgnoreCase);
-        }
 
-        var order = actual switch
-        {
-            string text => StringComparer.OrdinalIgnoreCase.Compare(text, expected),
-            decimal number when decimal.TryParse(expected, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) => number.CompareTo(value),
-            double number when double.TryParse(expected, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) && double.IsFinite(value) => number.CompareTo(value),
-            bool flag when bool.TryParse(expected, out var value) => flag.CompareTo(value),
-            DateTime date when DateTime.TryParse(expected, CultureInfo.InvariantCulture,
-                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var value) => date.CompareTo(value),
-            _ => throw new FormatException("The Split comparison value does not match the property's type.")
-        };
-        return op switch { "==" => order == 0, "!=" => order != 0, ">" => order > 0, ">=" => order >= 0, "<" => order < 0, _ => order <= 0 };
-    }
 }

@@ -39,15 +39,12 @@ internal sealed class ProjectPaths
         }
     }
 
-    public GraphData Load(string folder) => Transform(_root, (node, operand, use, value, literalPath) =>
+    public GraphData Load(string folder) => Transform(_root, (node, _, use, value, literalPath) =>
     {
-        // Older files only encoded explicit folder operands and opted-in Variables.
-        var explicitFolder = GraphPorts.Describe(node).Parameters.Any(p => p.Id == operand && p.IsProjectPath);
         var variable = node.Kind == "variable";
         // Mixed-use operands are stored verbatim. Resolve them only in the path
         // consumer, so references such as Build Path's {BaseFolder} see the original text.
-        if ((variable && node.EncodedFolderPath) || (!variable && IsPathOnly(use)) ||
-            (explicitFolder && node.Network is null && !use.HasFlag(Use.Text)))
+        if (variable ? node.EncodedFolderPath : IsPathOnly(use))
         {
             var resolved = ResolveStored(value, PathBase(folder, literalPath));
             return use == Use.Folders && NeedsLiteralBase(value, folder, resolved) ? (value, false) : (resolved, variable);
