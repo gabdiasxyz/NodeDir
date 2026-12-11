@@ -3783,9 +3783,8 @@ public sealed class EditorTests
         }
     });
 
-    [Theory]
-    [InlineData("Undo", true)]
-    public Task WatchDiscardsUndeliveredBatchWhenTheExecutableGraphChanges(string edit, bool killFirst) => RunOnSta(() =>
+    [Fact]
+    public Task UndoAfterKillDiscardsAnUndeliveredWatchBatch() => RunOnSta(() =>
     {
         var folder = Directory.CreateTempSubdirectory("nodedir-watch-stale-batch-");
         var inbox = folder.CreateSubdirectory("input");
@@ -3819,12 +3818,8 @@ public sealed class EditorTests
             Assert.Equal(DispatcherOperationStatus.Pending, completed.Status);
             completed.Priority = DispatcherPriority.Inactive;
             Assert.DoesNotContain("1 copied", message.Text);
-            if (killFirst)
-                run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-            if (edit == "Undo")
-                ClickAction(window, "Undo");
-            else
-                copy.Value = Path.Combine(folder.FullName, "new-output");
+            run.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            ClickAction(window, "Undo");
 
             PumpUntil(window.Dispatcher, () => label.Text == "Run");
             Assert.DoesNotContain("1 copied", message.Text);
@@ -3836,12 +3831,9 @@ public sealed class EditorTests
             Assert.Contains("stopped because the graph changed", TerminalText(terminal));
             Assert.DoesNotContain("1 copied", TerminalText(terminal));
             Assert.Equal("arrival", File.ReadAllText(copied));
-            if (edit == "Undo")
-            {
-                var previewWindow = Task.Delay(TimeSpan.FromMilliseconds(750));
-                PumpUntil(window.Dispatcher, () => previewWindow.IsCompleted);
-                Assert.Empty(list.Items);
-            }
+            var previewWindow = Task.Delay(TimeSpan.FromMilliseconds(750));
+            PumpUntil(window.Dispatcher, () => previewWindow.IsCompleted);
+            Assert.Empty(list.Items);
         }
         finally
         {

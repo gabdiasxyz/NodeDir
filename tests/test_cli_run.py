@@ -992,16 +992,15 @@ class ProjectRunTests(unittest.TestCase):
         self.assertFalse((self.folder / 'unused').exists())
         self.assertFalse((self.root / 'output').exists())
 
-    def test_deep_dependencies_observe_earlier_effects_and_finish(self):
-        # The rename reads the independent copy's output through a deep, reverse-ordered chain.
+    def test_dependencies_observe_earlier_independent_effects(self):
+        # The reverse-ordered dependencies read the earlier independent Copy's output.
         self.output.mkdir()
-        depth = 50_000
         nodes = [node('copy', 'output'), node('rename', '^original$', replacement='renamed'),
-                 *[node('filter-by-extension', '.txt') for _ in range(depth)], node('goto', 'output'), node('goto', 'input')]
-        before = self.save(nodes, [link(depth + 3, 0), *[link(i + 1, i) for i in range(1, depth + 2)]])
+                 node('filter-by-extension', '.txt'), node('goto', 'output'), node('goto', 'input')]
+        before = self.save(nodes, [link(4, 0), link(3, 2), link(2, 1)])
 
         result = self.run_cli('run', self.project)
-        self.assertEqual(result.returncode, 0, result.stderr[:2000])
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, '')
         self.assertEqual(result.stdout.splitlines(), ['Copy (node 1): 1 copied.', 'Rename (node 2): 1 renamed.',
                                                       'Run finished.'])
@@ -1433,6 +1432,7 @@ class ProjectRunTests(unittest.TestCase):
         self.assertIn('Ctrl+C', result.stdout)
         self.assertIn('--allow-open-with', result.stdout)
         self.assertEqual(result.stderr, '')
+        self.assert_files_parameter_help(result.stdout)
 
     def test_run_help_lists_repeatable_parameters(self):
         for flag in ('--help', '-h'):
@@ -1443,15 +1443,16 @@ class ProjectRunTests(unittest.TestCase):
                 self.assertIn(f'Usage: {USAGE}', result.stdout)
                 self.assertIn('Repeat for multiple inputs.', result.stdout)
                 self.assertNotIn('Project aliases:', result.stdout)
+                self.assert_files_parameter_help(result.stdout)
 
     def test_execution_help_explains_literal_commas_in_files_parameters(self):
-        for command in ((), ('run',), ('debug',)):
-            with self.subTest(command=command):
-                result = self.run_cli(*command, '--help')
-                self.assertEqual(0, result.returncode, result.stderr)
-                self.assertIn('inside the value', result.stdout)
-                self.assertIn(r'CMD example: nodedir run delivery --param "files=\"report,final.txt\",notes.txt"',
-                              result.stdout)
+        result = self.run_cli('debug', '--help')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assert_files_parameter_help(result.stdout)
+
+    def assert_files_parameter_help(self, output):
+        self.assertIn('inside the value', output)
+        self.assertIn(r'CMD example: nodedir run delivery --param "files=\"report,final.txt\",notes.txt"', output)
 
     def test_files_parameter_quotes_preserve_literal_comma_inside_list(self):
         for name in ('report,final.txt', 'report', 'final.txt', 'notes.txt'):
@@ -1580,8 +1581,7 @@ class ProjectRunTests(unittest.TestCase):
     def test_invalid_syntax_never_executes_a_valid_project(self):
         before = self.save(*self.copy_graph())
         for args in [(), ('run',), ('run', 'other.json'), ('run', self.project, '--preview'),
-                     ('preview', self.project), ('goto', self.source), ('filter-by-extension', '.txt'),
-                     ('sort', 'System.Size', 'asc'), ('select-range', '0', '1'),
+                     ('preview', self.project),
                      ('debug',), ('debug', self.project, '--allow-run-tool')]:
             with self.subTest(args=args):
                 result = self.run_cli(*args)

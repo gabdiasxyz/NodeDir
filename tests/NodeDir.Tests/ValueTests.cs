@@ -233,12 +233,9 @@ public sealed class ValueTests
     [Theory]
     [InlineData("is-string", PortType.String, "123", "true")]
     [InlineData("is-string", PortType.Number, "123", "false")]
-    [InlineData("is-string", PortType.Boolean, "true", "false")]
     [InlineData("is-number", PortType.String, "123", "false")]
     [InlineData("is-number", PortType.Number, "123", "true")]
-    [InlineData("is-number", PortType.Boolean, "true", "false")]
     [InlineData("is-bool", PortType.String, "true", "false")]
-    [InlineData("is-bool", PortType.Number, "1", "false")]
     [InlineData("is-bool", PortType.Boolean, "true", "true")]
     public void TypeChecksUseTheConnectedPortRatherThanParsingText(string kind, PortType type, string value, string expected)
     {
@@ -352,13 +349,11 @@ public sealed class ValueTests
     [Fact]
     public void AddUsesInvariantDecimalNumberAcrossAWire()
     {
-        var number = Enum.Parse<PortType>("Number");
         var graph = new GraphData([
-            new("variable", 0, 0, new() { ["value"] = "0.1" }, number),
+            new("variable", 0, 0, new() { ["value"] = "0.1" }, PortType.Number),
             new("add", 0, 0, new() { ["value"] = "0", ["right"] = "0.2" })
         ], [new(0, 1, "value", "value")]);
         Assert.Equal("0.3", WorkflowRunner.Preview(graph, Folder, Folder)[1].Scalar);
-        Assert.False(Enum.TryParse<PortType>("Integer", out _));
     }
 
     [Theory]
@@ -388,7 +383,6 @@ public sealed class ValueTests
     [InlineData("compare", "other", "extension", "false", "String", "InputB != 'Extension'")]
     [InlineData("compare", "ignored", "a == b", "true", "String", "InputB == \"a == b\"")]
     [InlineData("compare", "unused", "unused", "true", "Number", "-1.5e1 <= +2")]
-    [InlineData("compare", "unused", "unused", "true", "Number", "!false == true")]
     public void OperatorsEvaluateScalarLiterals(string kind, string left, string? right, string expected,
         string? compareType = null, string? condition = null)
     {

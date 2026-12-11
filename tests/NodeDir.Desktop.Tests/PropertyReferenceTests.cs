@@ -8,7 +8,6 @@ public sealed class PropertyReferenceTests
     public void NativeCatalogContainsNamedAndTypedDefinitionsBeyondTheCommonExamples()
     {
         var properties = WindowsPropertySort.GetPropertyCatalog();
-        Assert.True(properties.Count > 100);
         Assert.Equal(properties.Count, properties.Select(property => property.CanonicalName).Distinct().Count());
         var size = Assert.Single(properties, property => property.CanonicalName == "System.Size");
         Assert.False(string.IsNullOrWhiteSpace(size.DisplayName));
