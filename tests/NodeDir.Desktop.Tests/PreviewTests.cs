@@ -1,15 +1,101 @@
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Threading;
-using Nodify;
 using NodeDir.Core;
+using Nodify;
 
 namespace NodeDir.Desktop.Tests;
 
 public sealed class PreviewTests
 {
+    [Fact]
+    public async Task CompareFoldersPreviewShowsSecondaryOutputsWhenOnlyAIsEmpty()
+    {
+        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+            try
+            {
+                VerifyPreview();
+                completed.SetResult();
+            }
+            catch (Exception error) { completed.SetException(error); }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        await completed.Task.WaitAsync(TimeSpan.FromSeconds(15));
+
+        static void VerifyPreview()
+        {
+            var folder = Directory.CreateTempSubdirectory("nodedir-compare-preview-");
+            try
+            {
+                var a = folder.CreateSubdirectory("A");
+                var b = folder.CreateSubdirectory("B");
+                File.WriteAllText(Path.Combine(a.FullName, "shared.txt"), "from A");
+                File.WriteAllText(Path.Combine(b.FullName, "shared.txt"), "from B");
+                File.WriteAllText(Path.Combine(b.FullName, "b-only.txt"), "only B");
+                var graph = new WorkflowGraph();
+                var compare = graph.Add("compare-folders");
+                compare.Fields.Single(field => field.Definition.Id == "folder-a").Value = a.FullName;
+                compare.Fields.Single(field => field.Definition.Id == "folder-b").Value = b.FullName;
+                var passThrough = graph.Add("null");
+                Assert.True(graph.Connect(compare.ExtraOutputs.Single(port => port.Id == "only-b"), passThrough.Input));
+                var path = Path.Combine(folder.FullName, "Compare.ndir");
+                ProjectFile.Save(path, graph, new(AutomaticPreview: true), folder.FullName);
+
+                var window = new MainWindow(new(), shortcutPath: Path.Combine(folder.FullName, "shortcuts.json"),
+                    preferencesPath: Path.Combine(folder.FullName, "preferences.json"));
+                try
+                {
+                    window.OpenProject(path);
+                    var active = Assert.IsType<WorkflowGraph>(window.DataContext);
+                    var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+                    var status = Assert.IsType<TextBlock>(window.FindName("PreviewStatus"));
+                    var files = Assert.IsType<ListBox>(window.FindName("PreviewFiles"));
+                    var preview = Assert.IsType<MenuItem>(window.FindName("RunButton"));
+                    window.Measure(new Size(1300, 800));
+                    window.Arrange(new Rect(0, 0, 1300, 800));
+                    Select(active.Nodes[1]);
+                    Assert.Contains("Run Preview", status.Text);
+                    preview.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, preview));
+
+                    var elapsed = Stopwatch.StartNew();
+                    while (files.Items.Count == 0 && elapsed.Elapsed < TimeSpan.FromSeconds(5))
+                    {
+                        window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                        Thread.Sleep(10);
+                    }
+                    Assert.Equal(new[] { "B/", "b-only.txt" }, RowNames());
+
+                    Select(active.Nodes[0]);
+                    Assert.NotEqual("No matching files", status.Text);
+                    Assert.Equal(new[] { "Only A (0)", "Only B (1)", "B/", "b-only.txt", "Common A (1)", "A/",
+                        "shared.txt", "Common B (1)", "B/", "shared.txt" }, RowNames());
+
+                    IEnumerable<string> RowNames() => files.Items.Cast<PreviewRow>().Select(row => row.Name);
+
+                    void Select(NodeCard node)
+                    {
+                        var selection = editor.SelectedItems!;
+                        var removed = selection.Cast<object>().ToArray();
+                        selection.Clear();
+                        selection.Add(node);
+                        editor.SelectedItem = node;
+                        // An unshown editor has no native selection event source.
+                        editor.RaiseEvent(new SelectionChangedEventArgs(Selector.SelectionChangedEvent, removed, new object[] { node }));
+                    }
+                }
+                finally { window.Close(); }
+            }
+            finally { folder.Delete(recursive: true); }
+        }
+    }
+
     [Theory]
     [InlineData("[]", "Valid (0)", "Invalid (1)")]
     [InlineData("{}", "Valid (1)", "Invalid (0)")]
