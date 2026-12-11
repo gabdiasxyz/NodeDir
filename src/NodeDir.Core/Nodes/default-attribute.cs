@@ -15,7 +15,7 @@ internal static class DefaultAttributeNode
             return new([], "Connect a file list to Default Attribute.");
         var name = FileAttributeValues.ReadName(context);
         var type = context.SelectedType(FileAttributeValues.TypeId);
-        var fallback = TypedValue.Parse(context.Value(Fallback), type);
+        var fallback = context.HasAttributeReferences(Fallback) ? null : TypedValue.Parse(context.Value(Fallback), type);
         var rows = context.ReadFileRows();
         var result = context.SelectionRows(rows, rows);
         var numbers = context.HasSequence(Fallback) ? context.SequenceNumbers(result) : null;
@@ -40,7 +40,7 @@ internal static class DefaultAttributeNode
             attributes ??= new();
             if (values is null && !attributes.TryGetValue(name, out values))
                 attributes.Add(name, values = [], syntheticOnly: sample);
-            values.Add(row, numbers is null ? fallback : TypedValue.Parse(context.Value(Fallback, numbers[row]), type));
+            values.Add(row, numbers is null ? fallback! : TypedValue.Parse(context.Value(Fallback, numbers[row], new(result, row)), type));
             if (!sample)
                 attributes.DeclareReal(name);
         }

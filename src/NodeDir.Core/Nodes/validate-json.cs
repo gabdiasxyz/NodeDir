@@ -21,12 +21,12 @@ internal static class ValidateJsonNode
         if (context.Input is not { } input)
             return new([], "Connect a file list to Validate JSON.");
         var numbers = context.SequenceNumbers(input);
-        var source = JsonFiles.ReadSource(context, numbers);
+        var source = JsonFiles.ReadSource(context, input, numbers);
         try
         {
-            var initial = ReadSchema(context.Value(Schema));
-            return Partition(context, input, source, row => numbers[row] == 0 || !context.HasSequence(Schema.Id)
-                ? initial : ReadSchema(context.Value(Schema, numbers[row])));
+            var initial = context.HasAttributeReferences(Schema.Id) ? null : ReadSchema(context.Value(Schema));
+            return Partition(context, input, source, row => initial is not null && (numbers[row] == 0 || !context.HasSequence(Schema.Id))
+                ? initial : ReadSchema(context.Value(Schema, numbers[row], new(input, row))));
         }
         catch (Exception error) when (error is JsonException or JsonSchemaException or ArgumentException or InvalidOperationException or FormatException or ArithmeticException)
         {

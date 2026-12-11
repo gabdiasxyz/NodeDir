@@ -10,10 +10,9 @@ internal static class ReplaceMatchNode
 
     private static NodeResult Evaluate(NodeContext context)
     {
-        var find = context.Value("find");
-        if (find.Length == 0)
+        if (!context.HasAttributeReferences("find") && context.Value("find").Length == 0)
             return new([], "Enter nonempty text to find.");
-        return ValueOperation.Apply(context, ["value"], (values, number) => ((string)values[0])
-            .Replace(context.Value("find", number), context.Value("replacement", number), StringComparison.Ordinal));
+        return ValueOperation.Apply(context, ["value"], (values, number, row) => ((string)values[0])
+            .Replace(context.Value("find", number, row), context.Value("replacement", number, row), StringComparison.Ordinal));
     }
 }

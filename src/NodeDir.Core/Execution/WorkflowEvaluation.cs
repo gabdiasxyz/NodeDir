@@ -700,7 +700,8 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         public (string Operand, string Dependency)? SwitchedCompareDependency { get; init; }
         public bool ShortCircuitsInputs => Child is null && Node.Kind != GraphPorts.Output;
         public bool UsesRowSequence(string id, Signal signal) => signal.ScalarRenderFailed &&
-            Definition.RowSequenceExpressions?.Contains(id) == true &&
+            (Definition.RowSequenceExpressions?.Contains(id) == true ||
+                signal.Template is { } template && ParameterReferences.HasAttributes(template)) &&
             Definition.Parameters.Any(parameter => parameter.Id == id && ParameterValues.Formats(parameter));
         public WatchPath? WatchPath { get; set; }
     }

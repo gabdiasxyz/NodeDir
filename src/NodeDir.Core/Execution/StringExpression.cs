@@ -41,13 +41,14 @@ internal sealed class StringExpression
         }
     }
 
-    internal string Evaluate(Func<int, string> argument, PortType?[]? argumentTypes, CancellationToken token)
+    internal string Evaluate(Func<int, IComparable> argument, PortType?[]? argumentTypes, CancellationToken token)
     {
         if (_expression is not { } expression) throw new FormatException(_error);
         var result = expression.Evaluate(name =>
         {
             var index = _slots![name];
-            var text = argument(index);
+            var value = argument(index);
+            if (value is not string text) return value;
             if (name == RowIndex) return TypedValue.Parse(text, PortType.Number);
             var type = argumentTypes?[index];
             return type is PortType.Number or PortType.Boolean ? TypedValue.Parse(text, type.Value) : text;

@@ -11,31 +11,33 @@ internal static class RegexNode
     private static NodeResult Evaluate(NodeContext context)
     {
         var pattern = ReadPattern(context);
-        var initialGroup = ReadGroup(pattern(0), 0);
+        var rowAttributes = context.HasAttributeReferences("pattern") || context.HasAttributeReferences("group");
+        var initialGroup = rowAttributes ? -1 : ReadGroup(pattern(0, null), 0, null);
         var varies = context.HasSequence("pattern") || context.HasSequence("group");
-        return ValueOperation.Apply(context, ["value"], (values, number) =>
+        return ValueOperation.Apply(context, ["value"], (values, number, row) =>
         {
             try
             {
-                var regex = pattern(number);
-                var group = varies && number != 0 ? ReadGroup(regex, number) : initialGroup;
+                var regex = pattern(number, row);
+                var group = rowAttributes || varies && number != 0 ? ReadGroup(regex, number, row) : initialGroup;
                 var capture = regex.Match((string)values[0]).Groups[group];
                 return capture.Success ? capture.Value : null;
             }
             catch (RegexMatchTimeoutException) { throw new FormatException("The regular expression took too long to match."); }
         });
 
-        int ReadGroup(Regex regex, int number)
+        int ReadGroup(Regex regex, int number, ExpressionRow? row)
         {
-            var group = regex.GroupNumberFromName(context.Value("group", number).Trim());
+            var group = regex.GroupNumberFromName(context.Value("group", number, row).Trim());
             return group >= 0 ? group : throw new FormatException("Enter a capture group defined by the pattern, or 0 for the full match.");
         }
     }
 
-    internal static Func<int, Regex> ReadPattern(NodeContext context)
+    internal static Func<int, ExpressionRow?, Regex> ReadPattern(NodeContext context)
     {
+        if (context.HasAttributeReferences("pattern")) return (number, row) => Compile(context.Value("pattern", number, row));
         var initial = Compile(context.Value("pattern"));
-        return context.HasSequence("pattern") ? number => number == 0 ? initial : Compile(context.Value("pattern", number)) : _ => initial;
+        return context.HasSequence("pattern") ? (number, _) => number == 0 ? initial : Compile(context.Value("pattern", number)) : (_, _) => initial;
 
         static Regex Compile(string pattern)
         {

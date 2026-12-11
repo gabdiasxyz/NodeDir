@@ -8,8 +8,8 @@ internal static class SortNode
 
     private static NodeResult Evaluate(NodeContext context)
     {
+        var property = ReadProperty(context);
         var files = context.ReadFiles();
-        var property = context.Value("value").Trim();
         var descending = context.Value("descending") == "true";
         if (OperatingSystem.IsWindows() && context.Input is { } input &&
             (input.HasRealAttribute(property) || input.HasAttribute(property) && context.ReadFileRows().All(input.IsPlaceholderAt)))
@@ -46,6 +46,25 @@ internal static class SortNode
             throw new PreviewDeferredException("Sort needs the planned files to exist. Use Run to see the sorted output.");
         var (output, missing, empty) = Sort(files, property, descending);
         return context.Selection(files, output, Warning(missing, "Some files do not provide this property"), Warning(empty, "Some files are empty"));
+    }
+
+    private static string ReadProperty(NodeContext context)
+    {
+        if (!context.HasAttributeReferences("value") || context.Input is not { } input)
+            return context.Value("value").Trim();
+
+        var rows = context.ReadFileRows();
+        var numbers = context.SequenceNumbers(input, rows);
+        string? property = null;
+        for (var i = 0; i < rows.Length; i++)
+        {
+            context.CancellationToken.ThrowIfCancellationRequested();
+            var key = context.Value("value", numbers[i], new(input, rows[i], context.FileSelectionEpoch)).Trim();
+            if (property is not null && !StringComparer.OrdinalIgnoreCase.Equals(property, key))
+                throw new FormatException("The attribute expression must select the same sort key for every file row.");
+            property = key;
+        }
+        return property ?? context.Value("value").Trim();
     }
 
     private static string? Warning(IReadOnlyList<string> files, string prefix) => files.Count == 0 ? null :

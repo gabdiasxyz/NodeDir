@@ -34,6 +34,7 @@ internal static class SplitNode
         {
             context.CancellationToken.ThrowIfCancellationRequested();
             var sample = input.IsPlaceholderAt(row);
+            var source = new ExpressionRow(input, row);
             values.Clear();
             var missingRow = false;
             var undeclaredRow = false;
@@ -46,7 +47,7 @@ internal static class SplitNode
                     undeclaredRow = true;
                     break;
                 }
-                var actual = input.AttributeAt(property.Name, row);
+                var actual = source.Attribute(property.Name);
                 if (sample && actual is null && property.Intrinsic)
                     actual = PlaceholderFile.PathProperty(input.Files[row], property.Name);
                 if (actual is null)

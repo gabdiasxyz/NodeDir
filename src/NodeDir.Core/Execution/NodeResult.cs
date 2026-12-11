@@ -34,6 +34,7 @@ public sealed record ValueSeries(string Name, IReadOnlyList<ValueRow> Rows)
 {
     // Every row comes from the same file selection, including after a positional zip.
     internal int SourceEpoch { get; init; }
+    internal Func<int, ExpressionRow?>? ExpressionRows { get; init; }
 }
 
 public sealed record FileGroup(string Name, NodeResult Selection)

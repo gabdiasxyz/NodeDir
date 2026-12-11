@@ -46,7 +46,7 @@ internal static class ReplaceTextNode
             try
             {
                 attribute = !varies || number == 0 && initialAttribute is not null
-                    ? initialAttribute! : FileAttributeValues.ReadName(context, AttributeName, number);
+                    ? initialAttribute! : FileAttributeValues.ReadName(context, AttributeName, number, new(input, row));
             }
             catch (FormatException error)
             {

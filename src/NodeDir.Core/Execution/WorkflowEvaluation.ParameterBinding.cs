@@ -66,9 +66,8 @@ internal sealed partial class WorkflowEvaluation
             var data = _data;
             var inputs = _inputs;
             var values = data.ParameterValues;
-            bool IsPromotedLiteral(string id) => (data.Node.Kind == "rename" ||
-                (data.Node.Kind, id) is ("copy" or "set-attribute", "value") or (ReplaceTextNode.Id, "attribute") or
-                (CompareNode.Id, ValueOperation.Left or ValueOperation.Right) or (RegexReplaceNode.Id, RegexReplaceNode.Replacement)) &&
+            bool IsPromotedLiteral(string id) => (data.Definition.RowSequenceExpressions?.Contains(id) == true || data.Node.Kind == "rename" ||
+                (data.Node.Kind, id) is ("copy" or "set-attribute", "value") or (CompareNode.Id, ValueOperation.Left or ValueOperation.Right)) &&
                 inputs.TryGetValue(id, out var signal) && signal.AuthoredInputDefault;
             if (data.Definition.Parameters.Any(parameter => IsPromotedLiteral(parameter.Id)))
             {
@@ -90,7 +89,7 @@ internal sealed partial class WorkflowEvaluation
                 {
                     if (_seriesInputs.ContainsKey(parameter.Id) || _rowTemplates.ContainsKey(parameter.Id))
                         continue;
-                    if (input.Template is { } template && (replacementField || ParameterReferences.HasSequence(template)))
+                    if (input.Template is { } template && (replacementField || ParameterReferences.HasSequence(template) || ParameterReferences.HasAttributes(template)))
                         templates.Add(parameter.Id, template);
                     else if (replacementField)
                         templates.Add(parameter.Id, ParameterReferences.Opaque(_parameters[parameter.Id]));
@@ -113,11 +112,12 @@ internal sealed partial class WorkflowEvaluation
                     continue;
                 }
                 var sequence = ParameterReferences.HasSequence(parts);
-                if (sequence && data.Definition.RowSequenceExpressions?.Contains(parameter.Id) == true && ParameterReferences.HasExpression(parts))
+                var attributes = ParameterReferences.HasAttributes(parts);
+                if (attributes || sequence && data.Definition.RowSequenceExpressions?.Contains(parameter.Id) == true && ParameterReferences.HasExpression(parts))
                     _parameters.Remove(parameter.Id);
                 else
                     _parameters[parameter.Id] = ParameterReferences.Format(parts, token: token);
-                if (replacementField || sequence)
+                if (replacementField || sequence || attributes)
                     templates.Add(parameter.Id, parts);
             }
             return null;
@@ -154,7 +154,8 @@ internal sealed partial class WorkflowEvaluation
             else
             {
                 try { result = new([], Scalar: ParameterReferences.Format(template, token: token)); }
-                catch (FormatException error) when (ParameterReferences.HasSequence(template) && ParameterReferences.HasExpression(template))
+                catch (FormatException error) when (ParameterReferences.HasAttributes(template) ||
+                    ParameterReferences.HasSequence(template) && ParameterReferences.HasExpression(template))
                 {
                     // A scalar still fails at ordinal zero. Row-aware consumers can use the parsed
                     // template instead, and diagnose that failure on the affected file occurrence.
@@ -177,8 +178,9 @@ internal sealed partial class WorkflowEvaluation
         var label = parameter.Label;
         if (result.PreviewDeferred)
             throw new PreviewDeferredException(result.Error ?? LocalPreviewOnly);
-        if (allowRowSequence && signal.ScalarRenderFailed && data.ParameterValues.Formats(parameter))
-            return signal.Template!;
+        if (signal.ScalarRenderFailed && signal.Template is { } deferred && data.ParameterValues.Formats(parameter) &&
+            (allowRowSequence || ParameterReferences.HasAttributes(deferred)))
+            return deferred;
         if (result.Error is { } error)
             throw new FormatException($"Parameter reference {{{ParameterReferences.Name(label)}}}: {error}");
         if (result.Series is { } series)

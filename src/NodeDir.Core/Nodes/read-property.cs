@@ -34,7 +34,7 @@ internal static class ReadPropertyNode
         var rows = context.ReadFileRows();
         var input = context.Input;
         var files = rows.Select(row => input.Files[row]).ToArray();
-        var property = context.Value(PropertyId).Trim();
+        var property = context.HasAttributeReferences(PropertyId) ? null : context.Value(PropertyId).Trim();
         var auto = context.Value(FileAttributeValues.TypeId) == Auto;
         var rawPath = context.Value(RawPath) == "true";
         var type = context.OutputTypes[FileAttributeValues.OutputId];
@@ -44,12 +44,12 @@ internal static class ReadPropertyNode
         var missingRoot = false;
         IComparable?[] keys;
         if (!varies)
-            keys = ReadKeys(property, rows);
+            keys = ReadKeys(property!, rows);
         else
         {
             keys = new IComparable?[rows.Length];
             var numbers = context.SequenceNumbers(input, rows);
-            foreach (var group in Enumerable.Range(0, rows.Length).GroupBy(i => context.Value(PropertyId, numbers[i]).Trim(), StringComparer.OrdinalIgnoreCase))
+            foreach (var group in Enumerable.Range(0, rows.Length).GroupBy(i => context.Value(PropertyId, numbers[i], new(input, rows[i])).Trim(), StringComparer.OrdinalIgnoreCase))
             {
                 var indices = group.ToArray();
                 var groupKeys = ReadKeys(group.Key, indices.Select(i => rows[i]).ToArray());

@@ -27,7 +27,8 @@ public static class FileRename
         PathReservations? reservations, CancellationToken token, Predicate<string>? isCurrent,
         Predicate<string>? hasRelatedCopy = null, Action<string>? checkWatchDestination = null,
         IReadOnlyList<PlaceholderFile?>? placeholders = null, Func<int, string, bool>? isCurrentRow = null, DebugFileJournal? journal = null,
-        ParameterReferences.Part[]? replacementParts = null, Func<int, string>? rowPattern = null, Predicate<int>? isPlanned = null)
+        ParameterReferences.Part[]? replacementParts = null, Func<int, int, string>? rowPattern = null, Predicate<int>? isPlanned = null,
+        NodeResult? selection = null)
     {
         var regex = rowPattern is null ? Compile(pattern) : null;
         var parts = replacementParts ?? ParameterReferences.Scan(replacement, ParameterReferences.Grammar.RenameReplacement);
@@ -45,8 +46,9 @@ public static class FileRename
             var stem = dotfile ? leaf : Path.GetFileNameWithoutExtension(leaf);
             try
             {
-                var effective = regex ?? Compile(rowPattern!(number));
-                names[i] = (ParameterReferences.Replace(effective, stem, parts, number, token), dotfile ? "" : Path.GetExtension(leaf));
+                var effective = regex ?? Compile(rowPattern!(i, number));
+                names[i] = (ParameterReferences.Replace(effective, stem, parts, number, token,
+                    selection is null ? null : new(selection, i)), dotfile ? "" : Path.GetExtension(leaf));
             }
             catch (FormatException error) { nameErrors[i] = error.Message; }
         }
@@ -222,7 +224,8 @@ internal static class RenameNode
             var batch = FileRename.Process(input.Files, pattern, replacement, context.Preview,
                 context.CancellationToken, context.IsCurrent, related is { Count: > 0 } ? related.ContainsKey : null,
                 context.CheckWatchDestination, input.Placeholders, (row, path) => context.IsCurrentFile(row, path), context.Journal,
-                replacementParts, rowPattern ? number => context.Value("value", number) : null, input.IsFilePlannedAt);
+                replacementParts, rowPattern ? (row, number) => context.Value("value", number, new(input, row)) : null,
+                input.IsFilePlannedAt, input);
             var planned = context.Preview is null ? null : batch.Files.Where(file => batch.ChangedPaths.Contains(file) ||
                 input.PlannedFiles?.Contains(file) == true).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var unchanged = related is { Count: > 0 } ? batch.OutputsBySource

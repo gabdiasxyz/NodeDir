@@ -11,15 +11,15 @@ internal static class JsonFiles
     public static readonly NodeParameter Field = new("field", "FIELD (ROOT KEY OR /JSON/POINTER)", PortType.String, "");
     public static readonly NodeParameter Source = new("source-attribute", "SOURCE ATTRIBUTE (OPTIONAL)", PortType.String, "", Optional: true);
 
-    public static Func<int, string> ReadSource(NodeContext context, int[] numbers)
+    public static Func<int, string> ReadSource(NodeContext context, NodeResult input, int[] numbers)
     {
-        var initial = Read(0);
-        return context.HasSequence(Source.Id) ? row => numbers[row] == 0 ? initial : Read(numbers[row]) : _ => initial;
+        var initial = context.HasAttributeReferences(Source.Id) ? null : Read(0);
+        return context.HasSequence(Source.Id) ? row => numbers[row] == 0 && initial is not null ? initial : Read(numbers[row], new(input, row)) : _ => initial!;
 
-        string Read(int number)
+        string Read(int number, ExpressionRow? row = null)
         {
-            var source = context.Value(Source, number).Trim();
-            return source.Length == 0 ? source : FileAttributeValues.ReadName(context, Source, number);
+            var source = context.Value(Source, number, row).Trim();
+            return source.Length == 0 ? source : FileAttributeValues.ReadName(context, Source, number, row);
         }
     }
 

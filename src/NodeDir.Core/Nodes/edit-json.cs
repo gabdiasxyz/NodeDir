@@ -30,12 +30,12 @@ internal static class EditJsonNode
             using var replacement = context.HasSequence(Value.Id) ? null : ReadReplacement(0);
             var numbers = context.SequenceNumbers(input);
             var changed = context.Preview is null ? null : new HashSet<int>();
-            var result = JsonFiles.Transform(context, input, Name, "edited", row => source ?? ReadSource(numbers[row]), attribute, (row, document, original) =>
+            var result = JsonFiles.Transform(context, input, Name, "edited", row => source ?? ReadSource(numbers[row], new(input, row)), attribute, (row, document, original) =>
             {
                 var number = numbers[row];
-                var (currentField, segments) = field ?? ReadField(number);
+                var (currentField, segments) = field ?? ReadField(number, new(input, row));
                 var positions = new int[segments.Length];
-                using var rowReplacement = replacement is null ? ReadReplacement(number) : null;
+                using var rowReplacement = replacement is null ? ReadReplacement(number, new(input, row)) : null;
                 var value = (rowReplacement ?? replacement)!.RootElement;
                 var selected = JsonFiles.SelectField(document, currentField, segments, positions);
                 if (JsonElement.DeepEquals(selected, value))
@@ -59,23 +59,23 @@ internal static class EditJsonNode
         }
         catch (FormatException error) { return new([], error.Message); }
 
-        (string Field, string[] Segments) ReadField(int number)
+        (string Field, string[] Segments) ReadField(int number, ExpressionRow? row = null)
         {
-            var field = context.Value(JsonFiles.Field, number);
+            var field = context.Value(JsonFiles.Field, number, row);
             return (field, JsonFiles.ParseField(field));
         }
 
-        string ReadSource(int number)
+        string ReadSource(int number, ExpressionRow? row = null)
         {
-            var source = context.Value(JsonFiles.Source, number).Trim();
+            var source = context.Value(JsonFiles.Source, number, row).Trim();
             if (source.Any(char.IsWhiteSpace))
                 throw new FormatException("Use an attribute name without spaces.");
             return source;
         }
 
-        JsonDocument ReadReplacement(int number)
+        JsonDocument ReadReplacement(int number, ExpressionRow? row = null)
         {
-            try { return JsonFiles.Parse(context.Value(Value, number)); }
+            try { return JsonFiles.Parse(context.Value(Value, number, row)); }
             catch (JsonException error)
             {
                 throw new FormatException($"Invalid JSON Value. Use a JSON literal and put double quotes around strings. {error.Message}", error);

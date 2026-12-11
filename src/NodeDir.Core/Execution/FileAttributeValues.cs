@@ -11,9 +11,9 @@ internal static class FileAttributeValues
     public static GraphPort Output(Func<IReadOnlyDictionary<string, string>, PortType> resolve) =>
         new(OutputId, "Attribute", PortType.String, ResolveType: resolve);
 
-    public static string ReadName(NodeContext context, NodeParameter? parameter = null, int number = 0)
+    public static string ReadName(NodeContext context, NodeParameter? parameter = null, int number = 0, ExpressionRow? row = null)
     {
-        var name = context.Value(parameter ?? NameParameter, number).Trim();
+        var name = context.Value(parameter ?? NameParameter, number, row).Trim();
         if (name.Length == 0 || name.Any(char.IsWhiteSpace))
             throw new FormatException("Use an attribute name without spaces.");
         return name;
@@ -50,7 +50,8 @@ internal static class FileAttributeValues
                     FileEpoch = result.FileEpochs?[i]
                 };
             }
-            attribute = new([]) { Series = new(name, rows) { SourceEpoch = context.FileSelectionEpoch } };
+            var epoch = context.FileSelectionEpoch;
+            attribute = new([]) { Series = new(name, rows) { SourceEpoch = epoch, ExpressionRows = i => new(result, i, epoch) } };
         }
         catch (Exception error) when (error is FormatException or ArithmeticException)
         {

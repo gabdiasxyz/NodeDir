@@ -13,7 +13,7 @@ internal static class CompareNode
     {
         ReferencedInputs = parameters =>
         {
-            try { return Inputs(Parse(parameters.GetValueOrDefault(Condition, DefaultCondition))); }
+            try { return Inputs(NativeExpression.Parse(parameters.GetValueOrDefault(Condition, DefaultCondition))); }
             catch (FormatException) { return []; } // Diagnose at runtime if the node is demanded.
         }
     };
@@ -23,18 +23,20 @@ internal static class CompareNode
 
     private static NodeResult Evaluate(NodeContext context)
     {
-        var expression = Parse(context.Value(Condition), context.CancellationToken);
+        var expression = NativeExpression.Parse(context.Value(Condition), context.CancellationToken);
         var ids = Inputs(expression);
-        return ValueOperation.Apply(context, ids, values => expression.EvaluateBoolean(name =>
-            values[Array.IndexOf(ids, name == "InputA" ? ValueOperation.Left : ValueOperation.Right)], context.CancellationToken));
-    }
-
-    private static NativeExpression Parse(string condition, CancellationToken token = default)
-    {
-        var expression = NativeExpression.Parse(condition, token);
-        if (expression.Names.FirstOrDefault(name => name is not ("InputA" or "InputB")) is { } unknown)
-            throw new FormatException($"Unknown Compare operand [{unknown}]. Use InputA or InputB.");
-        return expression;
+        var attribute = expression.Names.FirstOrDefault(name => name is not ("InputA" or "InputB"));
+        return ValueOperation.Apply(context, ids, (values, _, row) =>
+        {
+            if (row is null && attribute is not null)
+                throw new FormatException($"Unknown Compare operand [{attribute}]. Use InputA or InputB, or attach the attribute to an unambiguous file row.");
+            return expression.EvaluateBoolean(name => name switch
+            {
+                "InputA" => values[0],
+                "InputB" => values[^1],
+                _ => ExpressionReferences.ReadAttribute(name, row)
+            }, context.CancellationToken);
+        });
     }
 
     // Keep Input A first when both sides are wired, even if the expression starts with B.

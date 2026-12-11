@@ -21,7 +21,7 @@ internal static class RunToolNode
         "or use a standalone {StagedOutput} for File or {StagedOutputFolder} for Folder. The tool writes to a temporary location; " +
         "on success NodeDir publishes to a new Output Path without overwriting or retriggering the same Watch session. This does not sandbox the tool. " +
         "Relative Staged Output runs in the private staging directory and passes only the staged filename for {StagedOutput}. " +
-        "Batch runs a direct command once, expanding each standalone {FilesIn} to one argument per current file in selection order. Other arguments and Output Path use scalar values or the first eligible row. " +
+        "Batch runs a direct command once, expanding each standalone {FilesIn} to one argument per current file in selection order. Other arguments and Output Path use scalar values or the first eligible row, but attached attribute references require exactly one eligible row. " +
         "If a tool starts but needs administrator privileges for its work, use Open with Administrator Privileges before running the project.",
         PortType.Files, PortType.Files, [new(Expression, "Expression", PortType.String, "", Connectable: false, Multiline: true),
             new(UseShell, "Use Shell", PortType.Boolean, "false", Connectable: false, Optional: true),
@@ -166,7 +166,7 @@ internal static class RunToolNode
             {
                 if (!IsEligible(row))
                     throw new IOException("The input must be a current absolute file path.");
-                string? Value(string id) => context.ValueAt(id, input, row, ordinal);
+                string? Value(string id) => context.ValueAt(id, input, row, ordinal, bindAttributes: batchRows is not { Count: > 1 });
                 var destination = returnsOriginals ? null : RequireAbsentOutput(Value(OutputPath), context, folderOutput, stageOutput);
                 if (stageOutput)
                     staging = new(destination!, folderOutput);

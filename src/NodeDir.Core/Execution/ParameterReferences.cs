@@ -26,7 +26,7 @@ public static class ParameterReferences
     }
 
     internal enum Grammar { Text, Condition, RegexPattern, RegexReplacement, RenameReplacement, Literal }
-    internal enum PartKind { Syntax, Literal, Reference, Sequence, Row, Expression }
+    internal enum PartKind { Syntax, Literal, Reference, Sequence, Row, Expression, Attribute }
     internal readonly record struct Part(PartKind Kind, string Text, ValueSeries? Series = null,
         StringExpression.Program? Expression = null);
 
@@ -205,6 +205,7 @@ public static class ParameterReferences
             return null;
         var template = new RowTemplate(parts);
         var rows = new ValueRow[first.Rows.Count];
+        var scopes = new ExpressionRow?[rows.Length];
         var ordinals = new Ordinals();
         var hasExpressions = HasExpression(parts);
         List<string>? errors = null;
@@ -216,9 +217,13 @@ public static class ParameterReferences
             var number = ordinals.Next(row.IsPlaceholder);
             try
             {
+                var scope = first.ExpressionRows?.Invoke(i);
                 var bound = template.Bind(row, first, (series, value) =>
-                    (value.FileEpoch ?? series.SourceEpoch) == (row.FileEpoch ?? first.SourceEpoch));
-                rows[i] = row with { Value = bound is null ? null : Format(bound, number, token) };
+                    (value.FileEpoch ?? series.SourceEpoch) == (row.FileEpoch ?? first.SourceEpoch),
+                    (series, index) => scope = scope is { } current && series.ExpressionRows?.Invoke(index) is { } other
+                        ? current.Merge(other) : null);
+                scopes[i] = scope;
+                rows[i] = row with { Value = bound is null ? null : Format(bound, number, token, scope) };
             }
             catch (FormatException error) when (hasExpressions)
             {
@@ -237,7 +242,7 @@ public static class ParameterReferences
             if (failures > errors.Count) errors.Add($"{failures - errors.Count} more rows failed.");
             warning = string.Join("\n", errors);
         }
-        return first with { Rows = rows };
+        return first with { Rows = rows, ExpressionRows = i => scopes[i] };
     }
 
     internal sealed class RowTemplate(Part[] parts)
@@ -254,7 +259,7 @@ public static class ParameterReferences
         }
 
         internal Part[]? Bind(ValueRow target, ValueSeries? ownSeries,
-            Func<ValueSeries, ValueRow, bool> current)
+            Func<ValueSeries, ValueRow, bool> current, Action<ValueSeries, int>? matched = null)
         {
             Dictionary<StringExpression.Program, StringExpression.Program>? programs = null;
             return BindParts(parts, 0);
@@ -290,9 +295,12 @@ public static class ParameterReferences
                         continue;
                     }
                     // The source lane itself is already unambiguous, including duplicate paths.
-                    var row = ReferenceEquals(series, ownSeries) ? target : _indexes[series].Find(target);
-                    if (row?.Value is not { } value || (!row.IsPlaceholder && !ReferenceEquals(series, ownSeries) && !current(series, row)))
+                    var own = ReferenceEquals(series, ownSeries);
+                    var index = own ? -1 : _indexes[series].Find(target);
+                    var row = own ? target : index >= 0 ? series.Rows[index] : null;
+                    if (row?.Value is not { } value || (!row.IsPlaceholder && !own && !current(series, row)))
                         return null;
+                    if (!own) matched?.Invoke(series, index);
                     bound[i] = new(PartKind.Literal, TypedValue.Format(value));
                 }
                 return bound;
@@ -303,47 +311,58 @@ public static class ParameterReferences
         // without an occurrence identity may pair across independent series.
         private sealed class RowIndex
         {
-            private readonly Dictionary<string, ValueRow?> _paths = new(StringComparer.Ordinal);
-            private readonly Dictionary<object, ValueRow?> _files = new(ReferenceEqualityComparer.Instance);
-            private readonly Dictionary<object, ValueRow?> _samples = new(ReferenceEqualityComparer.Instance);
+            private readonly ValueSeries _series;
+            private readonly Dictionary<string, int> _paths = new(StringComparer.Ordinal);
+            private readonly Dictionary<object, int> _files = new(ReferenceEqualityComparer.Instance);
+            private readonly Dictionary<object, int> _samples = new(ReferenceEqualityComparer.Instance);
 
             internal RowIndex(ValueSeries series)
             {
-                foreach (var row in series.Rows)
+                _series = series;
+                for (var i = 0; i < series.Rows.Count; i++)
+                {
+                    var row = series.Rows[i];
                     if (row.IsPlaceholder)
                     {
-                        if (row.PlaceholderOccurrence is { } sample) Add(_samples, sample, row);
+                        if (row.PlaceholderOccurrence is { } sample) Add(_samples, sample, i);
                     }
                     else
                     {
-                        Add(_paths, row.SourcePath, row);
-                        if (row.FileOccurrence is { } file) Add(_files, file, row);
+                        Add(_paths, row.SourcePath, i);
+                        if (row.FileOccurrence is { } file) Add(_files, file, i);
                     }
+                }
             }
 
-            internal ValueRow? Find(ValueRow target)
+            internal int Find(ValueRow target)
             {
-                var row = target.IsPlaceholder ? target.PlaceholderOccurrence is { } sample ? _samples.GetValueOrDefault(sample) : null
-                    : target.FileOccurrence is { } file ? _files.GetValueOrDefault(file) : PathOnly(target.SourcePath);
-                return row is not null && StringComparer.Ordinal.Equals(row.SourcePath, target.SourcePath) ? row : null;
+                var index = target.IsPlaceholder ? target.PlaceholderOccurrence is { } sample ? _samples.GetValueOrDefault(sample, -1) : -1
+                    : target.FileOccurrence is { } file ? _files.GetValueOrDefault(file, -1) : PathOnly(target.SourcePath);
+                return index >= 0 && StringComparer.Ordinal.Equals(_series.Rows[index].SourcePath, target.SourcePath) ? index : -1;
             }
 
-            private ValueRow? PathOnly(string path) => _paths.GetValueOrDefault(path) is { FileOccurrence: null } row ? row : null;
-
-            private static void Add<TKey>(Dictionary<TKey, ValueRow?> entries, TKey key, ValueRow row) where TKey : notnull
+            private int PathOnly(string path)
             {
-                if (!entries.TryAdd(key, row)) entries[key] = null;
+                var index = _paths.GetValueOrDefault(path, -1);
+                return index >= 0 && _series.Rows[index].FileOccurrence is null ? index : -1;
+            }
+
+            private static void Add<TKey>(Dictionary<TKey, int> entries, TKey key, int row) where TKey : notnull
+            {
+                if (!entries.TryAdd(key, row)) entries[key] = -1;
             }
         }
     }
 
     internal static bool HasSequence(IEnumerable<Part> parts) => Walk(parts).Any(part => part.Kind == PartKind.Sequence);
+    internal static bool HasAttributes(IEnumerable<Part> parts) => Walk(parts).Any(part => part.Kind == PartKind.Attribute);
 
     internal static bool HasExpression(IEnumerable<Part> parts) => parts.Any(part => part.Kind == PartKind.Expression);
 
-    internal static string Format(Part[] parts, int number = 0, CancellationToken token = default) => new Render(number, token).Format(parts);
+    internal static string Format(Part[] parts, int number = 0, CancellationToken token = default, ExpressionRow? row = null) =>
+        new Render(number, token, row).Format(parts);
 
-    private sealed class Render(int number, CancellationToken token)
+    private sealed class Render(int number, CancellationToken token, ExpressionRow? row)
     {
         internal const int MaxOutput = 4 * 1024 * 1024;
         private const int MaxPrograms = 4096;
@@ -381,7 +400,9 @@ public static class ParameterReferences
             if (_computed.TryGetValue(program, out var value)) return value;
             if (_computed.Count >= MaxPrograms)
                 throw new FormatException($"String template exceeds {MaxPrograms} expressions.");
-            value = program.Expression.Evaluate(slot => Operand(program.Arguments[slot], depth + 1), program.ArgumentTypes, token);
+            value = program.Expression.Evaluate(slot => program.Arguments[slot] is [{ Kind: PartKind.Attribute } attribute]
+                ? ExpressionReferences.ReadAttribute(attribute.Text, row)
+                : Operand(program.Arguments[slot], depth + 1), program.ArgumentTypes, token);
             if (_computed.Count >= MaxPrograms)
                 throw new FormatException($"String template exceeds {MaxPrograms} expressions.");
             _remaining -= value.Length;
@@ -415,10 +436,11 @@ public static class ParameterReferences
         internal int Next(bool sample) => sample ? _sample++ : _real++;
     }
 
-    internal static string Replace(Regex regex, string text, Part[] parts, int number = 0, CancellationToken token = default)
+    internal static string Replace(Regex regex, string text, Part[] parts, int number = 0, CancellationToken token = default,
+        ExpressionRow? row = null)
     {
         if (parts.All(part => part.Kind == PartKind.Syntax)) return regex.Replace(text, Format(parts));
-        var render = new Render(number, token);
+        var render = new Render(number, token, row);
         if (!HasExpression(parts)) return regex.Replace(text, match => string.Concat(parts.Select(part => Replacement(match, part))));
         var output = new StringBuilder();
         var end = 0;
@@ -607,7 +629,7 @@ public static class ParameterReferences
                             if (Reference(part.Text) is not { } target)
                             {
                                 if (expressionArgument)
-                                    throw new FormatException($"Unknown parameter reference [{part.Text}] in string expression.");
+                                    return [part with { Kind = PartKind.Attribute }];
                                 if (node.Kind == BuildStringNode.Id && BuildStringNode.IsInputReference(part.Text))
                                     throw new FormatException($"Unknown parameter reference {{{part.Text}}}.");
                                 return [part];

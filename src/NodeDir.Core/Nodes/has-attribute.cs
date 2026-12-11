@@ -12,11 +12,11 @@ internal static class HasAttributeNode
     {
         if (context.Input is null)
             return new([], "Connect a file list to Has Attribute.");
-        var name = FileAttributeValues.ReadName(context);
+        var name = context.HasAttributeReferences(FileAttributeValues.NameId) ? "Attribute" : FileAttributeValues.ReadName(context);
         var rows = context.ReadFileRows();
         var result = context.SelectionRows(rows, rows);
         var numbers = context.HasSequence(FileAttributeValues.NameId) ? context.SequenceNumbers(result) : null;
         return FileAttributeValues.WithSeries(result, context, name,
-            (row, _) => result.AttributeAt(numbers is null ? name : FileAttributeValues.ReadName(context, number: numbers[row]), row) is not null, Present);
+            (row, _) => result.AttributeAt(numbers is null ? name : FileAttributeValues.ReadName(context, number: numbers[row], row: new(result, row)), row) is not null, Present);
     }
 }

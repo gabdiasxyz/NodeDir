@@ -74,22 +74,25 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
         (IsCurrentAtEpoch?.Invoke(destination, Input?.RelatedEpochFor(source) ?? FileSelectionEpoch)
             ?? isRelatedCurrent?.Invoke(destination)) != false;
     public PortType VariableType { get; } = variableType;
-    public string Value(string id) => parameters[id];
-    internal string Value(NodeParameter parameter, int number = 0) => HasSequence(parameter.Id)
-        ? Value(parameter.Id, number) : parameters.GetValueOrDefault(parameter.Id, parameter.DefaultValue);
-    internal string Value(string id, int number) => StringTemplates.TryGetValue(id, out var parts)
-        ? ParameterReferences.Format(parts, number, CancellationToken) : Value(id);
-    internal bool HasSequence(string id) => StringTemplates.TryGetValue(id, out var parts) && ParameterReferences.HasSequence(parts);
+    public string Value(string id) => parameters.TryGetValue(id, out var value) ? value : Value(id, 0);
+    internal string Value(NodeParameter parameter, int number = 0, ExpressionRow? row = null) => HasSequence(parameter.Id)
+        ? Value(parameter.Id, number, row) : parameters.GetValueOrDefault(parameter.Id, parameter.DefaultValue);
+    internal string Value(string id, int number, ExpressionRow? row = null) => StringTemplates.TryGetValue(id, out var parts)
+        ? ParameterReferences.Format(parts, number, CancellationToken, row) : parameters[id];
+    internal bool HasSequence(string id) => StringTemplates.TryGetValue(id, out var parts) &&
+        (ParameterReferences.HasSequence(parts) || ParameterReferences.HasAttributes(parts));
+    internal bool HasAttributeReferences(string id) => StringTemplates.TryGetValue(id, out var parts) && ParameterReferences.HasAttributes(parts);
     internal bool HasSequenceExpression(string id) => StringTemplates.TryGetValue(id, out var parts) &&
-        ParameterReferences.HasExpression(parts) && ParameterReferences.HasSequence(parts);
+        ParameterReferences.HasExpression(parts) && (ParameterReferences.HasSequence(parts) || ParameterReferences.HasAttributes(parts));
     private Dictionary<string, ParameterReferences.RowTemplate>? _seriesRowTemplates;
 
-    internal string? ValueAt(string id, NodeResult selection, int row, int number)
+    internal string? ValueAt(string id, NodeResult selection, int row, int number, bool bindAttributes = true)
     {
+        ExpressionRow? scope = bindAttributes ? new(selection, row, FileSelectionEpoch) : null;
         if (!RowTemplates.TryGetValue(id, out var template))
         {
             if (!SeriesInputs.TryGetValue(id, out var series))
-                return Value(id, number);
+                return Value(id, number, scope);
             _seriesRowTemplates ??= new(StringComparer.Ordinal);
             if (!_seriesRowTemplates.TryGetValue(id, out template))
             {
@@ -104,7 +107,7 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
         };
         var parts = template.Bind(target, null, (series, value) => IsCurrentAssociation(target.SourcePath,
             value.FileEpoch ?? series.SourceEpoch, selection.FileEpochAt(row, FileSelectionEpoch)));
-        return parts is null ? null : ParameterReferences.Format(parts, number, CancellationToken);
+        return parts is null ? null : ParameterReferences.Format(parts, number, CancellationToken, scope);
     }
     internal int[] SequenceNumbers(NodeResult selection, IReadOnlyList<int>? rows = null)
     {

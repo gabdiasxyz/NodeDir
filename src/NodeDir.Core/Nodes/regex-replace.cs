@@ -17,14 +17,14 @@ internal static class RegexReplaceNode
     {
         var pattern = RegexNode.ReadPattern(context);
         var parts = context.StringTemplates.GetValueOrDefault(Replacement);
-        return ValueOperation.Apply(context, ["value"], (values, number) =>
+        return ValueOperation.Apply(context, ["value"], (values, number, row) =>
         {
             try
             {
-                var regex = pattern(number);
+                var regex = pattern(number, row);
                 return parts is null
                     ? regex.Replace((string)values[0], context.Value(Replacement))
-                    : ParameterReferences.Replace(regex, (string)values[0], parts, number, context.CancellationToken);
+                    : ParameterReferences.Replace(regex, (string)values[0], parts, number, context.CancellationToken, row);
             }
             catch (RegexMatchTimeoutException) { throw new FormatException("The regular expression took too long to match."); }
         }, placeholderErrorWarning: "The regular expression took too long to match some placeholder values.");

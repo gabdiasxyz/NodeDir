@@ -26,7 +26,7 @@ internal static class SetAttributeNode
         var indexed = series is null ? null : IndexSeries(context, result, targets, series, samplesOnly);
         var hasRowTemplate = context.RowTemplates.ContainsKey(ValueId);
         var numbers = series is null && (hasRowTemplate || context.HasSequence(ValueId)) ? context.SequenceNumbers(result) : null;
-        var scalar = series is null && !hasRowTemplate ? context.ReadValue(ValueId) : null;
+        var scalar = series is null && !hasRowTemplate && !context.HasAttributeReferences(ValueId) ? context.ReadValue(ValueId) : null;
         var attributes = FileAttributeValues.Copy(input);
         attributes.Remove(name);
         var rowAttributes = result.RowAttributes?.Without(name);
@@ -55,11 +55,10 @@ internal static class SetAttributeNode
         IComparable? Value(int row)
         {
             context.CancellationToken.ThrowIfCancellationRequested();
-            if (hasRowTemplate)
+            if (numbers is not null)
                 return context.ValueAt(ValueId, result, row, numbers![row]) is { } bound
                     ? TypedValue.Parse(bound, context.ValueTypes[ValueId]) : null;
-            return numbers is not null ? context.ReadValue(ValueId, numbers[row])
-                : indexed is null ? scalar : indexed.GetValueOrDefault(row);
+            return indexed is null ? scalar : indexed.GetValueOrDefault(row);
         }
     }
 

@@ -11,7 +11,8 @@ internal static class ReadAttributeNode
         if (context.Input is null)
             return new([], "Connect a file list to Read Attribute.");
         // Read system-provided attributes such as Validation Error by their literal names.
-        var name = context.Value(FileAttributeValues.NameParameter).Trim();
+        var rowAttributes = context.HasAttributeReferences(FileAttributeValues.NameId);
+        var name = rowAttributes ? "Attribute" : context.Value(FileAttributeValues.NameParameter).Trim();
         if (name.Length == 0)
             return new([], "Enter an attribute name.");
         var type = context.SelectedType(FileAttributeValues.TypeId);
@@ -20,7 +21,9 @@ internal static class ReadAttributeNode
         var numbers = context.HasSequence(FileAttributeValues.NameId) ? context.SequenceNumbers(result) : null;
         return FileAttributeValues.WithSeries(result, context, name, (row, file) =>
         {
-            var attribute = numbers is null ? name : context.Value(FileAttributeValues.NameParameter, numbers[row]).Trim();
+            var attribute = numbers is null ? name : context.Value(FileAttributeValues.NameParameter, numbers[row], new(result, row)).Trim();
+            if (attribute.Length == 0)
+                throw new FormatException("Enter an attribute name.");
             return FileAttributeValues.ReadTyped(result.AttributeAt(attribute, row), type, attribute, file);
         });
     }
