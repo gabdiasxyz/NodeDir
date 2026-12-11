@@ -122,7 +122,6 @@ if (args[0] is "is-valid" or "show-components")
     try
     {
         var inspected = ProjectAliases.Inspect(args[1]);
-        ProjectArguments.ValidateNames(inspected);
         if (components) ProjectArguments.Describe(inspected, args.Length == 3);
         else Console.WriteLine("Project is valid.");
         return 0;

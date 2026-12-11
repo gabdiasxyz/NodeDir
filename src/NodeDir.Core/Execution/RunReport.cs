@@ -159,12 +159,61 @@ public sealed class RunReport(TextWriter standardOutput, TextWriter diagnostics)
         return failed || failures > 0;
     }
 
+    // After all operators finish, check the reported rows against the same generation
+    // ledger as FileFlow consumers. A reused path does not revive an older row.
+    internal static void ProjectNamedFileGroups(GraphData graph, Dictionary<int, NodeResult> results,
+        Func<string, int, bool> isCurrent)
+    {
+        for (var index = 0; index < graph.Nodes.Length; index++)
+        {
+            var node = graph.Nodes[index];
+            if (!results.TryGetValue(index, out var result))
+                continue;
+            if (IsNamedFileGroups(node))
+                results[index] = Project(result);
+            else if (graph.IsSubnetExport && node.Network is { } child && result.Children is not null)
+            {
+                Dictionary<string, NodeResult>? ports = null;
+                foreach (var output in child.Nodes.Where(IsNamedFileGroups))
+                {
+                    var id = output.Port!.Id;
+                    if (result.Ports.TryGetValue(id, out var value) && Project(value) is { NamedReportGroups: not null } projected)
+                    {
+                        ports ??= new(result.Ports);
+                        ports[id] = projected;
+                    }
+                }
+                if (ports is not null)
+                    results[index] = result with { Ports = ports };
+            }
+        }
+
+        static bool IsNamedFileGroups(SavedNode node) => node.Kind == GraphPorts.Output && node.Port!.Type == PortType.FileGroups;
+
+        NodeResult Project(NodeResult result)
+        {
+            if (result is { IsInactive: true } or { Error: not null } || result.Groups.Count == 0)
+                return result;
+            var changed = false;
+            var groups = result.Groups.Select(group =>
+            {
+                var selection = group.Selection;
+                var rows = group.SelectMemberRows(isCurrent);
+                if (rows.Length == selection.Files.Count)
+                    return group;
+                changed = true;
+                return group with { Selection = selection.SelectRows(rows) };
+            }).ToArray();
+            return changed ? result with { NamedReportGroups = groups } : result;
+        }
+    }
+
     private void ReportNamedOutput(NodeResult result, PortType type, string name)
     {
         if (type is PortType.String or PortType.Number or PortType.Boolean && result is { Scalar: null, Series.Rows.Count: 0 })
             standardOutput.WriteLine($"{name}: 0 values output.");
         else
-            ReportValue(result, type, name);
+            ReportValue(result.NamedReportGroups is { } groups ? result with { Groups = groups } : result, type, name);
     }
 
     private void ReportValue(NodeResult result, PortType type, string name)

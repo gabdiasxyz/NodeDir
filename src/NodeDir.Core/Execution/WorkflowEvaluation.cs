@@ -22,8 +22,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
     public IReadOnlyDictionary<int, NodeResult> Evaluate(GraphData graph)
     {
         graph.Validate();
-        int[] previewTriggers = !execute &&
-            !graph.Nodes.Any(node => node.Network is { } child && WatchWorkflow.ContainsWatcher(child))
+        int[] previewTriggers = !execute && !WatchWorkflow.ContainsNestedWatcher(graph)
             ? WatchIndices(graph).ToArray() : [];
         var hasRouting = graph.HasConditionalRouting;
         var conditional = hasRouting || HasWiredInputDefaults(graph) || watch is not null || previewTriggers.Length > 0 ||
@@ -43,7 +42,10 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             watchPaths: watchPaths);
         if (previewTriggers.Length > 0)
             return PreviewWatchEvents(graph, plan, previewTriggers, hasRouting, watchPaths!);
-        return conditional || graph.HasLoops ? RunConditional(new(plan, watchNode: watch?.Node)) : Run(plan, new Dictionary<string, Signal>()).Results;
+        var results = conditional || graph.HasLoops ? RunConditional(new(plan, watchNode: watch?.Node)) : Run(plan, new Dictionary<string, Signal>()).Results;
+        if (execute && _lastChange.Count > 0)
+            RunReport.ProjectNamedFileGroups(graph, results, IsCurrent);
+        return results;
     }
 
     private static bool HasWiredInputDefaults(GraphData graph) =>

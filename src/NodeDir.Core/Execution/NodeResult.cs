@@ -40,6 +40,14 @@ public sealed record FileGroup(string Name, NodeResult Selection)
 {
     internal static StringComparer NameComparer { get; } = StringComparer.OrdinalIgnoreCase;
     internal int Epoch { get; init; }
+
+    internal int[] SelectMemberRows(Func<string, int, bool>? isVisible, CancellationToken cancellationToken = default) =>
+        Enumerable.Range(0, Selection.Files.Count).Where(row =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Selection.IsPlaceholderAt(row) ||
+                isVisible?.Invoke(Selection.Files[row], Selection.FileEpochAt(row, Epoch)) != false;
+        }).ToArray();
 }
 
 public sealed record NodeResult(IReadOnlyList<string> Files, string? Error = null, string? Warning = null, string? Scalar = null)
@@ -62,6 +70,8 @@ public sealed record NodeResult(IReadOnlyList<string> Files, string? Error = nul
     internal bool IsPreviewInspection { get; init; }
     internal bool IsInspection => IsIterationInspection || IsPreviewInspection;
     public IReadOnlyList<FileGroup> Groups { get; init; } = [];
+    // The completed Run's named report is a view, not the group selection supplied to consumers.
+    internal IReadOnlyList<FileGroup>? NamedReportGroups { get; init; }
     // Group projections can retain live rows after dropping stale ones; a manifest must not certify that subset.
     internal bool HasDroppedStaleGroupMembers { get; init; }
     internal int? SelectionEpoch { get; init; }

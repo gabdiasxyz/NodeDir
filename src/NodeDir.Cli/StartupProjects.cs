@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -46,7 +45,7 @@ internal sealed class StartupProjects(string home)
     {
         if (permissions.Refusal(graph) is { } refusal)
             throw new InvalidDataException(refusal);
-        if (graph.Nodes.Any(node => node.Network is { } child && WatchWorkflow.ContainsWatcher(child)))
+        if (WatchWorkflow.ContainsNestedWatcher(graph))
             throw new InvalidDataException("Place Watch Folder on the root graph, not inside a subnet.");
     }
 
@@ -76,7 +75,11 @@ internal sealed class StartupProjects(string home)
                 { Parameters = values.Count == 0 ? null : values };
             // Set config first: an old or orphan launcher cannot run without an approved entry.
             WriteConfig(config, schedule);
-            try { WriteScript(Script(id), script); }
+            try
+            {
+                // Windows Script Host recognizes a Unicode BOM for paths outside the ANSI code page.
+                ProjectFile.WriteAtomically(Script(id), script, requireExisting: false, encoding: Encoding.Unicode);
+            }
             catch
             {
                 if (previous is null) File.Delete(config); else WriteConfig(config, previous);
@@ -376,17 +379,6 @@ internal sealed class StartupProjects(string home)
 
     private static string Quote(string value) => "\"" + value.TrimEnd(Path.DirectorySeparatorChar) + "\"";
     private static string QuoteScript(string value) => "\"" + value.Replace("\"", "\"\"") + "\"";
-    private static void WriteScript(string path, string script)
-    {
-        var temporary = path + "." + Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture) + ".tmp";
-        try
-        {
-            // Windows Script Host recognizes a Unicode BOM for paths outside the ANSI code page.
-            File.WriteAllText(temporary, script, Encoding.Unicode);
-            File.Move(temporary, path, overwrite: true);
-        }
-        finally { File.Delete(temporary); }
-    }
 }
 
 [SupportedOSPlatform("windows")]

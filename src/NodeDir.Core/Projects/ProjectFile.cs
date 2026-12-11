@@ -174,12 +174,15 @@ public static class ProjectFile
 
     public static void WriteAtomically(string path, string contents) => WriteAtomically(path, contents, requireExisting: false);
 
-    private static void WriteAtomically(string path, string contents, bool requireExisting)
+    internal static void WriteAtomically(string path, string contents, bool requireExisting, Encoding? encoding = null)
     {
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            File.WriteAllText(temporary, contents);
+            if (encoding is null)
+                File.WriteAllText(temporary, contents);
+            else
+                File.WriteAllText(temporary, contents, encoding);
             if (requireExisting)
                 File.Replace(temporary, path, null);
             else

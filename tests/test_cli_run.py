@@ -246,6 +246,68 @@ class ProjectRunTests(unittest.TestCase):
                                                      if line.startswith('Output: ')])
                     self.assertEqual(before, self.project.read_bytes())
 
+    def test_named_file_groups_omit_removed_rows_without_deduplicating_survivors(self):
+        env = self.startup_environment()
+        stale = self.source / 'stale.tmp'
+        source = {'kind': 'input', 'parameters': {},
+                  'port': {'id': 'source', 'label': 'Source', 'type': 'Files'}}
+        output = {'kind': 'output', 'parameters': {},
+                  'port': {'id': 'grouped', 'label': 'Grouped', 'type': 'FileGroups'}}
+        for exported in (False, True):
+            for remove in (False, True):
+                with self.subTest(exported=exported, remove=remove):
+                    stale.write_bytes(b'to be removed')
+                    nodes = [source, node('group', 'Selection'), output,
+                             node('filter-by-extension', '.tmp' if remove else '.unused'),
+                             {'kind': 'remove', 'parameters': {}}]
+                    links = [link(0, 1, 'port'), link(1, 2, 'groups', 'port'), link(0, 3, 'port'), link(3, 4)]
+                    if exported:
+                        nodes = [{'kind': 'subnet', 'name': 'Exported', 'parameters': {},
+                                  'network': {'nodes': nodes, 'links': links}}]
+                        links = []
+                    before = self.save(nodes, links, version=4, subnetExport=exported)
+                    result = self.run_cli('run', self.project, '--param',
+                                          'source=input/stale.tmp,input/original.txt,input/original.txt', env=env)
+                    self.assertEqual(0, result.returncode, result.stderr)
+                    self.assertEqual('', result.stderr)
+                    self.assertEqual(b'original contents', self.original.read_bytes())
+                    self.assertEqual(not remove, stale.exists())
+                    lines = result.stdout.splitlines()
+                    header = f'Output: Grouped (node {"1." if exported else ""}3): group: Selection'
+                    self.assertEqual(1, lines.count(header), result.stdout)
+                    rows = []
+                    for line in lines[lines.index(header) + 1:]:
+                        if not line.startswith('  '):
+                            break
+                        rows.append(line)
+                    self.assertEqual(([f'  {stale}'] if not remove else []) + [f'  {self.original}'] * 2, rows)
+                    self.assertIn(f'Remove (node 5): {int(remove)} removed.', result.stdout)
+                    self.assertEqual('Run finished.', lines[-1])
+                    self.assertEqual(before, self.project.read_bytes())
+
+    def test_named_file_groups_do_not_report_a_replacement_as_the_removed_row(self):
+        replacement = self.folder / 'replacement'
+        replacement.mkdir()
+        (replacement / self.original.name).write_bytes(b'replacement contents')
+
+        def group_output(label):
+            return {'kind': 'output', 'parameters': {},
+                    'port': {'id': label.lower(), 'label': label, 'type': 'FileGroups'}}
+
+        before = self.save([node('goto', './input'), node('group', 'Old'), group_output('Old'),
+                            {'kind': 'remove', 'parameters': {}}, node('goto', './replacement'),
+                            node('copy', './input'), node('group', 'New'), group_output('New')],
+                           [link(0, 1), link(1, 2, 'groups', 'port'), link(0, 3), link(4, 5),
+                            link(5, 6), link(6, 7, 'groups', 'port')], version=4)
+        result = self.run_cli('run', self.project, env=self.startup_environment())
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual('', result.stderr)
+        self.assertEqual(b'replacement contents', self.original.read_bytes())
+        self.assertEqual(['Output: Old (node 3): group: Old', 'Remove (node 4): 1 removed.',
+                          'Copy (node 6): 1 copied.', 'Output: New (node 8): group: New',
+                          f'  {self.original}', 'Run finished.'], result.stdout.splitlines())
+        self.assertEqual(before, self.project.read_bytes())
+
     def test_sole_subnet_interface_respects_save_intent_and_legacy_names(self):
         private = {'kind': 'input', 'parameters': {'set-default': 'true', 'default-value': 'saved'},
                    'port': {'id': 'private', 'label': 'Private', 'type': 'String'}}
@@ -277,13 +339,17 @@ class ProjectRunTests(unittest.TestCase):
                 shutil.rmtree(self.output)
                 self.assertEqual(before, self.project.read_bytes())
 
-        before = self.save([with_duplicate], [], version=4, subnetExport=True)
-        for command in ('is-valid', 'run'):
-            with self.subTest(command=command, case='declared export with duplicate names'):
-                result = self.run_cli(command, self.project, env=env)
-                self.assertEqual(1, result.returncode, result.stderr)
-                self.assertIn('empty or duplicate CLI parameter name', result.stderr)
-                self.assert_no_effects(before)
+        for case, nodes, metadata in (
+            ('declared export', [with_duplicate], {'subnetExport': True}),
+            ('root interface', [private, duplicate], {}),
+        ):
+            before = self.save(nodes, [], version=4, **metadata)
+            for command in ('is-valid', 'show-components', 'run'):
+                with self.subTest(command=command, case=case):
+                    result = self.run_cli(command, self.project, env=env)
+                    self.assertEqual(1, result.returncode, result.stderr)
+                    self.assertIn("Input 'Pr!ivate (legacy)' has an empty or duplicate CLI parameter name.", result.stderr)
+                    self.assert_no_effects(before)
 
     def test_exported_subnet_runs_independent_copy_when_sole_export_is_inactive(self):
         export = {'kind': 'output', 'parameters': {},
@@ -871,6 +937,27 @@ class ProjectRunTests(unittest.TestCase):
     def copy_graph(self):
         return [node('goto', './input'), node('copy', './output')], [link(0, 1)]
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows Startup required')
+    def test_nested_watch_is_inspectable_but_cannot_run_at_root_or_startup(self):
+        nodes, links = self.copy_graph()
+        nested = node('watch-folder', './input')
+        for name in ('Inner', 'Outer'):
+            nested = {'kind': 'subnet', 'name': name, 'parameters': {},
+                      'network': {'nodes': [nested], 'links': []}}
+        env = self.startup_environment()
+        before = self.save([*nodes, node('watch-folder', './input'), nested], links, version=4)
+        self.startup_cli(env, 'is-valid', self.project)
+        self.assertIn('Watch Folder', self.startup_cli(env, 'show-components', self.project))
+        for command in ('run', 'startup-schedule'):
+            with self.subTest(command=command):
+                result = self.run_cli(command, self.project, env=env)
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn('Place Watch Folder on the root graph, not inside a subnet.', result.stderr.splitlines()[-1])
+                self.assertEqual('', result.stdout)
+                self.assert_no_effects(before)
+        self.assertEqual([], list(Path(env['NODEDIR_STARTUP_FOLDER']).glob('*')))
+        self.assertEqual([], list((Path(env['NODEDIR_CLI_HOME']) / 'startup').glob('*')))
+
     def read_watch_batch(self, lines, expected='Run finished.'):
         from queue import Empty
         log = []
@@ -1245,6 +1332,9 @@ class ProjectRunTests(unittest.TestCase):
         result = self.run_cli('startup-schedule', self.project, env=env)
         self.assertEqual(0, result.returncode, result.stderr)
         script, = startup.glob('*.vbs')
+        self.assertTrue(script.read_bytes().startswith(b'\xff\xfe'))
+        config, = (state / 'startup').glob('*.json')
+        self.assertTrue(config.read_bytes().startswith(b'{'))  # BOM-less JSON.
         unrelated = startup / 'unrelated.txt'
         unrelated.write_bytes(b'untouched')
         host = Path(os.environ['SystemRoot']) / 'System32/wscript.exe'
@@ -1263,6 +1353,28 @@ class ProjectRunTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual([unrelated], list(startup.iterdir()))
         self.assertEqual(b'untouched', unrelated.read_bytes())
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows Startup required')
+    def test_startup_script_write_failure_rolls_back_schedule_and_cleans_temporary_files(self):
+        before = self.save(*self.copy_graph())
+        env = self.startup_environment()
+        self.startup_cli(env, 'startup-schedule', self.project)
+        script, = Path(env['NODEDIR_STARTUP_FOLDER']).glob('*.vbs')
+        config, = (Path(env['NODEDIR_CLI_HOME']) / 'startup').glob('*.json')
+        previous = config.read_bytes()
+        script.unlink()
+        script.mkdir()  # A file cannot be published over this directory.
+        for replace in (True, False):
+            with self.subTest(replace=replace):
+                if not replace:
+                    config.unlink()
+                result = self.run_cli('startup-schedule', self.project, '--allow-open-with', env=env)
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertEqual([script], list(script.parent.iterdir()))
+                self.assertEqual([config] if replace else [], list(config.parent.iterdir()))
+                if replace:
+                    self.assertEqual(previous, config.read_bytes())
+                self.assert_no_effects(before)
 
     @unittest.skipUnless(os.name == 'nt', 'Windows Startup and PowerShell required')
     def test_startup_effects_use_run_permissions_for_sign_in_and_manual_execution(self):

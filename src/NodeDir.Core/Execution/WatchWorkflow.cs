@@ -15,6 +15,9 @@ public static class WatchWorkflow
     public static bool ContainsWatcher(GraphData graph) => graph.Nodes?.Any(node => node?.Kind == WatchFolderNode.Id ||
         node?.Network is { } child && ContainsWatcher(child)) == true;
 
+    internal static bool ContainsNestedWatcher(GraphData graph) =>
+        graph.Nodes.Any(node => node.Network is { } child && ContainsWatcher(child));
+
     public static async Task RunAsync(GraphData graph, string defaultFolder, string pathBase, Action started,
         Action<IReadOnlyDictionary<int, NodeResult>, IReadOnlyList<WorkflowNotice>> onRun, CancellationToken token,
         Action? onFolderChanged = null, DebugFileJournal? journal = null, OpenWithAuthorization? openWith = null,
@@ -30,7 +33,7 @@ public static class WatchWorkflow
                 throw new InvalidOperationException($"Open With requires explicit approval for '{application}'.");
         if (openWith is null && OpenWithAuthorization.ContainsOpenWith(graph))
             throw new InvalidOperationException("Open With requires explicit approval before starting Watch Folder.");
-        if (graph.Nodes.Any(node => node.Network is { } child && ContainsWatcher(child)))
+        if (ContainsNestedWatcher(graph))
             throw new InvalidDataException("Place Watch Folder on the root graph, not inside a subnet.");
         var indices = Enumerable.Range(0, graph.Nodes.Length).Where(index => graph.Nodes[index].Kind == WatchFolderNode.Id).ToArray();
         if (indices.Length == 0)

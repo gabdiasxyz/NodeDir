@@ -41,11 +41,8 @@ internal static class ProjectArguments
     private static GraphData? ExportedSubnet(GraphData graph) =>
         graph.IsSubnetExport ? graph.StandaloneSubnet : null;
 
-    internal static void ValidateNames(GraphData graph) => ProjectParameterNames.ValidateInterface(ExportedSubnet(graph) ?? graph);
-
     internal static GraphData Bind(GraphData graph, string folder, IReadOnlyDictionary<string, string> values)
     {
-        ValidateNames(graph);
         var exported = ExportedSubnet(graph);
         var interfaceGraph = exported ?? graph;
         var ports = interfaceGraph.Nodes.Where(node => node.Kind == GraphPorts.Input)

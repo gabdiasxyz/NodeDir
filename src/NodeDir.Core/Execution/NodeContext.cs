@@ -38,13 +38,7 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
     {
         var selection = group.Selection;
         CheckPreviewMembers(selection);
-        var isVisible = IsVisibleAtEpoch ?? IsCurrentAtEpoch;
-        var rows = Enumerable.Range(0, selection.Files.Count).Where(row =>
-        {
-            CancellationToken.ThrowIfCancellationRequested();
-            return selection.IsPlaceholderAt(row) ||
-                isVisible?.Invoke(selection.Files[row], selection.FileEpochAt(row, group.Epoch)) != false;
-        }).ToArray();
+        var rows = group.SelectMemberRows(IsVisibleAtEpoch ?? IsCurrentAtEpoch, CancellationToken);
         hasStaleMembers = rows.Length != selection.Files.Count;
         return selection.SelectRows(rows);
     }
