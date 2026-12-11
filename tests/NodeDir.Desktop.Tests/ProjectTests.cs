@@ -1214,6 +1214,319 @@ public sealed class ProjectTests
         finally { window.Close(); fixture.Delete(recursive: true); }
     });
 
+    [Theory]
+    [InlineData("changed")]
+    [InlineData("unchanged")]
+    [InlineData("invalid")]
+    [InlineData("missing")]
+    [InlineData("dirty")]
+    [InlineData("debug")]
+    [InlineData("run")]
+    [InlineData("watch")]
+    public Task ReloadProjectMenuProtectsTheLiveDocument(string scenario) => RunOnSta(() =>
+    {
+        var fixture = Directory.CreateTempSubdirectory("nodedir-reload-");
+        var window = CreateProjectTestWindow(fixture);
+        Button? watchButton = null;
+        Func<bool>? watching = null;
+        try
+        {
+            var menu = Assert.IsType<Menu>(window.FindName("MainMenu"));
+            var projectMenu = menu.Items.OfType<MenuItem>()
+                .Single(item => Equals(item.Header, "_Project"));
+            var reload = Assert.Single(projectMenu.Items.OfType<MenuItem>(), item => Equals(item.Header, "Reload Project"));
+            Assert.False(reload.IsEnabled);
+
+            var path = Path.Combine(fixture.FullName, "Reload.ndir");
+            var graph = new WorkflowGraph();
+            graph.Add("add");
+            if (scenario == "watch")
+                graph.Add("watch-folder").Value = fixture.CreateSubdirectory("inbox").FullName;
+            ProjectFile.Save(path, graph, new(AutomaticPreview: true));
+            window.OpenProject(path);
+            var tabs = Assert.IsType<ListBox>(window.FindName("ProjectTabs"));
+            var tab = tabs.SelectedItem;
+            var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+            var preview = Assert.IsAssignableFrom<System.Windows.Controls.Primitives.ToggleButton>(window.FindName("AutomaticPreviewToggle"));
+            var undo = Assert.IsType<MenuItem>(window.FindName("UndoMenu"));
+            var redo = Assert.IsType<MenuItem>(window.FindName("RedoMenu"));
+            var message = Assert.IsType<Run>(window.FindName("ErrorBannerMessage"));
+
+            editor.SelectedItems!.Add(Current().Nodes[0]);
+            ClickMenu(window, "Copy");
+            ClickMenu(window, "Paste");
+            ClickMenu(window, "Paste");
+            ClickMenu(window, "Undo");
+            ClickMenu(window, "Save");
+            ClickMenu(window, "Preview");
+            Assert.True(preview.IsChecked);
+            Assert.True(undo.IsEnabled);
+            Assert.True(redo.IsEnabled);
+            if (scenario == "dirty")
+                ClickMenu(window, "Paste");
+            if (scenario == "debug")
+            {
+                var debug = Assert.IsType<MenuItem>(Assert.IsType<Button>(window.FindName("RunOptionsButton")).ContextMenu.Items[0]);
+                debug.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                Assert.True(debug.IsChecked);
+            }
+            var live = Current();
+            var selection = live.Nodes[0];
+            editor.SelectedItems.Clear();
+            editor.SelectedItems.Add(selection);
+            editor.ViewportZoom = 1.5;
+            var previousRedo = redo.IsEnabled;
+
+            if (scenario == "invalid")
+                File.WriteAllText(path, "{");
+            else if (scenario == "missing")
+                File.Delete(path);
+            else if (scenario == "unchanged")
+                File.SetLastWriteTimeUtc(path, new DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+            else
+            {
+                var (external, _) = CreateGreetingSubnet();
+                var externalPath = Path.Combine(fixture.FullName, "External authoring.ndir");
+                ProjectFile.Save(externalPath, external, new(AutomaticPreview: true, Autosave: true), subnetExport: true);
+                var (json, _) = NodeDir.Core.ProjectFile.ReadDocument(externalPath);
+                var (_, revision) = NodeDir.Core.ProjectFile.ReadDocument(path);
+                NodeDir.Core.ProjectFile.WriteDocument(path, json, revision);
+            }
+            var disk = File.Exists(path) ? File.ReadAllBytes(path) : null;
+            Assert.True(reload.IsEnabled);
+            if (scenario is "run" or "watch")
+            {
+                var run = Assert.IsType<Button>(window.FindName("RunProjectButton"));
+                run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                if (scenario == "watch")
+                {
+                    watchButton = run;
+                    watching = () => tab.GetType().GetProperty("Watcher")!.GetValue(tab) is not null;
+                    Assert.True(watching());
+                }
+            }
+            Assert.Equal(scenario != "run", menu.IsEnabled);
+            reload.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Assert.Same(tab, tabs.SelectedItem);
+            Assert.Equal(2, tabs.Items.Count);
+            Assert.Equal(disk, File.Exists(path) ? File.ReadAllBytes(path) : null);
+
+            switch (scenario)
+            {
+                case "changed":
+                    Assert.NotSame(live, Current());
+                    Assert.Equal(GraphPorts.Subnet, Assert.Single(Current().Nodes).Definition.Id);
+                    Assert.False(undo.IsEnabled);
+                    Assert.False(redo.IsEnabled);
+                    Assert.False(preview.IsChecked);
+                    window.OpenProject(path);
+                    Assert.Same(tab, tabs.SelectedItem);
+                    var concat = Assert.Single(Current().Nodes).Network!.Nodes.Single(node => node.Definition.Id == "concat");
+                    var right = concat.Fields.Single(field => field.Definition.Id == "right");
+                    right.Value = "!";
+                    ClickMenu(window, "Save");
+                    Assert.True(ReadExportMarker(path));
+                    var saved = ProjectFile.Load(path);
+                    Assert.True(saved.Options.Autosave);
+                    var savedConcat = Assert.Single(saved.Graph.Nodes).Network!.Nodes.Single(node => node.Definition.Id == "concat");
+                    Assert.Equal("!", savedConcat.Fields.Single(field => field.Definition.Id == "right").Value);
+                    break;
+                default:
+                    Assert.Same(live, Current());
+                    Assert.Same(selection, Assert.Single(editor.SelectedItems.Cast<object>()));
+                    Assert.Equal(1.5, editor.ViewportZoom);
+                    Assert.True(undo.IsEnabled);
+                    Assert.Equal(previousRedo, redo.IsEnabled);
+                    if (scenario is "missing" or "invalid") Assert.Contains("Could not reload", message.Text);
+                    if (scenario == "dirty") Assert.Contains("unsaved changes", message.Text);
+                    if (scenario == "debug") Assert.Contains("Debug Mode", message.Text);
+                    if (scenario == "watch") Assert.Contains("Stop Watch", message.Text);
+                    if (scenario == "unchanged") Assert.True(preview.IsChecked);
+                    break;
+            }
+            if (scenario == "run")
+                PumpUntil(() => menu.IsEnabled, TimeSpan.FromSeconds(3));
+        }
+        finally
+        {
+            if (watching?.Invoke() == true)
+            {
+                watchButton!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                PumpUntil(() => !watching(), TimeSpan.FromSeconds(3));
+            }
+            CloseProjectTestWindow(window);
+            fixture.Delete(recursive: true);
+        }
+
+        WorkflowGraph Current() => Assert.IsType<WorkflowGraph>(window.DataContext);
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task SavingDoesNotOverwriteAnExternalProjectEdit(bool autosave) => RunOnSta(() =>
+    {
+        var fixture = Directory.CreateTempSubdirectory("nodedir-stale-save-");
+        var path = Path.Combine(fixture.FullName, "External.ndir");
+        var copy = Path.Combine(fixture.FullName, "Copy.ndir");
+        var window = CreateProjectTestWindow(fixture, copy);
+        try
+        {
+            var graph = new WorkflowGraph();
+            graph.Add("add");
+            ProjectFile.Save(path, graph, new(Autosave: autosave, AutomaticPreview: false));
+            window.OpenProject(path);
+            var timer = Assert.IsType<DispatcherTimer>(typeof(MainWindow).GetField("_autosave",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(window));
+            timer.Interval = TimeSpan.FromMilliseconds(25);
+            ProjectEditor(window).SelectedItems!.Add(Assert.Single(CurrentCanvas(window).Nodes));
+            ClickMenu(window, "Copy");
+            ClickMenu(window, "Paste");
+            Assert.Equal(2, CurrentCanvas(window).Nodes.Count);
+            Assert.Equal(autosave, timer.IsEnabled);
+
+            graph.Add("variable");
+            ProjectFile.Save(path, graph, new());
+            var external = File.ReadAllBytes(path);
+            var diagnostic = autosave
+                ? (Func<string>)(() => Assert.IsType<TextBlock>(window.FindName("PreviewMessage")).Text)
+                : () => Assert.IsType<Run>(window.FindName("ErrorBannerMessage")).Text;
+            if (autosave)
+                PumpUntil(() => !timer.IsEnabled, TimeSpan.FromSeconds(3));
+            else
+                ClickMenu(window, "Save");
+            Assert.Equal(external, File.ReadAllBytes(path));
+            Assert.Contains("changed outside NodeDir", diagnostic());
+            ClickMenu(window, "SaveAs");
+            Assert.Equal(external, File.ReadAllBytes(path));
+            var copyNodes = ProjectFile.Load(copy).Graph.Nodes;
+            Assert.Equal(2, copyNodes.Count);
+            Assert.All(copyNodes, node => Assert.Equal("add", node.Definition.Id));
+        }
+        finally { CloseProjectTestWindow(window); fixture.Delete(recursive: true); }
+    });
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public Task SaveAsThroughDirectoryJunctionRespectsOriginalProjectSlot(bool sameSlot, bool externallyChanged) => RunOnSta(() =>
+    {
+        var fixture = Directory.CreateTempSubdirectory("nodedir-junction-save-as-");
+        var alias = fixture.FullName + "-alias";
+        MainWindow? window = null;
+        try
+        {
+            using var junction = Process.Start(new ProcessStartInfo("cmd.exe", $"/d /c mklink /J \"{alias}\" \"{fixture.FullName}\"")
+                { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true })!;
+            junction.WaitForExit();
+            Assert.True(junction.ExitCode == 0, junction.StandardError.ReadToEnd());
+            var path = Path.Combine(fixture.FullName, "Original.ndir");
+            var destination = Path.Combine(alias, sameSlot ? "Original.ndir" : "Copy.ndir");
+            var graph = new WorkflowGraph();
+            graph.Add("add");
+            ProjectFile.Save(path, graph, new(AutomaticPreview: false));
+            if (!sameSlot)
+            {
+                File.Copy(path, destination);
+                File.WriteAllText(destination, File.ReadAllText(destination).Insert(1, "\"alias\":\"destination-alias\","));
+            }
+            File.WriteAllText(path, File.ReadAllText(path).Insert(1, "\"alias\":\"original-alias\","));
+
+            window = new(new(), startupArguments: [], shortcutPath: Path.Combine(fixture.FullName, "hotkeys.json"),
+                runElevation: new RunElevation(false, () => throw new InvalidOperationException(), _ => throw new InvalidOperationException()),
+                showDestinationFileDialog: dialog =>
+                {
+                    Assert.True(dialog.OverwritePrompt);
+                    Assert.True(File.Exists(destination));
+                    dialog.FileName = destination;
+                    return true;
+                });
+            window.OpenProject(path);
+            ProjectEditor(window).SelectedItems!.Add(Assert.Single(CurrentCanvas(window).Nodes));
+            ClickMenu(window, "Copy");
+            ClickMenu(window, "Paste");
+            Assert.Equal(2, CurrentCanvas(window).Nodes.Count);
+
+            if (externallyChanged)
+            {
+                graph.Add("variable");
+                ProjectFile.Save(path, graph, new(AutomaticPreview: false));
+            }
+            var before = File.ReadAllBytes(path);
+            ClickMenu(window, "SaveAs");
+
+            if (externallyChanged)
+                Assert.Equal(before, File.ReadAllBytes(path));
+            if (sameSlot && externallyChanged)
+                Assert.Contains("changed outside NodeDir", Assert.IsType<Run>(window.FindName("ErrorBannerMessage")).Text);
+            else
+            {
+                var savedNodes = ProjectFile.Load(destination).Graph.Nodes;
+                Assert.Equal(2, savedNodes.Count);
+                Assert.All(savedNodes, node => Assert.Equal("add", node.Definition.Id));
+                using var saved = System.Text.Json.JsonDocument.Parse(File.ReadAllText(destination));
+                var savedAlias = saved.RootElement.TryGetProperty("alias", out var property) ? property.GetString() : null;
+                Assert.Equal(sameSlot ? "original-alias" : null, savedAlias);
+            }
+        }
+        finally
+        {
+            if (window is not null) CloseProjectTestWindow(window);
+            if (Directory.Exists(alias)) Directory.Delete(alias);
+            fixture.Delete(recursive: true);
+        }
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task SaveAsAtTheOriginalNameRequiresItToBeVacantOrUnchanged(bool occupied) => RunOnSta(() =>
+    {
+        var fixture = Directory.CreateTempSubdirectory("nodedir-same-name-save-as-");
+        var path = Path.Combine(fixture.FullName, "Original.ndir");
+        var moved = Path.Combine(fixture.FullName, "Renamed.ndir");
+        var spelling = @"\\?\" + path;
+        var window = CreateProjectTestWindow(fixture, spelling);
+        try
+        {
+            var graph = new WorkflowGraph();
+            graph.Add("add");
+            ProjectFile.Save(path, graph, new(AutomaticPreview: false));
+            File.WriteAllText(path, File.ReadAllText(path).Insert(1, "\"alias\":\"original-alias\","));
+            window.OpenProject(path);
+            ProjectEditor(window).SelectedItems!.Add(Assert.Single(CurrentCanvas(window).Nodes));
+            ClickMenu(window, "Copy");
+            ClickMenu(window, "Paste");
+            Assert.Equal(2, CurrentCanvas(window).Nodes.Count);
+            // An equivalent spelling of the original is an in-place save, including the alias.
+            ClickMenu(window, "SaveAs");
+            Assert.Equal(2, ProjectFile.Load(path).Graph.Nodes.Count);
+            Assert.Contains("original-alias", File.ReadAllText(path));
+
+            ClickMenu(window, "Paste");
+            Assert.Equal(3, CurrentCanvas(window).Nodes.Count);
+            File.Move(path, moved);
+            var original = File.ReadAllBytes(moved);
+            ClickMenu(window, "Save");
+            Assert.False(File.Exists(path));
+            if (occupied)
+            {
+                File.Copy(moved, path);
+                ClickMenu(window, "SaveAs");
+                Assert.Equal(original, File.ReadAllBytes(path));
+            }
+            else
+            {
+                ClickMenu(window, "SaveAs");
+                Assert.Equal(3, ProjectFile.Load(path).Graph.Nodes.Count);
+                Assert.DoesNotContain("original-alias", File.ReadAllText(path));
+            }
+            Assert.Equal(original, File.ReadAllBytes(moved));
+        }
+        finally { CloseProjectTestWindow(window); fixture.Delete(recursive: true); }
+    });
+
     [Fact]
     public Task SavingKeepsUndoAndRedoUntilTheProjectIsClosed() => RunOnSta(() =>
     {

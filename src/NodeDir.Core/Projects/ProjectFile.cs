@@ -6,9 +6,11 @@ using System.Text.Json.Serialization;
 
 namespace NodeDir.Core;
 
-public static class ProjectFile
+public static partial class ProjectFile
 {
     private const int CurrentVersion = 4;
+    private const int MaxDocumentBytes = 16 * 1024 * 1024;
+    private static readonly Encoding DocumentEncoding = new UTF8Encoding(false, throwOnInvalidBytes: true);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         WriteIndented = true,
@@ -36,12 +38,118 @@ public static class ProjectFile
         return (graph, options);
     }
 
-    internal static (GraphData Graph, ProjectOptions Options, string? Alias) ReadStructure(string path) =>
-        ParseDocument(File.ReadAllText(path));
-
-    private static (GraphData Graph, ProjectOptions Options, string? Alias) ParseDocument(string text)
+    internal static (GraphData Graph, ProjectOptions Options, string? Alias) ReadStructure(string path)
     {
-        var file = JsonSerializer.Deserialize<Document>(text, Json);
+        var project = ParseDocument(File.ReadAllText(path));
+        new ProjectPaths(project.Graph).ValidateSaved();
+        return project;
+    }
+
+    /// <summary>Reads the saved JSON and a SHA-256 revision of the same bytes, without resolving graph operands.</summary>
+    public static (string Json, string Revision) ReadDocument(string path)
+    {
+        using var file = OpenDocument(path);
+        return ReadDocument(file);
+    }
+
+    internal static (string Json, string Revision) ReadDocument(Stream file)
+    {
+        var snapshot = ReadDocumentSnapshot(file);
+        _ = InspectDocument(snapshot.Json);
+        return snapshot;
+    }
+
+    /// <summary>Checks the current project format and graph without evaluating the graph or its operands.</summary>
+    public static void ValidateDocument(string json)
+    {
+        ArgumentNullException.ThrowIfNull(json);
+        CheckDocumentSize(DocumentEncoding.GetByteCount(json));
+        _ = InspectDocument(json);
+    }
+
+    /// <summary>Publishes authored JSON with relative operands based at the target directory and retains the target's CLI alias.</summary>
+    /// <param name="path">The target project path.</param>
+    /// <param name="json">A document in the current project format.</param>
+    /// <param name="expectedRevision">Null to create only; otherwise, the revision returned by <see cref="ReadDocument"/> or a prior write.</param>
+    /// <returns>The revision of the published bytes.</returns>
+    public static string WriteDocument(string path, string json, string? expectedRevision)
+    {
+        path = NormalizeProjectPath(path);
+        string revision = null!;
+        WithNormalizedWriteLock(path, () =>
+        {
+            using var current = expectedRevision is null ? null : OpenDocument(path);
+            revision = WriteDocument(json, expectedRevision, current, (bytes, replace) =>
+                PublishAtomically(path, temporary => File.WriteAllBytes(temporary, bytes), replace, overwrite: false));
+        });
+        return revision;
+    }
+
+    // The caller owns the target's lock and controls how the verified stream is opened and published.
+    internal static string WriteDocument(string json, string? expectedRevision, Stream? current, Action<byte[], bool> publish)
+    {
+        ArgumentNullException.ThrowIfNull(json);
+        CheckDocumentSize(DocumentEncoding.GetByteCount(json));
+        var (hasAlias, authoredAlias) = InspectDocument(json);
+        string? existingAlias = null;
+        if (expectedRevision is not null)
+        {
+            var snapshot = ReadDocumentSnapshot(current ?? throw new FileNotFoundException("The saved project is missing."));
+            if (!string.Equals(snapshot.Revision, expectedRevision, StringComparison.Ordinal))
+                throw new IOException("The project's revision changed. Read the document before retrying.");
+            existingAlias = InspectDocument(snapshot.Json).Alias;
+        }
+        if (hasAlias && !string.Equals(authoredAlias, existingAlias, StringComparison.Ordinal))
+            throw new InvalidDataException("Project authoring cannot change the project's CLI alias.");
+
+        // Insert only the missing alias; do not reserialize the graph or unknown editor metadata.
+        if (!hasAlias && existingAlias is not null)
+            json = json.Insert(json.IndexOf('{') + 1, "\"alias\":" + JsonSerializer.Serialize(existingAlias) + ",");
+        CheckDocumentSize(DocumentEncoding.GetByteCount(json));
+        var bytes = DocumentEncoding.GetBytes(json);
+        publish(bytes, expectedRevision is not null);
+        return DocumentRevision(bytes);
+    }
+
+    private static (bool HasAlias, string? Alias) InspectDocument(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        var root = document.RootElement;
+        var (graph, _, alias) = ValidateDocumentModel(root.Deserialize<Document>(Json));
+        new ProjectPaths(graph).ValidateSaved();
+        var aliasCount = root.EnumerateObject().Count(property => property.Name.Equals("alias", StringComparison.OrdinalIgnoreCase));
+        if (aliasCount > 1)
+            throw new InvalidDataException("A project document cannot contain multiple alias properties.");
+        return (aliasCount == 1, alias);
+    }
+
+    private static FileStream OpenDocument(string path) => File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+
+    private static (string Json, string Revision) ReadDocumentSnapshot(Stream file)
+    {
+        var length = file.Length;
+        CheckDocumentSize(length);
+        var bytes = new byte[(int)length];
+        file.ReadExactly(bytes);
+        if (file.ReadByte() != -1)
+            throw new IOException("The project changed while it was being read. Retry the read.");
+        using var reader = new StreamReader(new MemoryStream(bytes, writable: false), DocumentEncoding);
+        return (reader.ReadToEnd(), DocumentRevision(bytes));
+    }
+
+    private static string DocumentRevision(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
+
+    private static void CheckDocumentSize(long length)
+    {
+        if (length > MaxDocumentBytes)
+            throw new InvalidDataException($"NodeDir project documents may not exceed {MaxDocumentBytes} bytes.");
+    }
+
+    private static (GraphData Graph, ProjectOptions Options, string? Alias) ParseDocument(string text) =>
+        ValidateDocumentModel(JsonSerializer.Deserialize<Document>(text, Json));
+
+    private static (GraphData Graph, ProjectOptions Options, string? Alias) ValidateDocumentModel(Document? file)
+    {
         if (file is null)
             throw new InvalidDataException("Invalid NodeDir project.");
         if (file.Version != CurrentVersion)
@@ -59,20 +167,31 @@ public static class ProjectFile
     }
 
     public static GraphData Save(string path, GraphData graph, ProjectOptions options, string? pathBase = null,
-        bool preserveAlias = true, bool subnetExport = false)
+        bool preserveAlias = true, bool subnetExport = false) =>
+        Save(path, graph, options, pathBase, preserveAlias, subnetExport, ProjectSaveMode.CreateOrOverwrite, out _);
+
+    internal static GraphData Save(string path, GraphData graph, ProjectOptions options, string? pathBase,
+        bool preserveAlias, bool subnetExport, ProjectSaveMode mode, out string fingerprint)
     {
         graph.Validate();
         if (subnetExport)
             ValidateSubnetExport(graph);
         graph = graph with { IsSubnetExport = subnetExport };
-        path = Path.GetFullPath(path);
+        path = NormalizeProjectPath(path);
         var folder = Path.GetDirectoryName(path)!;
         var sourceFolder = pathBase ?? Environment.CurrentDirectory;
         var paths = new ProjectPaths(graph);
         var working = paths.Working(sourceFolder, folder);
         var data = PinConnectedPropertyTypes(paths.Store(working, folder));
-        WithWriteLock(path, () => WriteAtomically(path,
-            JsonSerializer.Serialize(new Document(CurrentVersion, options, data, preserveAlias ? ReadAlias(path) : null, subnetExport), Json)));
+        byte[] published = null!;
+        WithNormalizedWriteLock(path, () =>
+        {
+            published = JsonSerializer.SerializeToUtf8Bytes(new Document(CurrentVersion, options, data,
+                preserveAlias ? ReadAlias(path) : null, subnetExport), Json);
+            PublishAtomically(path, temporary => File.WriteAllBytes(temporary, published),
+                requireExisting: mode == ProjectSaveMode.ReplaceExisting, overwrite: mode == ProjectSaveMode.CreateOrOverwrite);
+        });
+        fingerprint = DocumentRevision(published);
         return working;
     }
 
@@ -100,13 +219,19 @@ public static class ProjectFile
         return null;
     }
 
-    internal static void SetAlias(string path, string? alias, string? expectedAlias) => WithWriteLock(path, () =>
+    internal static void SetAlias(string path, string? alias, string? expectedAlias)
+    {
+        path = NormalizeProjectPath(path);
+        WithNormalizedWriteLock(path, () => UpdateAlias(path, alias, expectedAlias));
+    }
+
+    private static void UpdateAlias(string path, string? alias, string? expectedAlias)
     {
         var text = File.ReadAllText(path);
         var (graph, _, previousAlias) = ParseDocument(text);
         if (previousAlias != expectedAlias)
             throw new IOException("The project's alias changed. Retry the command.");
-        _ = new ProjectPaths(graph).Load(Path.GetDirectoryName(path)!);
+        new ProjectPaths(graph).ValidateSaved();
         if (previousAlias == alias) return;
         var document = JsonNode.Parse(text)!.AsObject();
         foreach (var key in document.Select(property => property.Key)
@@ -114,12 +239,19 @@ public static class ProjectFile
             document.Remove(key);
         if (alias is not null) document["alias"] = alias;
         WriteAtomically(path, document.ToJsonString(Json), requireExisting: true);
-    });
+    }
 
-    internal static void WithWriteLock(string path, Action action)
+    // State registries may take this lock before their directory exists.
+    internal static void WithWriteLock(string path, Action action) =>
+        WithPathWriteLock(NormalizeProjectPath(path), action);
+
+    private static void WithPathWriteLock(string path, Action action) =>
+        WithWriteLockKey(OperatingSystem.IsWindows() ? path.ToUpperInvariant() : path, path, action);
+
+    private static void WithWriteLockKey(string key, string path, Action action, bool machineWide = false)
     {
-        var key = OperatingSystem.IsWindows() ? path.ToUpperInvariant() : path;
-        using var mutex = new Mutex(false, "NodeDir.File." + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))));
+        var prefix = machineWide ? @"Global\NodeDir.File." : "NodeDir.File.";
+        using var mutex = new Mutex(false, prefix + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))));
         try
         {
             if (!mutex.WaitOne(TimeSpan.FromSeconds(5)))
@@ -161,22 +293,30 @@ public static class ProjectFile
 
     public static void WriteAtomically(string path, string contents) => WriteAtomically(path, contents, requireExisting: false);
 
-    internal static void WriteAtomically(string path, string contents, bool requireExisting, Encoding? encoding = null)
-    {
-        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
+    internal static void WriteAtomically(string path, string contents, bool requireExisting, Encoding? encoding = null) =>
+        PublishAtomically(path, temporary =>
         {
             if (encoding is null)
                 File.WriteAllText(temporary, contents);
             else
                 File.WriteAllText(temporary, contents, encoding);
+        }, requireExisting, overwrite: true);
+
+    private static void PublishAtomically(string path, Action<string> stage, bool requireExisting, bool overwrite)
+    {
+        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            stage(temporary);
             if (requireExisting)
                 File.Replace(temporary, path, null);
             else
-                File.Move(temporary, path, overwrite: true);
+                File.Move(temporary, path, overwrite);
         }
         finally { File.Delete(temporary); }
     }
 
     private sealed record Document(int Version, ProjectOptions Options, GraphData Graph, string? Alias = null, bool? SubnetExport = null);
 }
+
+internal enum ProjectSaveMode { CreateOrOverwrite, ReplaceExisting, CreateNew }

@@ -1,0 +1,14 @@
+NodeDir CLI dependency notices
+
+ModelContextProtocol.Core 2.4.1 (Apache-2.0)
+  LICENSE and THIRD-PARTY-NOTICES.txt from modelcontextprotocol/csharp-sdk
+  v2.4.1 (668a3f817e379f3b74353328ea75b9ac476c56eb).
+
+Microsoft.Extensions.AI.Abstractions 10.11.0 (MIT)
+  LICENSE and THIRD-PARTY-NOTICES.TXT from dotnet/extensions
+  commit 25f07afa51034e37b334210642d7dc5f191c142d.
+
+Microsoft.Extensions.Logging.Abstractions and Microsoft.Extensions.DependencyInjection.Abstractions 10.0.15 (MIT)
+  LICENSE.TXT from src/runtime in dotnet/dotnet at
+  commit 8e0f8ed2312954727f8919d7d1c2f78b483b4ee7.
+  Both NuGet packages include the same THIRD-PARTY-NOTICES.TXT.

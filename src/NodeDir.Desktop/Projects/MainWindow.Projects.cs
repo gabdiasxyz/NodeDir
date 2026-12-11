@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -116,6 +117,7 @@ public partial class MainWindow
             Editor.ViewportLocation = _active?.Viewport ?? default;
         }
         finally { _switching = false; }
+        ReloadProjectMenu.IsEnabled = _active?.Path is not null;
         UpdateSubnetNavigation();
         InvalidatePreview();
         ShowTerminal();
@@ -155,7 +157,7 @@ public partial class MainWindow
 
     internal void OpenProject(string path)
     {
-        path = Path.GetFullPath(path);
+        path = Core.ProjectFile.NormalizeProjectPath(path);
         if (FindProject(path) is { } existing)
         {
             ProjectTabs.SelectedItem = existing;
@@ -166,9 +168,83 @@ public partial class MainWindow
 
     private static ProjectTab LoadProjectTab(string path)
     {
+        using var document = OpenProjectRead(path);
+        return LoadProjectTab(path, ReadFingerprint(document));
+    }
+
+    private static ProjectTab LoadProjectTab(string path, string fingerprint)
+    {
         var (graph, options) = ProjectFile.Load(path, out var subnetExport);
         return new ProjectTab(Path.GetFileNameWithoutExtension(path), graph)
-            { Path = path, Options = options, IsSubnetExport = subnetExport, PreviewAuthorized = false };
+            { Path = path, SavedFingerprint = fingerprint, Options = options, IsSubnetExport = subnetExport, PreviewAuthorized = false };
+    }
+
+    // Keep the same file readable and stable while the project loader validates it by path.
+    private static FileStream OpenProjectRead(string path) => File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+
+    private static string ReadFingerprint(Stream document) => Convert.ToHexString(SHA256.HashData(document));
+
+    private void ReloadProject()
+    {
+        const string title = "Reload Project";
+        if (_active is not { Path: { } path } tab || _confirmingClose || _openingAdministratorProject ||
+            _confirmingAdministratorRun || _confirmingRunTool || _openWithPrompt.CurrentCount == 0 || _awaitingRunConsent)
+            return;
+        if (tab.Watcher is not null)
+        {
+            ReportError(title, "Stop Watch before reloading the project.");
+            return;
+        }
+        if (tab.Journal is not null || tab.DebugPending || tab.DebugRestoring)
+        {
+            ReportError(title, "Disable Debug Mode before reloading the project.");
+            return;
+        }
+        if (tab.Dirty || PendingFocusedFieldEdit() is not null)
+        {
+            ReportError(title, "This project has unsaved changes. Undo them before reloading, or use Save Project As to keep them in a copy and reopen the original.");
+            return;
+        }
+
+        ProjectTab loaded;
+        try
+        {
+            using var document = OpenProjectRead(path);
+            var fingerprint = ReadFingerprint(document);
+            if (!tab.OriginalMissing && fingerprint == tab.SavedFingerprint)
+                return;
+            loaded = LoadProjectTab(path, fingerprint);
+        }
+        catch (Exception error) when (IsDocumentError(error) || error is FormatException)
+        {
+            if (error is FileNotFoundException or DirectoryNotFoundException) tab.OriginalMissing = true;
+            ReportError(title, $"Could not reload {Path.GetFileName(path)}: {error.Message}");
+            return;
+        }
+
+        var root = tab.Subnets.FirstOrDefault();
+        var viewport = root?.Viewport ?? Editor.ViewportLocation;
+        var zoom = root?.Zoom ?? Editor.ViewportZoom;
+        tab.Graph = loaded.Graph;
+        tab.Options = loaded.Options;
+        tab.IsSubnetExport = loaded.IsSubnetExport;
+        tab.SavedFingerprint = loaded.SavedFingerprint;
+        tab.OriginalMissing = false;
+        tab.PreviewAuthorized = false;
+        tab.Revision = Guid.NewGuid();
+        tab.ImportContext = Guid.NewGuid();
+        tab.Undo.Clear();
+        tab.Redo.Clear();
+        tab.Subnets.Clear();
+        tab.Selection = [];
+        tab.SaveError = tab.DebugError = tab.WatchError = tab.WatchSummary = null;
+        tab.TerminalTranscript.Clear();
+        tab.MarkSaved(tab.Name);
+        _autosaveSuppressed.Remove(tab);
+        _refresh.Stop();
+        InvalidatePreview();
+        ShowCanvas(null, viewport, zoom);
+        ShowTerminal();
     }
 
     private ProjectTab? FindProject(string path) => _projects.FirstOrDefault(t =>
@@ -194,19 +270,51 @@ public partial class MainWindow
         }
         try
         {
+            path = Core.ProjectFile.NormalizeProjectPath(path);
             if (!string.Equals(Path.GetExtension(path), ".ndir", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Project files must use the .ndir extension.");
-            path = Path.GetFullPath(path);
             if (FindProject(path) is { } existing && existing != tab)
                 throw new InvalidDataException("That project is already open in another tab.");
+            var sameSlot = tab.Path is { } originalPath &&
+                (string.Equals(path, originalPath, StringComparison.OrdinalIgnoreCase) ||
+                    Core.ProjectFile.IsSameNormalizedProjectSlot(path, originalPath));
+            if (sameSlot) path = tab.Path!;
             var previousFolder = ProjectFolder(tab);
             var targetFolder = Path.GetDirectoryName(path)!;
-            var moving = !string.Equals(previousFolder, targetFolder, StringComparison.Ordinal);
+            var moving = !string.Equals(previousFolder, targetFolder, StringComparison.OrdinalIgnoreCase);
             var undo = moving ? RebaseHistory(tab.Undo, previousFolder, targetFolder) : null;
             var redo = moving ? RebaseHistory(tab.Redo, previousFolder, targetFolder) : null;
-            var working = ProjectFile.Save(path, tab.Graph, tab.Options, previousFolder,
-                preserveAlias: string.Equals(path, tab.Path, StringComparison.OrdinalIgnoreCase),
-                subnetExport: tab.IsSubnetExport);
+            GraphData working = null!;
+            // Use the project writer's lock so cooperating processes cannot update the
+            // slot between the stale check, save, and capture of the new fingerprint.
+            Core.ProjectFile.WithNormalizedWriteLock(path, () =>
+            {
+                var mode = Core.ProjectSaveMode.CreateOrOverwrite;
+                if (sameSlot)
+                {
+                    if (!tab.OriginalMissing)
+                    {
+                        try
+                        {
+                            using var document = OpenProjectRead(path);
+                            if (ReadFingerprint(document) != tab.SavedFingerprint)
+                                throw new IOException("The project file changed outside NodeDir. Use Reload Project or save a copy with Save Project As.");
+                        }
+                        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+                        {
+                            tab.OriginalMissing = true;
+                        }
+                    }
+                    if (tab.OriginalMissing && !saveAs)
+                        throw new IOException("The original project is missing or has been replaced. Use Save Project As to recover it, or Reload Project if it has returned.");
+                    mode = tab.OriginalMissing ? Core.ProjectSaveMode.CreateNew : Core.ProjectSaveMode.ReplaceExisting;
+                }
+                working = Core.ProjectFile.Save(path, tab.Graph.CaptureData(), tab.Options, previousFolder,
+                    preserveAlias: mode == Core.ProjectSaveMode.ReplaceExisting, subnetExport: tab.IsSubnetExport,
+                    mode, out var fingerprint);
+                tab.SavedFingerprint = fingerprint;
+                tab.OriginalMissing = false;
+            });
             if (undo is not null && redo is not null)
             {
                 _applyingSavedPaths = true;
@@ -219,7 +327,10 @@ public partial class MainWindow
             tab.MarkSaved(Path.GetFileNameWithoutExtension(path));
             _autosaveSuppressed.Remove(tab);
             if (tab == _active)
+            {
+                ReloadProjectMenu.IsEnabled = true;
                 ShowPreview();
+            }
             return true;
         }
         catch (Exception error) when (IsDocumentError(error))
@@ -253,12 +364,14 @@ public partial class MainWindow
         }
     }
 
+    // Some fields update on focus loss; explicit commands can run without moving focus.
+    private System.Windows.Data.BindingExpression? PendingFocusedFieldEdit() =>
+        Editor.IsKeyboardFocusWithin && Keyboard.FocusedElement is TextBox { DataContext: NodeField } text &&
+        text.GetBindingExpression(TextBox.TextProperty) is { IsDirty: true } binding ? binding : null;
+
     private void CommitFocusedFieldEdit()
     {
-        // Some fields update on focus loss; explicit commands can run without moving focus.
-        if (Editor.IsKeyboardFocusWithin && Keyboard.FocusedElement is TextBox { DataContext: NodeField } text &&
-            text.GetBindingExpression(TextBox.TextProperty) is { IsDirty: true } binding)
-            binding.UpdateSource();
+        PendingFocusedFieldEdit()?.UpdateSource();
     }
 
     private bool ConfirmClose(IEnumerable<ProjectTab> tabs, bool quitting = false)
@@ -512,7 +625,9 @@ public partial class MainWindow
         public string Name { get; private set; } = name;
         public string Title => Dirty ? Name + " *" : Name;
         public string? Path { get; set; }
-        public bool IsSubnetExport { get; init; }
+        public string? SavedFingerprint { get; set; }
+        public bool OriginalMissing { get; set; }
+        public bool IsSubnetExport { get; set; }
         public WorkflowGraph Graph { get; set; } = graph;
         public List<HistorySnapshot> Undo { get; } = [];
         public List<HistorySnapshot> Redo { get; } = [];

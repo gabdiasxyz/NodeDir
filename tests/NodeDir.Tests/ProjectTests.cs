@@ -530,7 +530,7 @@ public sealed class ProjectTests
             }
             """);
         var error = Assert.Throws<InvalidDataException>(() => ProjectFile.Load(path));
-        Assert.Equal("The project contains an invalid connection.", error.Message);
+        Assert.Contains("invalid connection at graph.links[0]", error.Message);
     }
 
     [Fact]

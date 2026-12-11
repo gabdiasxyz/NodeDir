@@ -1,0 +1,5 @@
+Humanizer-*.txt text eol=lf
+json-everything-*.txt text eol=lf
+# Preserve the pinned upstream NCalc notice bytes without conversion.
+NCalc-LICENSE.txt -text
+NCalc.Parser-THIRD-PARTY-NOTICES.txt -text

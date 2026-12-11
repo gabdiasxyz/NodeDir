@@ -2,9 +2,11 @@
 
   <ItemGroup>
     <ProjectReference Include="..\NodeDir.Core\NodeDir.Core.csproj" />
+    <PackageReference Include="ModelContextProtocol.Core" Version="2.4.1" />
+    <None Update="licenses\*" CopyToPublishDirectory="PreserveNewest" />
     <None Update="README.md" Pack="true" PackagePath="/" />
-    <None Include="..\ThirdPartyNotices\NCalc-LICENSE.txt" Link="licenses\NCalc-LICENSE.txt" CopyToPublishDirectory="PreserveNewest" />
-    <None Include="..\ThirdPartyNotices\NCalc.Parser-THIRD-PARTY-NOTICES.txt" Link="licenses\NCalc.Parser-THIRD-PARTY-NOTICES.txt" CopyToPublishDirectory="PreserveNewest" />
+    <EmbeddedResource Include="examples-mcp\*.json" LogicalName="NodeDir.Cli.Authoring.examples.%(Filename)%(Extension)" />
+    <None Include="..\ThirdPartyNotices\*.txt" Link="licenses\%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <PropertyGroup>

@@ -39,14 +39,21 @@ internal sealed class ProjectPaths
         }
     }
 
-    public GraphData Load(string folder) => Transform(_root, (node, _, use, value, literalPath) =>
+    public void ValidateSaved() => _ = ConvertSaved(folder: null);
+
+    public GraphData Load(string folder) => ConvertSaved(folder);
+
+    private GraphData ConvertSaved(string? folder) => Transform(_root, (node, _, use, value, literalPath) =>
     {
         var variable = node.Kind == "variable";
         // Mixed-use operands are stored verbatim. Resolve them only in the path
         // consumer, so references such as Build Path's {BaseFolder} see the original text.
         if (variable ? node.EncodedFolderPath : IsPathOnly(use))
         {
-            var resolved = ResolveStored(value, PathBase(folder, literalPath));
+            ValidateStored(value);
+            if (folder is null)
+                return (value, variable);
+            var resolved = LexicalPath(value, PathBase(folder, literalPath), Path.GetFullPath);
             return use == Use.Folders && NeedsLiteralBase(value, folder, resolved) ? (value, false) : (resolved, variable);
         }
         return (value, false);
@@ -57,10 +64,12 @@ internal sealed class ProjectPaths
         // Computed strings are not path literals. Never evaluate a graph just to rebase it.
         var sourceDirectory = Path.TrimEndingDirectorySeparator(source);
         var targetDirectory = Path.TrimEndingDirectorySeparator(target);
-        if (!string.Equals(sourceDirectory, targetDirectory, StringComparison.Ordinal) &&
+        var moving = !string.Equals(sourceDirectory, targetDirectory,
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        if (moving &&
             _explicitSelections.Any(slot => SelectionText(slot) is not { } list || DependsOnSelectionBase(list, sourceDirectory, targetDirectory)))
             throw new InvalidDataException("Moving a project with relative or computed Select Files paths may change the selected files or their roots. Use an explicit absolute list to move it.");
-        if (!string.Equals(sourceDirectory, targetDirectory, StringComparison.OrdinalIgnoreCase) &&
+        if (moving &&
             _computedTexts.Any(slot => (slot.Use & Use.Folders) != 0))
         {
             throw new InvalidDataException("Replace computed folder paths with folder fields or dedicated Variables before moving the graph to a different folder.");
@@ -68,7 +77,7 @@ internal sealed class ProjectPaths
         return Transform(_root, (node, operand, use, value, literalPath) =>
         {
             if (node.Kind == GraphPorts.Input && operand == InputNode.DefaultValue && node.Port!.Type.IsFileFlow() &&
-                !string.Equals(sourceDirectory, targetDirectory, StringComparison.Ordinal))
+                moving)
                 return (ProjectInputs.RebaseFileList(value, sourceDirectory, targetDirectory), false);
             if ((use & Use.Folders) == 0 && !node.EncodedFolderPath)
                 return (value, false);
@@ -303,8 +312,13 @@ internal sealed class ProjectPaths
         return graph with { Nodes = nodes };
     }
 
-    private static string ResolveStored(string value, string folder) => Path.IsPathRooted(value)
-        ? throw new InvalidDataException("Project paths must be relative.") : LexicalPath(value, folder, Path.GetFullPath);
+    private static void ValidateStored(string value)
+    {
+        if (Path.IsPathRooted(value))
+            throw new InvalidDataException("Project paths must be relative.");
+        if (value.Contains('\0'))
+            throw new InvalidDataException("Project paths cannot contain a null character.");
+    }
 
     // Base folders are known filesystem paths, not authored templates. Keep their braces literal
     // when combining them with operands, which may already contain escapes or live sequences.

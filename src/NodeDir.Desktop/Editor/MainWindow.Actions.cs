@@ -45,6 +45,7 @@ public partial class MainWindow
         {
             case "New": AddProject(new ProjectTab($"Untitled {_nextUntitled++}", new WorkflowGraph())); break;
             case "Open": OpenProjects(); break;
+            case "Reload": ReloadProject(); break;
             case "OpenAdministrator": await OpenWithAdministratorPrivileges(); break;
             case "Save":
             case "SaveAs":
@@ -79,7 +80,7 @@ public partial class MainWindow
             case "VisualScheme": ShowVisualScheme(); break;
             case "Hotkeys": ShowHotkeys(); break;
             case "PropertyReference": new PropertyReferenceWindow(this).ShowDialog(); break;
-            case "About": MessageDialog.Inform(this, "About NodeDir", "NodeDir version 0.0.074"); break;
+            case "About": MessageDialog.Inform(this, "About NodeDir", "NodeDir version 0.0.075"); break;
         }
     }
 

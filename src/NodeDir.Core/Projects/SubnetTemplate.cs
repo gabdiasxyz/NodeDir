@@ -121,11 +121,21 @@ public static class SubnetTemplate
     public static SavedNode FindDuplicates() => Load("find-duplicates");
     public static SavedNode GoRecursive() => Load("go-recursive");
 
-    private static SavedNode Load(string resourceId)
+    /// <summary>Metadata for a shipped subnet template, keyed by its palette ID, not its saved node kind.</summary>
+    public sealed record CatalogEntry(string PaletteId, string Name, string Description);
+
+    public static IEnumerable<CatalogEntry> Catalog => PaletteEntries.Select(entry => new CatalogEntry(entry.Id, entry.Name, entry.Description));
+
+    /// <summary>Read the original embedded .ndir document for an exact palette ID, without instantiating or running it.</summary>
+    public static string ReadDocument(string paletteId) => ReadResource(Templates[paletteId].Resource);
+
+    private static SavedNode Load(string resourceId) => ProjectFile.Parse(ReadResource(resourceId)).Graph.Nodes.Single();
+
+    private static string ReadResource(string resourceId)
     {
         using var resource = typeof(SubnetTemplate).Assembly.GetManifestResourceStream($"NodeDir.{resourceId}.ndir")
             ?? throw new InvalidOperationException($"The {resourceId} subnet template is missing.");
         using var reader = new StreamReader(resource);
-        return ProjectFile.Parse(reader.ReadToEnd()).Graph.Nodes.Single();
+        return reader.ReadToEnd();
     }
 }

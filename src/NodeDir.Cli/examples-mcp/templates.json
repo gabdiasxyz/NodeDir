@@ -1,0 +1,253 @@
+{
+  "all-true": {
+    "parameters": {"flags":"true"}, "inputs": {},
+    "setup": "No files needed; the saved Flags value is true.", "expectedOutput": "Result is true. Change Flags to false to see the other result.",
+    "composition": "The promoted Boolean Flags input accepts a scalar or series. Not inverts each flag, Any True reduces those inverted values to one Boolean, and a second Not sends the inverse to Result. An empty series therefore returns true, while any real false flag makes the result false."
+  },
+  "append-text": {
+    "parameters": {"text":"report", "extra":".txt"}, "inputs": {},
+    "setup": "No files needed; Text is report and the suffix is .txt.", "expectedOutput": "Result is report.txt; no file is created.",
+    "composition": "The promoted Text and Suffix fields wire to the left and right operands of Concat, respectively. Text can be a series; the suffix is applied to each text row, and the resulting String goes to Result."
+  },
+  "check-json-syntax": {
+    "parameters": {}, "inputs": {"files":"fixture/good.json fixture/bad.json"},
+    "setup": "Write {\"ready\":true} to fixture/good.json and { to fixture/bad.json.", "expectedOutput": "Valid contains good.json and Invalid contains bad.json; both stay unchanged.",
+    "composition": "Files in feeds Validate JSON with its schema fixed to the Boolean schema true. This accepts any syntactically valid JSON value, with no field or type constraints. The validator's Valid and Invalid file selections go to separate outputs."
+  },
+  "copy-missing-files": {
+    "parameters": {"source":"fixture/source", "destination":"fixture/destination"}, "inputs": {},
+    "setup": "Create fixture/source and fixture/destination. Put old.txt in both with different contents; add sub/new.txt only to source.", "expectedOutput": "Copied Files contains fixture/destination/sub/new.txt; the existing destination old.txt keeps its bytes.",
+    "warnings": ["Run creates missing destination folders and copies files there. Use two distinct, non-overlapping folders."],
+    "composition": "The promoted literal Source Folder feeds Compare Folders directly; Build Path resolves the promoted literal Destination Folder for both the comparison and Copy. Compare Folders checks relative paths recursively in Separate Destination mode, rejecting overlapping folders. Only A feeds Copy with Preserve Relative Paths enabled, so a path already present at the destination is not copied even if its bytes differ."
+  },
+  "edit-json-file": {
+    "parameters": {"field":"/ready", "value":"true"}, "inputs": {"files":"fixture/settings.json"},
+    "setup": "Create disposable fixture/settings.json with {\"ready\":false}.", "expectedOutput": "Files returns settings.json; its existing ready field becomes the JSON Boolean true.",
+    "warnings": ["Run edits the selected JSON file in place; use a copy."],
+    "composition": "Files in and the promoted Field and JSON Value feed Edit JSON. It resolves an existing root key or JSON Pointer, parses the replacement as JSON rather than plain text, and attaches the edited document as the Text attribute. Replace Text consumes that attribute, writes back to the files with Skip Unchanged enabled, and feeds the Files output."
+  },
+  "filter-by-name": {
+    "parameters": {"search":"report"}, "inputs": {"files":"fixture/REPORT.txt fixture/notes.txt"},
+    "setup": "Create fixture/REPORT.txt and fixture/notes.txt with arbitrary text.", "expectedOutput": "Matched contains REPORT.txt; Unmatched contains notes.txt. Matching ignores case.",
+    "composition": "Read Property supplies each file's FileName (including its extension) as the FilterName String series. Contains tests it against the promoted Search text with an ordinal case-insensitive substring check. Split applies that Boolean series to the original Files selection and exposes both Matched and Unmatched."
+  },
+  "filter-by-size": {
+    "parameters": {"minimum-bytes":"4"}, "inputs": {"files":"fixture/small.txt fixture/large.txt"},
+    "setup": "Create fixture/small.txt with one byte and fixture/large.txt with four or more bytes.", "expectedOutput": "Matched contains large.txt and Unmatched contains small.txt; exactly four bytes meets the minimum.",
+    "composition": "Read Property supplies System.Size as the numeric FilterSize series. Compare tests InputA >= InputB with the promoted Minimum bytes on the right. Split uses those per-file results to route the original selection to Matched or Unmatched; the threshold is inclusive."
+  },
+  "filter-by-text": {
+    "parameters": {"search":"ready"}, "inputs": {"files":"fixture/todo.txt fixture/done.txt"},
+    "setup": "Write Pending to fixture/todo.txt and READY to fixture/done.txt as UTF-8.", "expectedOutput": "Matched contains done.txt; Unmatched contains todo.txt. Neither file is changed.",
+    "composition": "Read Text reads file contents into the FilterText attribute (UTF-8 or BOM-tagged Unicode, with a Windows-1252 fallback for invalid BOM-less UTF-8) and sends its Text series to Contains. Contains uses the promoted Search text as a case-insensitive substring query. Split applies the resulting Boolean series to the original Files selection, not to a transformed copy of the files, and exports both partitions."
+  },
+  "find-duplicates": {
+    "parameters": {"include-original":"false"}, "inputs": {"files":"fixture/original.txt fixture/copy.txt fixture/different.txt"},
+    "setup": "Give original.txt and copy.txt identical bytes; put different bytes in different.txt. All three files go in fixture/.", "expectedOutput": "Duplicates contains copy.txt, excluding the first occurrence original.txt; nothing is deleted.",
+    "composition": "Distinct Files keeps the first occurrence of each file entry; Hash Files attaches SHA-256 hashes for Group by Attribute. A For Each loop counts each hash group. It starts Select Range at 0 only if Include Original is true and the group has more than one file; otherwise it starts at 1. The loop regroups by the original hash label and collects the groups. Flatten Groups followed by Intersection with the original hashed selection returns duplicates in original selection order."
+  },
+  "go-recursive": {
+    "parameters": {"folder":"fixture/in", "max-depth":"1"}, "inputs": {},
+    "setup": "Put top.txt, child/one.txt and child/grandchild/two.txt in fixture/in.", "expectedOutput": "Files contains top.txt and child/one.txt but excludes child/grandchild/two.txt.",
+    "composition": "The promoted Folder goes to both sides of Compare Folders, so its Common A port returns the folder's rooted file selection. Promoted Max Depth controls traversal (0 for the top level, -1 for unlimited); the node skips reparse points. Use Default Folder When Both Blank is enabled, so a blank Folder scans the workflow's default folder."
+  },
+  "has-files": {
+    "parameters": {}, "inputs": {"files":"fixture/item.txt"},
+    "setup": "Create fixture/item.txt (any contents).", "expectedOutput": "Has files is true; the file is not modified.",
+    "composition": "The Files input feeds Count Files. A numeric Compare tests whether the count is greater than zero, and its scalar Boolean goes to Has files."
+  },
+  "is-blank": {
+    "parameters": {"text":"  \t "}, "inputs": {},
+    "setup": "No files needed; Text contains spaces and a tab.", "expectedOutput": "Result is true.",
+    "composition": "The promoted Text field accepts a String series as well as a scalar. Format String normalizes whitespace by splitting on whitespace and rejoining nonempty pieces; Compare tests the normalized value against an empty String. Result receives the Boolean, so both empty and whitespace-only text qualify."
+  },
+  "move": {
+    "parameters": {"destination":"fixture/out", "rename-on-collision":"false"}, "inputs": {"source":"fixture/in/note.txt"},
+    "setup": "Create fixture/in/note.txt and an empty fixture/out directory.", "expectedOutput": "Moved files contains fixture/out/note.txt with the original bytes; fixture/in/note.txt no longer exists.",
+    "warnings": ["Run copies to the destination and removes the original only after that copy succeeds. Use a disposable source and a vacant destination."],
+    "composition": "The source selection and promoted Destination folder and Rename on Collision settings feed Copy, with Require Writable Source enabled. Only Copy's Copied Sources output feeds Remove, so rows that fail to copy are not deleted. Remove also verifies that neither the source nor its related copy changed after Copy. The Moved files output comes from Remove's Related port, which reports the destination files associated with successfully removed sources."
+  },
+  "open-files-by-extension": {
+    "parameters": {"application":"C:/Windows/System32/notepad.exe", "extension":".txt"}, "inputs": {"source":"fixture/readme.txt fixture/ignore.md"},
+    "setup": "Create the two sample text files and verify the Notepad path or substitute the exact local path to a trusted text viewer.", "expectedOutput": "Only readme.txt is handed to the viewer and appears in Opened Files.",
+    "warnings": ["Windows: launches the chosen application on Run. Review the application path, and pass --allow-open-with for explicit CLI execution."],
+    "composition": "The source selection first passes through Filter by Extension using the promoted Extension, compared case-insensitively against each file's suffix. Only matching files reach Open With, which receives the promoted Application executable path; Opened Files is the result of that node, not the filter itself."
+  },
+  "open-first-file": {
+    "parameters": {"application":"C:/Windows/System32/notepad.exe"}, "inputs": {"source":"fixture/one.txt fixture/two.txt"},
+    "setup": "Create one.txt and two.txt in fixture/ and verify the Notepad path or substitute the exact local path to a trusted text viewer.", "expectedOutput": "Opened Files contains one.txt; only that first selected file is handed to the viewer.",
+    "warnings": ["Windows: launches the chosen application on Run. Review the application path, and pass --allow-open-with for explicit CLI execution."],
+    "composition": "Select Range takes only index 0 of the incoming selection (start and end are both 0, without sorting). It feeds Open With, whose executable path comes from the promoted Application field. Opened Files reports the Open With result."
+  },
+  "prepare-handoff": {
+    "parameters": {"working":"fixture/work", "archive":"fixture/out/handoff.zip"}, "inputs": {"source":"fixture/in"},
+    "setup": "Create fixture/in/note.txt containing sample text and empty fixture/work and fixture/out directories. Leave handoff.zip absent.", "expectedOutput": "Handoff ZIP reports fixture/out/handoff.zip containing note.txt and manifest.json listing the relative archive paths.",
+    "warnings": ["Run writes a new ZIP outside the source roots. Use an existing working folder and do not reuse an occupied ZIP path."],
+    "composition": "Rooted Files goes directly to Zip. The promoted Existing Working Folder and New ZIP Path supply its working folder and destination. Preserve Relative Paths keeps paths below the input roots instead of flattening them, and the manifest is fixed to manifest.json. The Archive port of Zip feeds Handoff ZIP."
+  },
+  "prepend-text": {
+    "parameters": {"text":"report", "extra":"draft-"}, "inputs": {},
+    "setup": "No files needed; Text is report and the prefix is draft-.", "expectedOutput": "Result is draft-report.",
+    "composition": "The promoted Prefix is Concat's left operand and the promoted Text is its right operand. Text can be a series, so the prefix goes in front of every text row. Concat sends the String result to Result."
+  },
+  "select-file-group": {
+    "parameters": {"paths":"fixture/b.txt\nfixture/a.txt", "name":"Review"}, "inputs": {},
+    "setup": "Create fixture/a.txt and fixture/b.txt with arbitrary text.", "expectedOutput": "File Groups contains one group, Review, containing b.txt then a.txt in saved line order.",
+    "composition": "The promoted multiline Paths field feeds Select Files, which resolves one local file path per line relative to the project folder, preserving order and repeated paths. Group receives that file selection and the promoted Group Name, and exports the named group as File Groups without sorting its members."
+  },
+  "split-by-attribute-presence": {
+    "parameters": {"attribute":"reviewed"}, "inputs": {"files":"fixture/note.txt"},
+    "setup": "Create fixture/note.txt. The Files input selects it without any attached in-graph attributes.", "expectedOutput": "Missing contains note.txt and Present is empty. To test Present, insert Set Attribute for reviewed on the incoming Files wire; disk metadata alone does not add a graph attribute.",
+    "composition": "Has Attribute takes the incoming Files and the promoted Attribute name, then sends its Files and per-row Present flags to Split. Matched is exported as Present; Unmatched as Missing. The test is for an attached graph attribute on the file row, not a filesystem metadata lookup."
+  },
+  "trim-whitespace": {
+    "parameters": {"text":" \tweekly report  "}, "inputs": {},
+    "setup": "No files needed; the saved Text starts and ends with whitespace.", "expectedOutput": "Result is weekly report, preserving the internal space.",
+    "composition": "The promoted Text String or series goes through Regex Replace and then to Result. The saved pattern matches whitespace at the absolute start or end and replaces it with nothing. The trailing alternative avoids rematching a whitespace run already consumed by the leading alternative; whitespace inside the text is untouched."
+  },
+  "add-subtitles": {
+    "parameters": {"output-folder":"fixture/out"}, "inputs": {"videos":"fixture/clip.mp4 fixture/other.mp4", "subtitles":"fixture/clip.srt"},
+    "setup": "Create two valid MP4 video files, an UTF-8 clip.srt with at least one timed cue, and an empty fixture/out directory.", "expectedOutput": "One new *-subtitled-clip.mkv contains a selectable SRT track; other.mp4 is Unmatched and Ambiguous is empty.",
+    "windowsTool": "FFmpeg (ffmpeg.exe on PATH)",
+    "composition": "Read Property records raw video stems and, after Filter by Extension keeps only .srt, raw subtitle stems. Join by Attribute requires exactly one case-sensitive subtitle match; a second join against all videos rejects duplicate video stems. The first join supplies Unmatched videos; File Set Operations appends both Ambiguous selections. Read Attribute supplies the subtitle path and video stem, and Build Path plus Build String makes the numbered MKV destination. Run Tool stages FFmpeg output, copying video and any audio and adding a selectable SRT stream without marking it default."
+  },
+  "change-colorspace-image": {
+    "parameters": {"output-folder":"fixture/out", "colorspace":"Gray"}, "inputs": {"files":"fixture/color.png"},
+    "setup": "Put a colored, single-frame PNG at fixture/color.png; create empty fixture/out.", "expectedOutput": "A new 16-bit grayscale TIFF derivative in fixture/out; color.png is unchanged.",
+    "windowsTool": "ImageMagick (magick.exe on PATH)", "warnings": ["Use an ordinary single-frame PNG; this recipe refuses unsupported animation rather than discarding frames."],
+    "composition": "Read Property supplies each raw source stem; Build Path and Build String use the promoted Output folder to form a numbered TIFF path. Regex accepts only sRGB, Gray or CMYK from Target colorspace. Run Tool gives ImageMagick a list-length limit of 2, checks for animated PNG, and sets the chosen colorspace and 16-bit depth before publishing the staged TIFF."
+  },
+  "combine-pdf": {
+    "parameters": {"destination":"fixture/out/combined.pdf"}, "inputs": {"source":"fixture/part-a.pdf fixture/part-b.pdf"}, "absoluteParameters": ["destination"],
+    "setup": "Provide two distinct valid single-page PDFs in fixture/ and create empty fixture/out.", "expectedOutput": "combined.pdf has two pages: part-a before part-b, in input order.", "windowsTool": "qpdf (qpdf.exe on PATH)",
+    "composition": "Filter by Extension retains .pdf inputs, and Run Tool invokes qpdf once in Batch mode, giving its empty-document page assembly the selected paths in order. The promoted absolute PDF path is wired both to qpdf's destination argument and to Run Tool's output guard. The resulting file goes to Combined PDF."
+  },
+  "compress-image": {
+    "parameters": {"output-folder":"fixture/out", "quality":"55"}, "inputs": {"files":"fixture/photo.jpg"},
+    "setup": "Provide a real JPEG photo and create empty fixture/out.", "expectedOutput": "A separate JPEG encoded at quality 55; file size need not be smaller for every source.", "windowsTool": "ImageMagick (magick.exe on PATH)",
+    "composition": "Read Property gets the raw filename; Build Path and Build String make a numbered destination retaining the extension under the promoted Output folder. A second Build String and Regex Replace select an unlimited ImageMagick list length for GIF/WebP or a limit of 2 otherwise. Run Tool checks for animated PNG on a temporary clone, passes the promoted Quality to ImageMagick, and publishes the staged image."
+  },
+  "compress-pdf": {
+    "parameters": {"destination":"fixture/out/compressed.pdf"}, "inputs": {"source":"fixture/source.pdf"}, "absoluteParameters": ["destination"],
+    "setup": "Provide a valid, unencrypted PDF and create empty fixture/out.", "expectedOutput": "compressed.pdf has the same pages with recompressed streams, not rasterized pages; size savings are not guaranteed.", "windowsTool": "qpdf (qpdf.exe on PATH)",
+    "composition": "Filter by Extension passes only .pdf rows to per-file Run Tool. The promoted absolute PDF path is both the guarded output and qpdf's destination operand, so the same path is not reused for a second output. qpdf generates object streams and recompresses Flate streams at level 9; the child graph does not render pages as images."
+  },
+  "convert-audio": {
+    "parameters": {"output-folder":"fixture/out", "extension":".mp3"}, "inputs": {"files":"fixture/voice.wav"},
+    "setup": "Provide a valid WAV recording and create empty fixture/out.", "expectedOutput": "A separate MP3 made from the first audio stream.", "windowsTool": "FFmpeg (ffmpeg.exe on PATH) with an MP3 encoder",
+    "composition": "Read Property takes the raw stem and Build Path resolves the promoted Output folder. Regex gates the promoted Output format to .mp3, .wav, .flac or .m4a, and Build String adds that extension to a numbered filename. Per-file Run Tool stages FFmpeg output from the first audio stream using the chosen suffix to select the format."
+  },
+  "convert-image": {
+    "parameters": {"output-folder":"fixture/out", "extension":".png"}, "inputs": {"files":"fixture/photo.jpg"},
+    "setup": "Provide a valid JPEG and create empty fixture/out.", "expectedOutput": "A new PNG derivative, with the JPEG unchanged.", "windowsTool": "ImageMagick (magick.exe on PATH)",
+    "composition": "Read Property gets the raw stem, and Build Path plus Build String combine it with the promoted folder and selected format (.png, .jpg, .webp, .bmp, .tiff or .gif) into a numbered destination. A second Build String and Regex Replace derive ImageMagick's list limit from the destination suffix: unlimited for GIF/WebP, 2 otherwise. Run Tool checks for animated PNG, coalesces supported multi-frame inputs, and publishes the staged conversion."
+  },
+  "convert-video": {
+    "parameters": {"output-folder":"fixture/out", "extension":".mp4"}, "inputs": {"files":"fixture/clip.mkv"},
+    "setup": "Provide a valid MKV with a video stream and optional audio; create empty fixture/out.", "expectedOutput": "A new MP4 containing video and the first audio stream if it exists. Odd dimensions are padded to even dimensions.", "windowsTool": "FFmpeg (ffmpeg.exe on PATH) with MP4-compatible encoders",
+    "composition": "Read Property gets the raw stem; Build Path and Build String form the numbered path under the promoted Output folder, with Regex restricting Output format to .mp4 or .webm. Run Tool stages FFmpeg output from the first ordinary video stream and optional first audio stream, padding to even dimensions and using yuv420p."
+  },
+  "crop-image": {
+    "parameters": {"output-folder":"fixture/out", "left":"8", "top":"4", "right":"8", "bottom":"4"}, "inputs": {"files":"fixture/scan.png"},
+    "setup": "Provide a single-frame 100×60 PNG and create empty fixture/out.", "expectedOutput": "A separate 84×52 PNG after removing the saved margins.", "windowsTool": "ImageMagick (magick.exe on PATH)",
+    "composition": "Read Property and Build Path plus Build String form a numbered path retaining the raw filename and extension under the promoted Output folder. Four Floor nodes round the promoted margins down before Run Tool chops west, north, east and south in that order and resets page geometry. A naming-based Build String and Regex Replace branch chooses the GIF/WebP list-limit exception; ImageMagick checks for animated PNG and coalesces supported multi-frame input before staging the crop."
+  },
+  "docs-to-pdf": {
+    "parameters": {"destination":"fixture/out"}, "inputs": {"source":"fixture/letter.docx"},
+    "setup": "Save a real Word document with sample text as fixture/letter.docx and create empty fixture/out.", "expectedOutput": "fixture/out/letter.pdf is the rendered document; the DOCX is unchanged.", "windowsTool": "LibreOffice (soffice.exe on PATH)",
+    "composition": "Read Property attaches the raw DocumentName, and Split sends only names ending in .doc or .docx to Run Tool; the Unmatched port is not used. Regex Replace changes the suffix to .pdf; Build Path and Build String combine that name with the promoted Output folder for the output guard. Run Tool gives the same folder to headless LibreOffice Writer's PDF export and reports the resulting files."
+  },
+  "extract-audio": {
+    "parameters": {"output-folder":"fixture/out", "extension":".wav"}, "inputs": {"files":"fixture/clip.mp4"},
+    "setup": "Provide a valid MP4 with an audible audio track and create empty fixture/out.", "expectedOutput": "A new WAV contains the first audio stream with no video.", "windowsTool": "FFmpeg (ffmpeg.exe on PATH)",
+    "composition": "Read Property supplies the raw stem, Build Path resolves the promoted Output folder, and Regex restricts Output format to .wav, .mp3, .flac or .m4a. Build String makes the numbered extract-audio destination. Run Tool stages a per-file FFmpeg result that maps just the first audio stream, with no video mapping."
+  },
+  "extract-frame": {
+    "parameters": {"output-folder":"fixture/out", "time":"1"}, "inputs": {"files":"fixture/clip.mp4"},
+    "setup": "Provide a valid MP4 longer than one second and create empty fixture/out.", "expectedOutput": "One PNG frame at the one-second seek point (subject to source frame timestamps).", "windowsTool": "FFmpeg (ffmpeg.exe on PATH)",
+    "composition": "Read Property, Build Path and Build String assemble a numbered PNG path from the raw stem and promoted Output folder. Run Tool passes the promoted time to FFmpeg as a seek after the input; it maps the first ordinary video stream and requests one frame. Empty output is an error, and image2 single-file update mode writes one literal staged PNG rather than a numbered image sequence."
+  },
+  "extract-pdf-page": {
+    "parameters": {"destination":"fixture/out/page-two.pdf", "pages":"2"}, "inputs": {"source":"fixture/source.pdf"}, "absoluteParameters": ["destination"],
+    "setup": "Provide an unencrypted PDF with distinct first and second pages and create empty fixture/out.", "expectedOutput": "page-two.pdf is a single page copied from page 2 of source.pdf.", "windowsTool": "qpdf (qpdf.exe on PATH)",
+    "composition": "Filter by Extension passes .pdf rows to per-file Run Tool. It passes the promoted 1-based Pages range to qpdf's page selection on an empty document and wires the promoted absolute PDF path to both the command and the output guard. The resulting file goes to Extracted PDF."
+  },
+  "extract-pdf-text": {
+    "parameters": {"destination":"fixture/out/extracted.txt"}, "inputs": {"source":"fixture/source.pdf"}, "absoluteParameters": ["destination"],
+    "setup": "Provide an unencrypted PDF containing selectable text and create empty fixture/out.", "expectedOutput": "extracted.txt contains the PDF's text layer as UTF-8; this is not OCR.", "windowsTool": "Poppler (pdftotext.exe on PATH)",
+    "composition": "Filter by Extension limits the input to .pdf files. Per-file Run Tool invokes pdftotext with UTF-8 encoding; the promoted absolute TXT path goes both to its destination argument and the output guard. The resulting Text file comes from the existing PDF text layer, without an OCR step."
+  },
+  "flip-image": {
+    "parameters": {"output-folder":"fixture/out", "direction":"Horizontal"}, "inputs": {"files":"fixture/asymmetric.png"},
+    "setup": "Provide a single-frame PNG with distinct left and right halves and create empty fixture/out.", "expectedOutput": "A new PNG with left and right swapped.", "windowsTool": "ImageMagick (magick.exe on PATH)",
+    "composition": "Read Property, Build Path and Build String build a numbered destination retaining the raw filename and extension in the promoted Output folder. Regex Replace maps promoted Vertical to -flip and Horizontal to -flop. Another Build String and Regex Replace branch sets ImageMagick's list limit by suffix (unlimited for GIF/WebP, 2 otherwise). Run Tool checks for animated PNG, coalesces supported multi-frame inputs and stages the flip."
+  },
+  "image-to-pdf": {
+    "parameters": {"destination":"fixture/out/images.pdf"}, "inputs": {"source":"fixture/first.jpg fixture/second.jpg"}, "absoluteParameters": ["destination"],
+    "setup": "Provide two distinct ordinary JPEGs and create empty fixture/out.", "expectedOutput": "images.pdf has one page per input image, first.jpg before second.jpg.", "windowsTool": "img2pdf (img2pdf.exe on PATH)",
+    "composition": "The Images input goes directly to Batch Run Tool, without a separate extension filter. One img2pdf invocation gets each selected path as a separate argument in selection order. The promoted absolute PDF destination is also the output guard, and the tool's resulting file goes to PDF."
+  },
+  "mute-video": {
+    "parameters": {"output-folder":"fixture/out"}, "inputs": {"files":"fixture/clip.mp4"},
+    "setup": "Provide a valid MP4 with video and audible audio; create empty fixture/out.", "expectedOutput": "A new Matroska video retains the video stream but has no audio track.", "windowsTool": "FFmpeg (ffmpeg.exe on PATH)",
+    "composition": "Read Property supplies the raw stem; Build Path and Build String make a numbered MKV destination under the promoted Output folder. Per-file Run Tool stages FFmpeg output that maps all ordinary video streams and stream-copies them, with no audio, subtitle or data mapping."
+  },
+  "normalize-audio": {
+    "parameters": {"output-folder":"fixture/out", "target-lufs":"-16"}, "inputs": {"files":"fixture/voice.wav"},
+    "setup": "Provide a clear spoken WAV and create empty fixture/out.", "expectedOutput": "A new 48 kHz WAV with FFmpeg loudness normalization targeting -16 LUFS.", "windowsTool": "FFmpeg (ffmpeg.exe on PATH) with the loudnorm filter",
+    "composition": "Read Property, Build Path and Build String combine the raw stem with the promoted Output folder for a numbered WAV path. Run Tool stages FFmpeg output from the first audio stream, passing the promoted LUFS target to loudnorm with true peak fixed at -1.5 dBTP, loudness range at 11 LU and output sample rate at 48 kHz."
+  },
+  "ocr-pdf": {
+    "parameters": {"destination":"fixture/out/searchable.pdf", "language":"eng"}, "inputs": {"source":"fixture/scan.pdf"}, "absoluteParameters": ["destination"],
+    "setup": "Provide an image-only PDF with legible English text and create empty fixture/out.", "expectedOutput": "searchable.pdf keeps the page images and adds a searchable English text layer.", "windowsTool": "OCRmyPDF (ocrmypdf.exe on PATH), pypdfium, and Tesseract with eng data",
+    "composition": "Filter by Extension passes .pdf rows to per-file Run Tool. It sends the promoted OCR language to OCRmyPDF and uses the promoted absolute destination both in the command and as its output guard. The saved settings use pypdfium, output ordinary PDF, disable optimization and skip pages that already contain text."
+  },
+  "rar": {
+    "parameters": {"destination":"fixture/out/handoff.rar"}, "inputs": {"source":"fixture/one.txt fixture/two.txt"}, "absoluteParameters": ["destination"],
+    "setup": "Create one.txt and two.txt under fixture/ and an empty fixture/out directory.", "expectedOutput": "handoff.rar is a new archive containing those files by basename.", "windowsTool": "WinRAR command-line tool (rar.exe on PATH)",
+    "warnings": ["Run writes a new archive; leave its path vacant and use distinct input basenames."],
+    "composition": "Regex Replace adds a case-insensitive .rar suffix to a nonempty promoted destination if needed. That normalized path feeds both the output guard and a single Batch Run Tool invocation; rar adds the selected files in order, drops their input directory prefixes, and passes switches to disable config overrides and recursive discovery. The resulting archive goes to Archive."
+  },
+  "remove-audio-silence": {
+    "parameters": {"output-folder":"fixture/out", "threshold":"0.04"}, "inputs": {"files":"fixture/clip.mp4"},
+    "setup": "Provide ordinary MP4 media with audible segments separated by a clearly quiet section, not a prebuilt edit timeline; create empty fixture/out.", "expectedOutput": "A shorter Matroska derivative joins the retained segments and leaves the source unchanged.", "windowsTool": "Auto-Editor (auto-editor.exe on PATH) with libx264/FLAC support",
+    "composition": "Read Property gets the raw filename and Regex extracts a stem only for recognized media extensions. Build Path and Build String make a numbered MKV destination, so unrecognized inputs cannot supply a valid output path. A separate Regex validates the promoted positive threshold up to 1. Run Tool stages Auto-Editor's all-audio-stream threshold edit with zero margin and smoothing, encoding retained video as H.264 and audio as FLAC."
+  },
+  "resize-image": {
+    "parameters": {"output-folder":"fixture/out", "width":"64", "height":"64", "preserve-aspect":"true"}, "inputs": {"files":"fixture/banner.png"},
+    "setup": "Provide a single-frame 160×80 PNG and create empty fixture/out.", "expectedOutput": "A new 64×32 PNG fits inside 64×64 without stretching.", "windowsTool": "ImageMagick (magick.exe on PATH)",
+    "composition": "Read Property, Build Path and Build String make a numbered path retaining the raw filename and extension under the promoted Output folder. A Build String and Regex Replace branch builds geometry from Width, Height and Preserve aspect ratio, leaving the forcing ! only when aspect preservation is false. A separate filename-based branch chooses the GIF/WebP list-limit exception. Run Tool checks for animated PNG on a clone and coalesces supported multi-frame input before resizing and staging."
+  },
+  "rotate-image": {
+    "parameters": {"output-folder":"fixture/out", "degrees":"90"}, "inputs": {"files":"fixture/banner.png"},
+    "setup": "Provide a single-frame 160×80 PNG with an asymmetric mark and create empty fixture/out.", "expectedOutput": "A new 80×160 PNG rotated by 90 degrees.", "windowsTool": "ImageMagick (magick.exe on PATH)",
+    "composition": "Read Property, Build Path and Build String form a numbered destination from the raw filename and promoted Output folder, preserving its extension. Another Build String and Regex Replace choose the unlimited list-length setting only for GIF/WebP. Run Tool checks for animated PNG and coalesces supported multi-frame input, then passes the promoted clockwise degrees to ImageMagick with a transparent background and publishes the staged result."
+  },
+  "rotate-pdf": {
+    "parameters": {"destination":"fixture/out/rotated.pdf", "rotation":"+90"}, "inputs": {"source":"fixture/source.pdf"}, "absoluteParameters": ["destination"],
+    "setup": "Provide a portrait-oriented, unencrypted PDF and create empty fixture/out.", "expectedOutput": "rotated.pdf adds a quarter turn to each page's orientation without rasterizing it.", "windowsTool": "qpdf (qpdf.exe on PATH)",
+    "composition": "Filter by Extension passes .pdf rows to per-file Run Tool. qpdf receives the promoted Rotation string as its rotate option, with optional page selection after a colon. The promoted absolute PDF path feeds both the qpdf argument and Run Tool's output guard; Rotated PDF reports the new file."
+  },
+  "strip-image-metadata": {
+    "parameters": {"output-folder":"fixture/out"}, "inputs": {"files":"fixture/photo.jpg"},
+    "setup": "Provide a JPEG that has EXIF metadata and create empty fixture/out.", "expectedOutput": "A JPEG derivative is auto-oriented and stripped of metadata; original bytes and tags are unchanged.", "windowsTool": "ImageMagick (magick.exe on PATH)",
+    "composition": "Read Property, Build Path and Build String build a numbered path retaining the raw filename and extension under the promoted Output folder. A second Build String and Regex Replace choose the GIF/WebP list-limit exception. Run Tool checks for animated PNG on a clone, then ImageMagick auto-orients the image before removing metadata so the stored orientation still affects the pixels before the staged result is published."
+  },
+  "transcribe-audio": {
+    "parameters": {"output-folder":"fixture/out", "format":"txt"}, "inputs": {"files":"fixture/voice.wav"},
+    "setup": "Provide a short clear recording of speech and create empty fixture/out. Have the Whisper tiny model cached or permit its first-run download.", "expectedOutput": "A new per-input output folder contains voice.txt with recognized speech; transcription is approximate.", "windowsTool": "OpenAI Whisper (whisper.exe) and FFmpeg on PATH",
+    "warnings": ["Whisper may download model weights on its first run. The transcript and recording may contain private information."],
+    "composition": "Read Property takes the raw audio stem; Build Path and Build String make a numbered per-input directory under the promoted Output folder. Run Tool uses the identical directory as its guarded Folder output and Whisper's output-directory argument. The promoted txt/srt format is passed to Whisper, with tiny model, CPU, FP16 off and transcription (not translation) fixed; the folder's files feed Transcript files."
+  },
+  "trim-media": {
+    "parameters": {"output-folder":"fixture/out", "start":"1", "duration":"2"}, "inputs": {"files":"fixture/clip.mp4"},
+    "setup": "Provide an ordinary MP4 longer than three seconds and create empty fixture/out.", "expectedOutput": "A new Matroska clip approximately two seconds long, starting at the one-second position.", "windowsTool": "FFmpeg (ffmpeg.exe on PATH) with libx264/AAC support",
+    "composition": "Read Property, Build Path and Build String form a numbered MKV path from the raw stem and promoted Output folder. Run Tool sends promoted Start and Duration to FFmpeg after the input, selects the first ordinary video and first audio when present, and encodes H.264/AAC with even-dimension padding and yuv420p for video. It stages the clip and aborts on empty output."
+  },
+  "unrar": {
+    "parameters": {"destination":"fixture/out/extracted"}, "inputs": {"source":"fixture/sample.rar"},
+    "setup": "Use a trusted, unencrypted archive containing note.txt. Create fixture/out but leave extracted absent.", "expectedOutput": "A new extracted folder contains note.txt and Extracted files reports that file.", "windowsTool": "WinRAR command-line tool (rar.exe on PATH)",
+    "warnings": ["Run creates a new extraction directory; do not use an untrusted archive or existing extraction target."],
+    "composition": "Filter by Extension passes only .rar rows to Run Tool. Build Path resolves the promoted new extraction folder for both the Folder output guard and rar's extraction destination. Run Tool extracts with directory structure, disables config overrides and password prompting, and sends the files it finds in the new folder to Extracted files."
+  }
+}

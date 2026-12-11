@@ -436,7 +436,8 @@ class ProjectRunTests(unittest.TestCase):
                 with self.subTest(command=command, case=case):
                     result = self.run_cli(command, self.project, env=env)
                     self.assertEqual(1, result.returncode, result.stderr)
-                    self.assertIn("Input 'Pr!ivate (duplicate)' has an empty or duplicate CLI parameter name.", result.stderr)
+                    label = ("graph.nodes[1] (input): port.label" if case == 'root interface' else 'Input')
+                    self.assertIn(f"{label} 'Pr!ivate (duplicate)' has an empty or duplicate CLI parameter name.", result.stderr)
                     self.assert_no_effects(before)
 
     def test_exported_subnet_runs_independent_copy_when_sole_export_is_inactive(self):

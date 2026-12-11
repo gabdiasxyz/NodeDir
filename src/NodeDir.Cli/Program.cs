@@ -56,6 +56,11 @@ if (args is ["--help"] or ["-h"])
     Console.WriteLine("    Remove all locally registered aliases from their projects.");
     Console.WriteLine("  nodedir alias-list");
     Console.WriteLine("    List registered project aliases and their paths.");
+    Console.WriteLine("\nMCP and project authoring:");
+    Console.WriteLine("  nodedir mcp <start|stop|reload|status> [--workspace <folder>]");
+    Console.WriteLine("    Serve MCP over stdio or manage a local session. See 'nodedir mcp --help'.");
+    Console.WriteLine("  nodedir project <read|validate|write> [arguments]");
+    Console.WriteLine("    Read and edit complete project JSON. See 'nodedir project --help'.");
     Console.WriteLine("\nStartup:");
     StartupCommands.WriteHelp();
     WriteExecutionOptions(launchPermissions: true);
@@ -72,6 +77,8 @@ if (args.Length == 0)
     return 2;
 }
 if (StartupCommands.Handles(args[0])) return await StartupCommands.Run(args);
+if (args[0] == "mcp") return await McpCommands.Run(args[1..]);
+if (args[0] == "project") return ProjectCommands.Run(args[1..]);
 
 if (args[0] is "alias" or "alias-remove" or "alias-clear" or "alias-list")
 {

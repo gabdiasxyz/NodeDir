@@ -547,6 +547,7 @@
                 <MenuItem Header="_Hotkeys…" Tag="Hotkeys" Click="MenuAction" />
             </MenuItem>
             <MenuItem Header="_Project" Style="{StaticResource CompactMenuHeader}">
+                <MenuItem x:Name="ReloadProjectMenu" Header="Reload Project" Tag="Reload" Click="MenuAction" IsEnabled="False" />
                 <MenuItem x:Name="RunButton" Header="_Run Preview" Tag="Preview" Click="MenuAction" />
                 <MenuItem x:Name="OpenAdministratorMenu" Header="Open with Administrator Privileges"
                           Tag="OpenAdministrator" Click="MenuAction" />

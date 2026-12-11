@@ -343,7 +343,7 @@ public sealed class ValueTests
             new(target, 0, 0, new() { ["value"] = "" })
         ], [new(0, 1, output, "value")]);
         (graph with { Links = [] }).Validate();
-        Assert.Equal("The project contains an invalid connection.", Assert.Throws<InvalidDataException>(graph.Validate).Message);
+        Assert.Contains("invalid connection at graph.links[0]", Assert.Throws<InvalidDataException>(graph.Validate).Message);
     }
 
     [Fact]

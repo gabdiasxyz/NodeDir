@@ -1,0 +1,15 @@
+NodeDir CLI and Desktop shared dependency notices
+
+Humanizer.Core 3.0.10
+  Humanizer-LICENSE.txt: license.txt
+  Humanizer-ByteSize-LICENSE.txt: src/Humanizer/Bytes/LICENSE
+  Humanizer-Inflector-LICENSE.txt: src/Humanizer/Inflections/LICENSE
+  https://github.com/Humanizr/Humanizer/tree/90f0cb1d7427635f38b46350bb1dc5fca2164f2d
+
+Json.More.Net 3.1.0 and JsonPointer.Net 7.1.0
+  https://github.com/json-everything/json-everything/tree/c1646b3bb180001f1c2bf238c9d1b4f6ec25381a
+JsonSchema.Net 9.7.1
+  https://github.com/json-everything/json-everything/tree/cf60a0b81347e81cd93d11dce660da0f51850ecc
+  Both package repository revisions carry the same LICENSE and OSMFEULA.txt.
+  json-everything-LICENSE.txt is the upstream MIT license; the
+  json-everything-OSMFEULA.txt copy also matches all three NuGet packages.
