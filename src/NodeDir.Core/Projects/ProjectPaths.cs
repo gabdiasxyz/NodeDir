@@ -96,6 +96,34 @@ internal sealed class ProjectPaths
             ? Relative(value, PathBase(folder, literalPath)) : value, encodedVariable);
     }, working, storing: true);
 
+    public GraphData ConvertClipboardRootFolders(SavedNode rebasedWrapper)
+    {
+        var templates = new ParameterReferences.Values(rebasedWrapper, GraphPorts.Describe(rebasedWrapper).Parameters);
+        var graph = _root.Graph;
+        return graph with { Nodes = graph.Nodes.Select(ConvertInput).ToArray() };
+
+        SavedNode ConvertInput(SavedNode node, int index)
+        {
+            if (node is not { Kind: GraphPorts.Input, Port: { Type: PortType.String, Parameter: null } port } ||
+                !rebasedWrapper.Parameters.TryGetValue(port.Id, out var authored))
+                return node;
+            var use = _root.Nodes[index].Literals[InputNode.DefaultValue].Use;
+            if (!use.HasFlag(Use.Folder))
+                return node;
+
+            // The source subnet field is a template, but a root default wired to an
+            // ordinary folder is opaque. Transfer the rendered scalar, not its spelling.
+            string value;
+            try { value = ParameterReferences.Format(templates.Resolve(port.Id, _ => null)); }
+            catch (FormatException error) { throw new InvalidDataException($"'{port.Label}': {error.Message}", error); }
+            if (value == authored)
+                return node;
+            if (use.HasFlag(Use.AuthoredCopyFolder))
+                throw new InvalidDataException("Use separate inputs for authored and literal folder paths before pasting at the project root.");
+            return node with { Parameters = new(node.Parameters) { [InputNode.DefaultValue] = value } };
+        }
+    }
+
     private Paths Build(GraphData graph)
     {
         var loopTypes = GraphPorts.ResolveInferredTypes(graph);

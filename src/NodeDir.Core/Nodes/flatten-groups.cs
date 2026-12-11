@@ -12,17 +12,23 @@ internal static class FlattenGroupsNode
         if (context.Input is not { } input)
             return new([], "Connect File Groups to Flatten Groups.");
 
+        return Project(context, input.Groups);
+    }
+
+    internal static NodeResult Project(NodeContext context, IReadOnlyList<FileGroup> groups)
+    {
         var stale = false;
-        var selections = input.Groups.Select(group =>
+        var selections = groups.Select(group =>
         {
             var selection = context.FilterGroupMembers(group, out var hasStaleMembers);
-            stale |= hasStaleMembers;
+            stale |= hasStaleMembers || selection.HasDroppedStaleGroupMembers;
             return context.ObservesPreviewSelection ? selection with { SelectionEpoch = group.Epoch } : selection;
         });
         var result = FileSelectionCombiner.CombineRows(selections, context.CancellationToken, context.ObservesPreviewSelection);
         return result with
         {
             SelectionEpoch = context.CurrentEpoch,
+            HasDroppedStaleGroupMembers = stale,
             Warning = stale ? "Some selected files were changed by an earlier node." : null
         };
     }

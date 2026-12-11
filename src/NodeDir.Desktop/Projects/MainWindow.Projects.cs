@@ -22,7 +22,7 @@ public partial class MainWindow
     private bool _confirmingClose;
     private ProjectTab? _active;
     private int _nextUntitled = 2;
-    private (GraphData Data, string SourceFolder)? _clipboard;
+    private (GraphData Data, string SourceFolder, bool HasParentFields)? _clipboard;
 
     private void ConfigureWorkspace()
     {
@@ -196,18 +196,23 @@ public partial class MainWindow
         {
             if (!string.Equals(Path.GetExtension(path), ".ndir", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Project files must use the .ndir extension.");
+            path = Path.GetFullPath(path);
             if (FindProject(path) is { } existing && existing != tab)
                 throw new InvalidDataException("That project is already open in another tab.");
             var previousFolder = ProjectFolder(tab);
+            var targetFolder = Path.GetDirectoryName(path)!;
+            var moving = !string.Equals(previousFolder, targetFolder, StringComparison.Ordinal);
+            var undo = moving ? RebaseHistory(tab.Undo, previousFolder, targetFolder) : null;
+            var redo = moving ? RebaseHistory(tab.Redo, previousFolder, targetFolder) : null;
             var working = ProjectFile.Save(path, tab.Graph, tab.Options, previousFolder,
                 preserveAlias: string.Equals(path, tab.Path, StringComparison.OrdinalIgnoreCase),
                 subnetExport: tab.IsSubnetExport);
-            if (!string.Equals(previousFolder, Path.GetDirectoryName(path), StringComparison.OrdinalIgnoreCase))
+            if (undo is not null && redo is not null)
             {
                 _applyingSavedPaths = true;
                 try { working.ApplyWorkingPaths(tab.Graph); }
                 finally { _applyingSavedPaths = false; }
-                ClearHistory(tab);
+                ApplyRebasedHistory(tab, undo, redo);
             }
             tab.SaveError = null;
             tab.Path = path;
@@ -342,25 +347,84 @@ public partial class MainWindow
             if (nodes.Length == 0)
                 return;
             var sourceFolder = ProjectFolder(_active);
-            var data = Core.ProjectFile.ResolveWorkingPaths(_graph.CaptureClipboardData(nodes), sourceFolder, _graph.Depth);
+            var data = _graph.CaptureClipboardData(nodes);
+            if (_active?.Subnets.LastOrDefault()?.Subnet is { } parent)
+                data = CaptureClipboardParentFields(data, parent);
+            var hasParentFields = _graph.Depth > 0 && data.Nodes.Any(node => node.Port?.Parameter is not null);
+            data = ResolveClipboardPaths(data, sourceFolder, sourceFolder, _graph.Depth, hasParentFields);
             if (cut)
                 DeleteNodes(nodes);
-            _clipboard = (data, sourceFolder);
+            _clipboard = (data, sourceFolder, hasParentFields);
         }
         catch (Exception error) when (IsDocumentError(error)) { ReportError(cut ? "Cut Nodes" : "Copy Nodes", error); }
+    }
+
+    private static GraphData CaptureClipboardParentFields(GraphData data, NodeCard parent)
+    {
+        var saved = parent.CaptureNode();
+        var templates = new ParameterReferences.Values(saved, GraphPorts.Describe(saved).Parameters);
+        return data with { Nodes = data.Nodes.Select(CaptureField).ToArray() };
+
+        SavedNode CaptureField(SavedNode node)
+        {
+            if (node.Port is not { Parameter: { } parameter } port)
+                return node;
+            // A wire does not replace the stored literal. Do not capture the supplier or
+            // rebind references to other fields that happen to have the same name on paste.
+            if (templates.ReferencedParameterIds(port.Id).Any())
+                throw new InvalidDataException($"'{port.Label}' references another parent field. Use a literal value before copying it.");
+            return node with { Port = port with { Parameter = parameter with { DefaultValue = saved.Parameters[port.Id] } } };
+        }
+    }
+
+    private static GraphData ResolveClipboardPaths(GraphData data, string source, string target, int depth, bool hasParentFields,
+        bool exposeAtRoot = false)
+    {
+        if (!hasParentFields)
+            return Core.ProjectFile.ResolveWorkingPaths(data, source, depth, target);
+
+        // Path demand reaches a promoted literal through its enclosing Subnet field, not
+        // the Input node's own Set Default fields. Model that edge without the outer graph.
+        var fields = data.Nodes.Where(node => node.Port?.Parameter is not null)
+            .ToDictionary(node => node.Port!.Id, node => node.Port!.Parameter!.DefaultValue);
+        var wrapper = new SavedNode(GraphPorts.Subnet, 0, 0, fields, Name: "Clipboard", Network: data);
+        var rebased = Core.ProjectFile.ResolveWorkingPaths(new([wrapper], []), source, Math.Max(0, depth - 1), target).Nodes[0];
+        var network = rebased.Network! with { Nodes = rebased.Network.Nodes.Select(node =>
+            node.Port is { Parameter: { } parameter } port
+                ? node with { Port = port with { Parameter = parameter with { DefaultValue = rebased.Parameters[port.Id] } } }
+                : node).ToArray() };
+        return exposeAtRoot ? Core.ProjectFile.ConvertClipboardRootFolders(rebased, ExposeClipboardDefaultsAtRoot(network)) : network;
+    }
+
+    private static GraphData ExposeClipboardDefaultsAtRoot(GraphData data)
+    {
+        // At root there is no parent card. Use the persistable Input default when doing so
+        // would not replace an independently configured default branch.
+        var wiredDefaults = data.Links.Where(link => link.Target is InputNode.SetDefault or InputNode.DefaultValue)
+            .Select(link => link.To).ToHashSet();
+        return data with { Nodes = data.Nodes.Select((node, index) =>
+            node.Port is { Parameter: { } parameter } port && !wiredDefaults.Contains(index) &&
+            node.Parameters.GetValueOrDefault(InputNode.SetDefault) != "true" &&
+            string.IsNullOrEmpty(node.Parameters.GetValueOrDefault(InputNode.DefaultValue))
+                ? node with { Port = port with { Parameter = null }, Parameters = new(node.Parameters)
+                    { [InputNode.SetDefault] = "true", [InputNode.DefaultValue] = parameter.DefaultValue } }
+                : node).ToArray() };
     }
 
     private void PasteNodes()
     {
         if (_active is null || _clipboard is not { Data.Nodes.Length: > 0 } clipboard)
             return;
-        var (data, sourceFolder) = clipboard;
+        var (data, sourceFolder, hasParentFields) = clipboard;
         var anchor = Editor.ViewportLocation + new Vector(48, 80);
         var origin = new Point(data.Nodes.Min(n => n.X), data.Nodes.Min(n => n.Y));
         NodeCard[] inserted;
         var before = CaptureEdit();
         try
         {
+            var targetFolder = ProjectFolder(_active);
+            if (hasParentFields)
+                data = ResolveClipboardPaths(data, sourceFolder, targetFolder, _graph.Depth, hasParentFields, exposeAtRoot: _graph.Depth == 0);
             // Boundary IDs are interface identities, not transferable links to the original parent.
             var loopIds = data.Nodes.Select(node => node.LoopId).OfType<Guid>().Distinct().ToDictionary(id => id, _ => Guid.NewGuid());
             // Save Subnet can expose this canvas's inputs as a standalone CLI interface.
@@ -368,7 +432,10 @@ public partial class MainWindow
                 .Select(node => ProjectInputs.Name(node.Boundary!.Label)).ToHashSet(StringComparer.Ordinal);
             data = data with { Nodes = data.Nodes.Select(n => n.Port is { } p ? NewBoundaryIdentity(n, p, inputNames)
                 : n.LoopId is { } id ? n with { LoopId = loopIds[id] } : n).ToArray() };
-            data = Core.ProjectFile.ResolveWorkingPaths(data, sourceFolder, _graph.Depth, ProjectFolder(_active));
+            if (hasParentFields)
+                data.ValidateAtDepth(_graph.Depth);
+            else
+                data = Core.ProjectFile.ResolveWorkingPaths(data, sourceFolder, _graph.Depth, targetFolder);
             inserted = data.Insert(_graph, anchor - origin);
         }
         catch (Exception error) when (IsDocumentError(error))

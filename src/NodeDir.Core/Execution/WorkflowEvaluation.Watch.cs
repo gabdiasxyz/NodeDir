@@ -41,7 +41,9 @@ internal sealed partial class WorkflowEvaluation
                 var source = scope.Source(index, InputNode.SetDefault)!.Value;
                 try
                 {
-                    enabled = bool.Parse(resolver.ResolveWatchOperand(source, "Set Default", "Boolean"));
+                    // Runtime treats an inactive Set Default wire as off. Watch settings
+                    // themselves still require an active, complete value.
+                    enabled = bool.Parse(resolver.ResolveWatchOperand(source, "Set Default", "Boolean", inactiveValue: "false"));
                 }
                 catch (Exception error) when (error is FormatException || FileSafety.IsFileError(error))
                 {
@@ -117,7 +119,7 @@ internal sealed partial class WorkflowEvaluation
         }
     }
 
-    private string ResolveWatchOperand(Request source, string label, string type)
+    private string ResolveWatchOperand(Request source, string label, string type, string? inactiveValue = null)
     {
         // Preflight just the requested value and its activation dependencies. A named
         // subnet export can provide a path without opening any of its other terminals.
@@ -153,19 +155,30 @@ internal sealed partial class WorkflowEvaluation
         Resolve(gate);
         if (gate.Active)
             Resolve(source);
-        if (source.Scope.Values.TryGetValue((source.Node, source.Port!), out var signal))
+        var result = ResolvedResult(source);
+        if (result is not null)
         {
-            var result = signal.Result;
             if (result.PreviewDeferred)
                 throw new PreviewDeferredException($"Watch Folder {label} could not be resolved: {result.Error ?? LocalPreviewOnly}");
             if (result.Error is { } error)
                 throw WatchOperandError($"could not be resolved: {error}", label);
             if (result.Series is not null)
                 throw WatchOperandError($"requires a scalar {type}, not a per-file series.", label);
+
             if (gate.Active && !gate.Uncertain && !result.IsInactive && !result.HasLocalPreviewValues && result.Scalar is { } scalar)
                 return scalar;
         }
+        // A result-gated supplier can close a gate on error too. Only a cleanly
+        // inactive selector is equivalent to false; don't mask such errors upstream.
+        if (inactiveValue is not null && !gate.Active && !gate.Uncertain && result?.HasLocalPreviewValues != true &&
+            !seen.Any(request => request.Kind == RequestKind.Gate &&
+                request.Scope.Gates.TryGetValue((request.Node, request.Port!), out var active) && !active &&
+                ResolvedResult(request) is { Error: not null } or { PreviewDeferred: true } or { HasLocalPreviewValues: true }))
+            return inactiveValue;
         throw WatchOperandError($"requires a complete scalar {type} value before monitoring can start.", label);
+
+        static NodeResult? ResolvedResult(Request request) =>
+            request.Scope.Values.TryGetValue((request.Node, request.Port!), out var value) ? value.Result : null;
     }
 
     private static void ValidateWatchRequest(Request request, string label = "startup input")

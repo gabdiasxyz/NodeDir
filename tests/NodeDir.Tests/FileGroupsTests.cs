@@ -387,6 +387,72 @@ public sealed class FileGroupsTests : IDisposable
         Assert.False(File.Exists(original));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ForEachGroupCollectFiltersRowsChangedByLaterIterations(bool removeShared)
+    {
+        var shared = Write("shared/a.txt", "shared");
+        var source = Write("source/b.txt", "keep");
+        var copy = Path.Combine(_folder.FullName, "copies", "b.txt");
+        var id = Guid.NewGuid();
+        var graph = new GraphData([
+            Node("goto", "shared"), Node("goto", "source"), Node("copy", "copies"),
+            Set("Tag", "String", "left"), Set("Tag", "String", "right"),
+            Node("file-set-operations"), Node("file-set-operations"), Node("group", "First"), Node("group", "Second"),
+            Node("group-set-operations"), Loop("for-each-in"), Node("for-each-metadata") with { LoopId = id },
+            new("compare", 0, 0, new() { ["value"] = "0", ["right"] = removeShared ? "1" : "2", ["condition"] = "InputA == InputB" }),
+            new("branch", 0, 0, new() { ["condition"] = "false" }), Node("remove"), Loop("for-each-out")
+        ], [Files(1, 2), Files(2, 3), Files(2, 4), Files(3, 5), new(4, 5, "files", "files-b"),
+            Files(0, 6), new(5, 6, "files", "files-b"), Files(6, 7), Files(0, 8), Groups(7, 9), new(8, 9, "groups", "groups-b"),
+            new(9, 10, "groups", "items"), new(11, 12, "index", "value"), new(12, 13, "value", "condition"),
+            Files(10, 13), new(13, 14, "true", "files"), new(10, 15, "item", "result")]);
+
+        var preview = Preview(graph)[15];
+        Assert.Equal("shared", File.ReadAllText(shared));
+        Assert.Equal("keep", File.ReadAllText(source));
+        Assert.False(Directory.Exists(Path.GetDirectoryName(copy)));
+        Assert.Equal(removeShared ? [shared] : Array.Empty<string>(), preview.PlannedRemovals);
+        AssertCollected(preview);
+        var selection = preview.Groups[0].Selection;
+        Assert.All(Enumerable.Range(selection.Files.Count - 2, 2), row =>
+        {
+            Assert.True(selection.IsFilePlannedAt(row));
+            Assert.NotNull(selection.PreviewOccurrenceAt(row));
+        });
+
+        var run = Run(graph)[15];
+        AssertCollected(run);
+        Assert.Equal(!removeShared, File.Exists(shared));
+        Assert.Equal("keep", File.ReadAllText(copy));
+        Assert.All(run.Groups.SelectMany(group => group.Selection.Files), file => Assert.True(File.Exists(file)));
+
+        void AssertCollected(NodeResult result)
+        {
+            Assert.Null(result.Error);
+            Assert.Empty(result.Ports["failures"].IterationFailures);
+            Assert.Collection(result.Groups,
+                group => AssertGroup(group, "First", removeShared ? [copy, copy] : [shared, copy, copy]),
+                group => AssertGroup(group, "Second", removeShared ? [] : [shared]));
+            if (removeShared)
+                Assert.Contains("later iteration", result.Warning);
+            else
+                Assert.Null(result.Warning);
+            var original = Assert.Single(result.Iterations[0].Output!.Groups).Selection;
+            Assert.Equal([shared, copy, copy], original.Files);
+            var retained = result.Groups[0].Selection;
+            for (var offset = 1; offset <= 2; offset++)
+            {
+                var row = retained.Files.Count - offset;
+                Assert.Equal(offset == 2 ? "left" : "right", retained.AttributeAt("Tag", row));
+                Assert.Same(original.FileOccurrenceAt(original.Files.Count - offset), retained.FileOccurrenceAt(row));
+                Assert.Same(original.PreviewOccurrenceAt(original.Files.Count - offset), retained.PreviewOccurrenceAt(row));
+            }
+        }
+
+        SavedNode Loop(string kind) => Node(kind) with { LoopId = id, Parameters = new() { ["type"] = "File Groups" } };
+    }
+
     [Fact]
     public void ForLoopCanAccumulateScalarFeedbackFromAZeroSeed()
     {

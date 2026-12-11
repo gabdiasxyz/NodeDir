@@ -62,6 +62,8 @@ public sealed record NodeResult(IReadOnlyList<string> Files, string? Error = nul
     internal bool IsPreviewInspection { get; init; }
     internal bool IsInspection => IsIterationInspection || IsPreviewInspection;
     public IReadOnlyList<FileGroup> Groups { get; init; } = [];
+    // Group projections can retain live rows after dropping stale ones; a manifest must not certify that subset.
+    internal bool HasDroppedStaleGroupMembers { get; init; }
     internal int? SelectionEpoch { get; init; }
     // Retained rows can belong to an older snapshot than successful in-place writes.
     internal IReadOnlyList<int>? FileEpochs { get; init; }

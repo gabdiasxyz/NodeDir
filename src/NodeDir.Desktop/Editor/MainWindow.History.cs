@@ -78,13 +78,37 @@ public partial class MainWindow
             entries.RemoveRange(0, entries.Count - _undoDepth);
     }
 
-    private void ClearHistory(ProjectTab tab)
+    private static List<HistorySnapshot> RebaseHistory(List<HistorySnapshot> entries, string sourceFolder, string targetFolder)
     {
+        var rebased = new List<HistorySnapshot>(entries.Count);
+        foreach (var entry in entries)
+        {
+            try
+            {
+                rebased.Add(entry with { Data = Core.ProjectFile.ResolveWorkingPaths(entry.Data, sourceFolder, targetBase: targetFolder) });
+            }
+            catch (Exception error) when (IsDocumentError(error) || error is FormatException)
+            {
+                // Keep the valid snapshots on either side of an unsafe snapshot, but never
+                // replay the unsafe one under a different base. The save reports the omission.
+            }
+        }
+        return rebased;
+    }
+
+    private void ApplyRebasedHistory(ProjectTab tab, List<HistorySnapshot> undo, List<HistorySnapshot> redo)
+    {
+        var omitted = tab.Undo.Count != undo.Count || tab.Redo.Count != redo.Count;
         tab.Undo.Clear();
+        tab.Undo.AddRange(undo);
         tab.Redo.Clear();
+        tab.Redo.AddRange(redo);
         if (tab == _active)
             ResetEditGrouping();
         UpdateHistoryMenu();
+        if (omitted)
+            ReportNotices("Save Project", [new(NoticeSeverity.Warning,
+                "Some Undo or Redo steps were skipped because their paths or settings could not be carried to the new project folder.")]);
     }
 
     private void UpdateHistoryMenu()

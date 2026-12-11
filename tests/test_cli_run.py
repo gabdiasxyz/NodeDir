@@ -123,6 +123,60 @@ class ProjectRunTests(unittest.TestCase):
         self.assertIn('Output: Result (node 1.2): literal  {##} $(1 + 2)=end', self.startup_cli(env, 'run', self.project,
                       '--allow-open-with', '--param', 'example-parameter=literal  {##} $(1 + 2)=end'))
 
+    def test_exported_input_uses_saved_value_when_set_default_wire_is_inactive(self):
+        port = {'id': 'message', 'label': 'Message', 'type': 'String'}
+        promoted = {'kind': 'input', 'parameters': {'set-default': 'true', 'default-value': 'inner'},
+                    'port': {**port, 'parameter': {**port, 'defaultValue': 'definition'}}}
+        subnet = {'kind': 'subnet', 'name': 'Exported', 'parameters': {'message': 'outer'}, 'network': {
+            'nodes': [node('goto', './input'), {'kind': 'branch', 'parameters': {'condition': 'false'}},
+                      {'kind': 'count-files', 'parameters': {}}, node('compare', '0', right='1'), promoted,
+                      {'kind': 'output', 'parameters': {}, 'port': port}],
+            'links': [link(0, 1), link(1, 2, 'true'), link(2, 3, 'value', 'value'),
+                      link(3, 4, 'value', 'set-default'), link(4, 5, 'port', 'port')]}}
+        env = self.startup_environment()
+        for arm, args, expected in [('true', (), 'outer'), ('false', (), 'inner'),
+                                    ('true', ('--param', 'message=explicit'), 'explicit')]:
+            with self.subTest(arm=arm, args=args):
+                subnet['network']['links'][1]['source'] = arm
+                before = self.save([subnet], [], version=4, subnetExport=True)
+                result = self.run_cli('run', self.project, *args, env=env)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual('', result.stderr)
+                self.assertEqual([f'Output: Message (node 1.6): {expected}', 'Run finished.'],
+                                 result.stdout.splitlines())
+                self.assert_no_effects(before)
+
+    def test_inactive_set_default_wire_does_not_make_required_input_optional(self):
+        required = {'kind': 'input', 'parameters': {'set-default': 'true', 'default-value': 'inner'},
+                    'port': {'id': 'message', 'label': 'Message', 'type': 'String'}}
+        subnet = {'kind': 'subnet', 'name': 'Exported', 'parameters': {}, 'network': {
+            'nodes': [node('copy', './output'), node('goto', './input'),
+                      {'kind': 'branch', 'parameters': {'condition': 'false'}}, {'kind': 'count-files', 'parameters': {}},
+                      node('compare', '0', right='1'), required],
+            'links': [link(1, 0), link(1, 2), link(2, 3, 'true'), link(3, 4, 'value', 'value'),
+                      link(4, 5, 'value', 'set-default')]}}
+        before = self.save([subnet], [], version=4, subnetExport=True)
+        result = self.run_cli('run', self.project, env=self.startup_environment())
+        self.assertEqual(1, result.returncode, result.stdout)
+        self.assertEqual('', result.stdout)
+        self.assertEqual("Could not load project: Missing required project parameter 'message'.\n", result.stderr)
+        self.assert_no_effects(before)
+
+    def test_set_default_preflight_rejects_an_error_that_closes_a_supplier_gate(self):
+        port = {'id': 'message', 'label': 'Message', 'type': 'String'}
+        promoted = {'kind': 'input', 'parameters': {'set-default': 'true', 'default-value': 'inner'},
+                    'port': {**port, 'parameter': {**port, 'defaultValue': 'definition'}}}
+        subnet = {'kind': 'subnet', 'name': 'Exported', 'parameters': {'message': 'outer'}, 'network': {
+            'nodes': [node('goto', './input'), node('copy', './output'), {'kind': 'on-failure', 'parameters': {}},
+                      node('compare', '0', right='1'), promoted],
+            'links': [link(0, 1), link(2, 3, 'count', 'value'), link(3, 4, 'value', 'set-default')]}}
+        before = self.save([subnet], [], version=4, subnetExport=True)
+        result = self.run_cli('run', self.project, env=self.startup_environment())
+        self.assertEqual(1, result.returncode, result.stdout)
+        self.assertEqual('', result.stdout)
+        self.assertIn("Cannot verify Set Default for 'message' before effects.", result.stderr)
+        self.assert_no_effects(before)
+
     def test_promoted_set_attribute_default_expands_masks_but_cli_override_is_literal(self):
         mask = 'tag-{##}'
         second = self.source / 'second.txt'

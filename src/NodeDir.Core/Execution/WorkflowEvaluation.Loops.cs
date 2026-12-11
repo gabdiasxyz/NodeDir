@@ -110,9 +110,7 @@ internal sealed partial class WorkflowEvaluation
             iterations.Add(new(index, name, item, output, failure, operations));
         }
 
-        var result = feedback ? (lastSuccess ?? empty).Result : groups
-            ? new NodeResult([]) { Groups = successes.SelectMany(success => success.Result.Groups).ToArray() }
-            : CollectFiles(successes, loopStart);
+        var result = feedback ? (lastSuccess ?? empty).Result : CollectIterations(successes, loopStart, groups);
         localPreview |= result.HasLocalPreviewValues;
         // Keep confirmed outputs available for inspection, but don't use an incomplete
         // selection (or an unknown feedback value) as though it were the Run result.
@@ -180,26 +178,44 @@ internal sealed partial class WorkflowEvaluation
         return null;
     }
 
-    private NodeResult CollectFiles(List<Signal> successes, int loopStart)
+    private NodeResult CollectIterations(List<Signal> successes, int loopStart, bool groups)
     {
         var warning = false;
         var localPreview = false;
-        var selections = successes.Select(success =>
-        {
-            var current = CurrentSelection(success, _preview is null ? null : (path, epoch) =>
-            {
-                var globallyCurrent = IsCurrent(path, epoch);
-                var currentInLoop = IsCurrent(path, Math.Max(epoch, loopStart));
-                localPreview |= !globallyCurrent && currentInLoop;
-                return currentInLoop;
-            }, preserveEpoch: _preview is not null);
-            warning |= current.Files.Count != success.Result.Files.Count;
-            return current;
-        });
-        return FileSelectionCombiner.CombineRows(selections, token, preserveEpochs: _preview is not null) with
+        Func<string, int, bool>? isCurrent = _preview is null ? null : IsCurrentInLoop;
+        var result = groups
+            ? new NodeResult([]) { Groups = successes.SelectMany(success => success.Result.Groups).Select(CollectGroup).ToArray() }
+            : FileSelectionCombiner.CombineRows(successes.Select(CollectFiles), token, preserveEpochs: _preview is not null);
+        return result with
         {
             HasLocalPreviewValues = localPreview,
             Warning = warning ? "Some iteration outputs were changed or removed by a later iteration." : null
         };
+
+        bool IsCurrentInLoop(string path, int epoch)
+        {
+            var globallyCurrent = IsCurrent(path, epoch);
+            var currentInLoop = IsCurrent(path, Math.Max(epoch, loopStart));
+            localPreview |= !globallyCurrent && currentInLoop;
+            return currentInLoop;
+        }
+
+        NodeResult CollectFiles(Signal success)
+        {
+            var current = CurrentSelection(success, isCurrent, preserveEpoch: _preview is not null);
+            warning |= current.Files.Count != success.Result.Files.Count;
+            return current;
+        }
+
+        FileGroup CollectGroup(FileGroup group)
+        {
+            token.ThrowIfCancellationRequested();
+            var current = CurrentSelection(new(group.Selection, group.Epoch), isCurrent);
+            if (current.Files.Count == group.Selection.Files.Count)
+                return group;
+            warning = true;
+            // Keep the named group and its stale-member marker even when no rows survive.
+            return group with { Selection = current with { Warning = group.Selection.Warning, HasDroppedStaleGroupMembers = true } };
+        }
     }
 }

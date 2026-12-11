@@ -38,7 +38,7 @@ internal static class ZipNode
     {
         var manifest = context.Value(Manifest);
         var preserve = context.Value(PreservePaths) == "true";
-        if (manifest.Length > 0 && (!ArchiveFiles.IsSafeName(manifest) ||
+        if (manifest.Length > 0 && (!ArchiveFiles.IsSafeName(manifest) || input.HasDroppedStaleGroupMembers ||
             rows.Length != input.Files.Count - Enumerable.Range(0, input.Files.Count).Count(input.IsPlaceholderAt) ||
             input.Effect?.Diagnostics.Any(diagnostic => !diagnostic.Skipped) == true))
             throw new IOException("A manifest requires an ordinary filename and a complete, current file selection.");

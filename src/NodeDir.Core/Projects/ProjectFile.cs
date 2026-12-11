@@ -168,6 +168,10 @@ public static class ProjectFile
         return new ProjectPaths(graph).Working(pathBase, targetBase ?? pathBase);
     }
 
+    // Convert exposed clipboard defaults after rebasing the original subnet, before replacing its port IDs.
+    public static GraphData ConvertClipboardRootFolders(SavedNode rebasedWrapper, GraphData root) =>
+        new ProjectPaths(root).ConvertClipboardRootFolders(rebasedWrapper);
+
     public static void WriteAtomically(string path, string contents) => WriteAtomically(path, contents, requireExisting: false);
 
     private static void WriteAtomically(string path, string contents, bool requireExisting)

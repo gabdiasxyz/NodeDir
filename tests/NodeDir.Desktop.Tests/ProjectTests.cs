@@ -578,6 +578,292 @@ public sealed class ProjectTests
         }
     });
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public Task CrossProjectPasteCarriesThePromotedParentLiteralWithoutItsSupplier(bool wired, bool pasteAtRoot) => RunOnSta(() =>
+    {
+        var fixture = Directory.CreateTempSubdirectory("clipboard-promoted-folder-");
+        var window = CreateProjectTestWindow(fixture);
+        try
+        {
+            var source = fixture.CreateSubdirectory("source{#}");
+            var target = fixture.CreateSubdirectory("target");
+            var expected = Path.Combine(source.CreateSubdirectory("edited").FullName, "original.txt");
+            File.WriteAllText(expected, "original");
+            var escapedSource = fixture.CreateSubdirectory("source{{#}}");
+            File.WriteAllText(Path.Combine(escapedSource.CreateSubdirectory("edited").FullName, "escaped-decoy.txt"), "escaped decoy");
+            File.WriteAllText(Path.Combine(target.CreateSubdirectory("edited").FullName, "decoy.txt"), "decoy");
+            var root = new WorkflowGraph();
+            var goTo = root.Add("goto");
+            goTo.Value = "initial";
+            var subnet = root.Collapse([goTo]);
+            root.Promote(subnet, subnet.Network!.Nodes[0].ValuePort, "Source");
+            var originalId = subnet.Fields.Single().Definition.Id;
+            var sourcePath = Path.Combine(source.FullName, "source.ndir");
+            ProjectFile.Save(sourcePath, root, new(AutomaticPreview: false), source.FullName);
+            var receiving = new WorkflowGraph();
+            if (pasteAtRoot)
+            {
+                var original = receiving.Add("goto");
+                receiving.PromoteRoot(original.Fields.Single(), "Source");
+            }
+            else
+            {
+                var receiver = receiving.Collapse([receiving.Add("goto")]);
+                receiving.Promote(receiver, receiver.Network!.Nodes[0].ValuePort, "Source");
+            }
+            var targetPath = Path.Combine(target.FullName, "target.ndir");
+            ProjectFile.Save(targetPath, receiving, new(AutomaticPreview: false), target.FullName);
+
+            window.OpenProject(sourcePath);
+            root = CurrentCanvas(window);
+            subnet = root.Nodes[0];
+            subnet.Fields.Single().Value = "edited";
+            if (wired)
+            {
+                var supplier = root.Add("concat");
+                supplier.Value = "not-the-literal";
+                Assert.True(root.Connect(supplier.Output, subnet.InputPort(originalId)!));
+            }
+            EnterProjectSubnet(window, subnet);
+            foreach (var card in CurrentCanvas(window).Nodes)
+                ProjectEditor(window).SelectedItems!.Add(card);
+            ClickMenu(window, "Copy");
+            window.OpenProject(targetPath);
+            if (!pasteAtRoot)
+                EnterProjectSubnet(window, Assert.Single(CurrentCanvas(window).Nodes));
+            ClickMenu(window, "Paste");
+            var pastedId = CheckPaste();
+            Assert.NotEqual(originalId, pastedId);
+            ClickMenu(window, "Undo");
+            Assert.Equal(2, CurrentCanvas(window).Nodes.Count);
+            ClickMenu(window, "Redo");
+            Assert.Equal(pastedId, CheckPaste());
+            ClickMenu(window, "Save");
+            Assert.Equal(pastedId, CheckPaste(ProjectFile.Load(targetPath).Graph));
+
+            string CheckPaste(WorkflowGraph? saved = null)
+            {
+                if (pasteAtRoot)
+                {
+                    var canvas = saved ?? CurrentCanvas(window);
+                    Assert.Equal(4, canvas.Nodes.Count);
+                    var rootInput = canvas.Nodes.Single(node => node.Boundary?.Label == "Source 2");
+                    var rootConsumer = Assert.Single(canvas.Links, wire => wire.From == rootInput.Output).To.Node;
+                    Assert.Equal(expected, Assert.Single(canvas.Capture(target.FullName, pathBase: target.FullName)()[rootConsumer].Files));
+                    return rootInput.Boundary!.Id;
+                }
+                var child = saved?.Nodes[0].Network ?? CurrentCanvas(window);
+                Assert.Equal(4, child.Nodes.Count);
+                var pasted = child.Nodes.Single(node => node.Boundary?.Label == "Source 2");
+                var consumer = Assert.Single(child.Links, wire => wire.From == pasted.Output).To.Node;
+                if (saved is null)
+                {
+                    Assert.True(Assert.IsType<bool>(InvokeProjectAction(window, "LeaveSubnet")));
+                    saved = CurrentCanvas(window);
+                }
+                var wrapper = Assert.Single(saved.Nodes);
+                Assert.Empty(saved.Links);
+                Assert.Equal("SOURCE 2", wrapper.Fields.Single(field => field.Definition.Id == pasted.Boundary!.Id).DisplayLabel);
+                var result = saved.Capture(target.FullName, pathBase: target.FullName)()[wrapper].Children![Array.IndexOf(child.Nodes.ToArray(), consumer)];
+                Assert.Equal(expected, Assert.Single(result.Files));
+                if (CurrentCanvas(window) == saved)
+                    EnterProjectSubnet(window, wrapper);
+                return pasted.Boundary!.Id;
+            }
+        }
+        finally { CloseProjectTestWindow(window); fixture.Delete(recursive: true); }
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task SavingInAnotherFolderKeepsUndoAndRedoOperands(bool firstSave) => RunOnSta(() =>
+    {
+        var fixture = Directory.CreateTempSubdirectory("save-history-paths-");
+        var source = firstSave ? new DirectoryInfo(Environment.CurrentDirectory) : fixture.CreateSubdirectory("source");
+        var target = fixture.CreateSubdirectory("target");
+        var original = Path.Combine(source.FullName, "source.ndir");
+        var destination = Path.Combine(target.FullName, "target.ndir");
+        var window = CreateProjectTestWindow(fixture, destination);
+        try
+        {
+            if (!firstSave)
+            {
+                var graph = new WorkflowGraph();
+                graph.Add("goto");
+                ProjectFile.Save(original, graph, new(AutomaticPreview: false), source.FullName);
+                window.OpenProject(original);
+            }
+            else
+                CurrentCanvas(window).Add("goto");
+            var goTo = Assert.Single(CurrentCanvas(window).Nodes);
+            goTo.Value = "before";
+            goTo.Value = "saved";
+            goTo.Value = "after";
+            ClickMenu(window, "Undo");
+            var beforeSave = firstSave ? null : File.ReadAllBytes(original);
+            ClickMenu(window, firstSave ? "Save" : "SaveAs");
+            Assert.Equal(Path.Combine(source.FullName, "saved"), Assert.Single(ProjectFile.Load(destination).Graph.Nodes).Value);
+            if (beforeSave is not null)
+                Assert.Equal(beforeSave, File.ReadAllBytes(original));
+            Assert.True(Assert.IsType<MenuItem>(window.FindName("UndoMenu")).IsEnabled);
+            Assert.True(Assert.IsType<MenuItem>(window.FindName("RedoMenu")).IsEnabled);
+            ClickMenu(window, "Undo");
+            AssertValue("before");
+            ClickMenu(window, "Redo");
+            AssertValue("saved");
+            ClickMenu(window, "Redo");
+            AssertValue("after");
+
+            void AssertValue(string name) => Assert.Equal(Path.Combine(source.FullName, name), Assert.Single(CurrentCanvas(window).Nodes).Value);
+        }
+        finally { CloseProjectTestWindow(window); fixture.Delete(recursive: true); }
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task CrossProjectPastePreservesPromotedCopyDestinationPerRow(bool pasteAtRoot) => RunOnSta(() =>
+    {
+        var fixture = Directory.CreateTempSubdirectory("clipboard-promoted-copy-");
+        var window = CreateProjectTestWindow(fixture);
+        try
+        {
+            var source = fixture.CreateSubdirectory("source{#}");
+            var target = fixture.CreateSubdirectory("target");
+            var original = Path.Combine(source.FullName, "source.ndir");
+            var destination = Path.Combine(target.FullName, "target.ndir");
+            var files = source.CreateSubdirectory("files");
+            File.WriteAllText(Path.Combine(files.FullName, "a.txt"), "first");
+            File.WriteAllText(Path.Combine(files.FullName, "b.txt"), "second");
+            var graph = new WorkflowGraph();
+            var input = graph.Add("goto");
+            input.Value = "files";
+            var copy = graph.Add("copy");
+            Assert.True(graph.Connect(input.Output, copy.Input));
+            var subnet = graph.Collapse([input, copy]);
+            graph.Promote(subnet, subnet.Network!.Nodes.Single(node => node.Definition.Id == "copy").ValuePort, "Destination");
+            ProjectFile.Save(original, graph, new(AutomaticPreview: false), source.FullName);
+            var receiving = new WorkflowGraph();
+            if (!pasteAtRoot)
+                receiving.Collapse([receiving.Add("goto")]);
+            ProjectFile.Save(destination, receiving, new(AutomaticPreview: false), target.FullName);
+            window.OpenProject(original);
+            subnet = Assert.Single(CurrentCanvas(window).Nodes);
+            subnet.Fields.Single().Value = "row-{##}";
+            EnterProjectSubnet(window, subnet);
+            foreach (var card in CurrentCanvas(window).Nodes)
+                ProjectEditor(window).SelectedItems!.Add(card);
+            ClickMenu(window, "Copy");
+            window.OpenProject(destination);
+            if (!pasteAtRoot)
+                EnterProjectSubnet(window, Assert.Single(CurrentCanvas(window).Nodes));
+            ClickMenu(window, "Paste");
+            ClickMenu(window, "Save");
+
+            var reopened = ProjectFile.Load(destination).Graph;
+            reopened.CaptureRun(target.FullName, default, target.FullName)();
+            Assert.Equal("first", File.ReadAllText(Path.Combine(source.FullName, "row-00", "a.txt")));
+            Assert.Equal("second", File.ReadAllText(Path.Combine(source.FullName, "row-01", "b.txt")));
+            Assert.Equal(["files", "row-00", "row-01"], source.GetDirectories().Select(folder => folder.Name).Order().ToArray());
+            Assert.Empty(target.GetDirectories());
+        }
+        finally { CloseProjectTestWindow(window); fixture.Delete(recursive: true); }
+    });
+
+    [Theory]
+    [InlineData("select-files", null, "relative.txt", "Select Files paths")]
+    [InlineData("goto", "concat", "relative", "separate variables for folder paths and text")]
+    [InlineData("goto", "copy", "row-{##}", "separate inputs for authored and literal folder paths")]
+    public Task CrossProjectPasteRejectsAmbiguousPromotedPaths(string kind, string? otherKind, string operand, string error) => RunOnSta(() =>
+    {
+        var fixture = Directory.CreateTempSubdirectory("clipboard-promoted-selection-");
+        var window = CreateProjectTestWindow(fixture);
+        try
+        {
+            var source = fixture.CreateSubdirectory("source").FullName;
+            var target = fixture.CreateSubdirectory("target").FullName;
+            var original = Path.Combine(source, "source.ndir");
+            var destination = Path.Combine(target, "target.ndir");
+            var graph = new WorkflowGraph();
+            var consumer = graph.Add(kind);
+            var other = otherKind is null ? null : graph.Add(otherKind);
+            var subnet = other is null ? graph.Collapse([consumer]) : graph.Collapse([consumer, other]);
+            graph.Promote(subnet, subnet.Network!.Nodes[0].ValuePort, "Selection");
+            if (otherKind is not null)
+            {
+                var child = subnet.Network;
+                Assert.True(child.Connect(child.Nodes.Single(node => node.Definition.Id == "input").Output,
+                    child.Nodes.Single(node => node.Definition.Id == otherKind).ValuePort));
+            }
+            ProjectFile.Save(original, graph, new(AutomaticPreview: false), source);
+            ProjectFile.Save(destination, new WorkflowGraph(), new(AutomaticPreview: false), target);
+            window.OpenProject(original);
+            subnet = Assert.Single(CurrentCanvas(window).Nodes);
+            subnet.Fields.Single().Value = operand;
+            EnterProjectSubnet(window, subnet);
+            foreach (var card in CurrentCanvas(window).Nodes)
+                ProjectEditor(window).SelectedItems!.Add(card);
+            ClickMenu(window, "Copy");
+            window.OpenProject(destination);
+            ClickMenu(window, "Paste");
+            Assert.Contains(error, Assert.IsType<Run>(window.FindName("ErrorBannerMessage")).Text);
+            Assert.Empty(CurrentCanvas(window).Nodes);
+            Assert.False(Assert.IsType<MenuItem>(window.FindName("UndoMenu")).IsEnabled);
+        }
+        finally { CloseProjectTestWindow(window); fixture.Delete(recursive: true); }
+    });
+
+    [Fact]
+    public Task SaveAsRefusesAmbiguousCurrentPathsButSkipsAmbiguousHistoryWithAWarning() => RunOnSta(() =>
+    {
+        var fixture = Directory.CreateTempSubdirectory("save-history-ambiguous-");
+        var source = fixture.CreateSubdirectory("source").FullName;
+        var target = fixture.CreateSubdirectory("target").FullName;
+        var original = Path.Combine(source, "original.ndir");
+        var destination = Path.Combine(target, "replacement.ndir");
+        var window = CreateProjectTestWindow(fixture, destination);
+        try
+        {
+            var graph = new WorkflowGraph();
+            graph.Add("goto");
+            graph.Add("select-files");
+            ProjectFile.Save(original, graph, new(AutomaticPreview: false), source);
+            File.WriteAllBytes(destination, [1, 2, 3]);
+            var originalBytes = File.ReadAllBytes(original);
+            window.OpenProject(original);
+            CurrentCanvas(window).Nodes[0].Value = "safe";
+            CurrentCanvas(window).Nodes[1].Value = "relative.txt";
+            ClickMenu(window, "SaveAs");
+            var banner = Assert.IsType<Run>(window.FindName("ErrorBannerMessage"));
+            Assert.Contains("Select Files paths", banner.Text);
+            Assert.Equal(originalBytes, File.ReadAllBytes(original));
+            Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(destination));
+            ClickMenu(window, "Undo");
+            Assert.Equal("safe", CurrentCanvas(window).Nodes[0].Value);
+            Assert.Equal("", CurrentCanvas(window).Nodes[1].Value);
+            ClickMenu(window, "Redo");
+            Assert.Equal("relative.txt", CurrentCanvas(window).Nodes[1].Value);
+
+            CurrentCanvas(window).Nodes[1].Value = "";
+            InvokeProjectAction(window, "ClearErrorBanner");
+            ClickMenu(window, "SaveAs");
+            Assert.Contains("Undo or Redo steps were skipped", banner.Text);
+            Assert.Equal(originalBytes, File.ReadAllBytes(original));
+            Assert.Equal(Path.Combine(source, "safe"), ProjectFile.Load(destination).Graph.Nodes[0].Value);
+            ClickMenu(window, "Undo");
+            Assert.Equal(Path.Combine(source, "safe"), CurrentCanvas(window).Nodes[0].Value);
+            Assert.Equal("", CurrentCanvas(window).Nodes[1].Value);
+            ClickMenu(window, "Undo");
+            Assert.Equal("", CurrentCanvas(window).Nodes[0].Value);
+        }
+        finally { CloseProjectTestWindow(window); fixture.Delete(recursive: true); }
+    });
+
     [Fact]
     public void SaveAsPreservesTheTargetOfADormantPromotedFolder()
     {
