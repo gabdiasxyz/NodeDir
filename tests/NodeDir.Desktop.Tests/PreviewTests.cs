@@ -1,10 +1,78 @@
 using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Threading;
+using Nodify;
 using NodeDir.Core;
 
 namespace NodeDir.Desktop.Tests;
 
 public sealed class PreviewTests
 {
+    [Theory]
+    [InlineData("[]", "Valid (0)", "Invalid (1)")]
+    [InlineData("{}", "Valid (1)", "Invalid (0)")]
+    [InlineData(null, "Valid (0)", "Invalid (0)")]
+    public async Task ValidateJsonPreviewShowsBothFilePartitions(string? json, string validLabel, string invalidLabel)
+    {
+        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+            try { VerifyPreview(); completed.SetResult(); }
+            catch (Exception error) { completed.SetException(error); }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        await completed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        void VerifyPreview()
+        {
+            var fixture = Directory.CreateTempSubdirectory("validate-json-preview-");
+            var window = new MainWindow(new(), startupArguments: [], shortcutPath: Path.Combine(fixture.FullName, "keys.json"));
+            try
+            {
+                var path = Path.Combine(fixture.CreateSubdirectory("input").FullName, "example.json");
+                if (json is not null) File.WriteAllText(path, json);
+                var graph = new WorkflowGraph();
+                var source = graph.Add(NodeKind.GoTo);
+                source.Value = "input";
+                var validate = graph.Add("validate-json");
+                validate.Fields.Single(field => field.Definition.Id == "schema").Value = "{\"type\":\"object\"}";
+                Assert.True(graph.Connect(source.Output, validate.Input));
+                var project = Path.Combine(fixture.FullName, "project.ndir");
+                ProjectFile.Save(project, graph, new(AutomaticPreview: false), fixture.FullName);
+                window.OpenProject(project);
+
+                var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
+                var selected = Assert.IsType<WorkflowGraph>(window.DataContext).Nodes[1];
+                editor.SelectedItem = selected;
+                editor.RaiseEvent(new SelectionChangedEventArgs(Selector.SelectionChangedEvent, Array.Empty<NodeCard>(), new[] { selected }));
+                var status = Assert.IsType<TextBlock>(window.FindName("PreviewStatus"));
+                Assert.IsType<MenuItem>(window.FindName("RunButton")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                var frame = new DispatcherFrame();
+                var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(15) };
+                var elapsed = System.Diagnostics.Stopwatch.StartNew();
+                timer.Tick += (_, _) =>
+                {
+                    if (status.Text is "1 file" or "No matching files" or "Output unavailable" || elapsed.Elapsed > TimeSpan.FromSeconds(5))
+                        frame.Continue = false;
+                };
+                timer.Start();
+                try { Dispatcher.PushFrame(frame); }
+                finally { timer.Stop(); }
+
+                Assert.Equal(json is null ? "No matching files" : "1 file", status.Text);
+                var rows = Assert.IsType<ListBox>(window.FindName("PreviewFiles")).Items.Cast<PreviewRow>().Select(row => row.Name)
+                    .Where(name => name == "example.json" || name.StartsWith("Valid (", StringComparison.Ordinal) || name.StartsWith("Invalid (", StringComparison.Ordinal));
+                Assert.Equal(json switch { "[]" => [validLabel, invalidLabel, "example.json"], "{}" => [validLabel, "example.json", invalidLabel], _ => [validLabel, invalidLabel] }, rows);
+                if (json is not null) Assert.Equal(json, File.ReadAllText(path));
+            }
+            finally { window.Close(); fixture.Delete(recursive: true); }
+        }
+    }
+
     [Fact]
     public void WatchPlaceholdersAppearBeforeSortedRealFilesWithOccurrenceSpecificFormatting()
     {

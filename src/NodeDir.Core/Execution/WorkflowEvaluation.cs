@@ -45,7 +45,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             return PreviewWatchEvents(graph, plan, previewTriggers, hasRouting, watchPaths!);
         var results = conditional || graph.HasLoops ? RunConditional(new(plan, watchNode: watch?.Node)) : Run(plan, new Dictionary<string, Signal>()).Results;
         if (execute && _fileChanges.Count > 0)
-            RunReport.ProjectNamedFileGroups(graph, results, IsCurrent);
+            RunReport.ProjectNamedSelections(graph, results, IsCurrent);
         return results;
     }
 
@@ -58,7 +58,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
 
     private static Plan Compile(GraphData graph, CancellationToken token, bool conditional = false,
         bool includePreviewParameters = true, bool watchPreview = false, bool resolvingWatchPaths = false, Plan? watchPaths = null,
-        bool root = true)
+        bool root = true, IReadOnlySet<string>? enclosingWires = null)
     {
         token.ThrowIfCancellationRequested();
         var loopTypes = GraphPorts.ResolveInferredTypes(graph);
@@ -70,7 +70,8 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             var inputs = GraphPorts.Inputs(node, type);
             var savedWatchPaths = watchPaths?.Nodes[index];
             var child = node.Network is { } network
-                ? Compile(network, token, conditional, includePreviewParameters, watchPreview, resolvingWatchPaths, savedWatchPaths?.Child, root: false) : null;
+                ? Compile(network, token, conditional, includePreviewParameters, watchPreview, resolvingWatchPaths, savedWatchPaths?.Child,
+                    root: false, enclosingWires: incoming[index].Select(link => link.Target).ToHashSet()) : null;
             var settings = new Settings(node, definition, inputs, GraphPorts.Outputs(node, type), child) { WatchPath = savedWatchPaths?.WatchPath };
             if (includePreviewParameters && node.Kind == RunToolNode.Id)
                 inputs = inputs.Where(port => port.Id == definition.InputId).ToArray();
@@ -78,10 +79,10 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             {
                 var wired = incoming[index].Select(link => link.Target).ToHashSet();
                 var needed = referenced.SelectMany(id => settings.ParameterValues.WiredDependencies(id, wired.Contains)).ToHashSet();
-                if (root && node.Kind == CompareNode.Id && referenced.Length != 0)
+                if (root && (node.Kind is CompareNode.Id or BuildStringNode.Id) && referenced.Length != 0)
                 {
-                    // A selected root literal is authored in Compare's scope, even
-                    // though it arrives on a wire. All other values stay opaque.
+                    // A selected authored root literal can refer to sibling parameters.
+                    // Never parse overrides, wired defaults, or Build String's local Input literals.
                     var parameters = new Dictionary<string, string>(node.Parameters);
                     var authored = new HashSet<string>();
                     var switched = new HashSet<string>();
@@ -90,6 +91,9 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                         var source = graph.Nodes[link.From];
                         if (source is not { Kind: GraphPorts.Input, CliInput: null, Port.Type: PortType.String } ||
                             incoming[link.From].Any(input => input.Target == InputNode.DefaultValue))
+                            continue;
+                        if (node.Kind == BuildStringNode.Id && (!source.Port.DefaultFromPromotion ||
+                            !definition.Parameters.Any(parameter => parameter.Id == link.Target && settings.ParameterValues.FormatsInputDefault(parameter))))
                             continue;
                         var toggle = incoming[link.From].Any(input => input.Target == InputNode.SetDefault);
                         if (!toggle && source.Parameters.GetValueOrDefault(InputNode.SetDefault) != "true")
@@ -102,7 +106,20 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                     {
                         var values = new ParameterReferences.Values(node with { Parameters = parameters }, definition.Parameters);
                         needed = referenced.SelectMany(id => values.WiredDependencies(id, wired.Contains, authored.Contains)).ToHashSet();
-                        if (referenced is [var operand] && switched.Contains(operand) && needed.SingleOrDefault(id => id != operand) is { } sibling)
+                        if (node.Kind == BuildStringNode.Id && needed.Overlaps(switched))
+                        {
+                            bool AlwaysAuthored(string id) => authored.Contains(id) && !switched.Contains(id);
+                            // Stop at switched operands until their literal is selected. Use the
+                            // same parser for each possible continuation, including chained references.
+                            var entries = referenced.SelectMany(id => values.WiredDependencies(id, wired.Contains, AlwaysAuthored)).Distinct().ToArray();
+                            if (entries.Length < needed.Count)
+                            {
+                                var continuations = switched.Where(needed.Contains).ToDictionary(id => id, id => values.WiredDependencies(id,
+                                    wired.Contains, other => other == id || AlwaysAuthored(other)).Where(other => other != id).ToArray());
+                                settings = settings with { SwitchedBuildStringInputs = new(entries, continuations) };
+                            }
+                        }
+                        else if (node.Kind == CompareNode.Id && referenced is [var operand] && switched.Contains(operand) && needed.SingleOrDefault(id => id != operand) is { } sibling)
                             settings = settings with { SwitchedCompareDependency = (operand, sibling) };
                     }
                 }
@@ -151,7 +168,12 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             : scheduledLinks).ToDictionary(link => (link.To, link.Target));
         var previewInputs = includePreviewParameters ? excluded.ToDictionary(link => (link.To, link.Target)) : [];
         var savedOrder = Enumerable.Range(0, nodes.Length);
-        var queue = resolvingWatchPaths ? null : RunQueueSchedule.Plan(runtime with { Links = scheduledLinks }, token, conditional, loops);
+        // These links still establish ownership and possible Watch reach. Only
+        // the queue planner distinguishes them from unconditional dependencies.
+        var switchedLinks = resolvingWatchPaths ? [] : scheduledLinks.Where(link => nodes[link.To].SwitchedBuildStringInputs is { } template &&
+            !template.Entries.Contains(link.Target)).ToHashSet();
+        var queue = resolvingWatchPaths ? null : RunQueueSchedule.Plan(runtime with { Links = scheduledLinks }, token, conditional, loops,
+            enclosingWires, switchedLinks);
         var roots = (queue?.Roots.Concat(savedOrder) ?? savedOrder).ToArray();
         var outerRoots = loops.Length > 0 && queue is not null ? queue.OuterRoots.Concat(savedOrder).ToArray() : roots;
         var producers = runtime.Links.Select(link => link.From).ToHashSet();
@@ -407,7 +429,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             {
                 var signal = frame.Inputs.GetValueOrDefault(GraphPorts.Boundary) ?? new(new([], $"Connect {node.Port!.Label} to Output."), _epoch);
                 exports.Add(node.Port!.Id, signal);
-                Complete(data, signal.Result.AsSelection(), signal.Epoch);
+                Complete(data, OutputSelection(node, signal), signal.Epoch);
                 return;
             }
             if (data.Child is { } child)
@@ -427,6 +449,13 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             var evaluated = EvaluateOperator(plan, frame.Node, frame.Inputs, reportPrefix);
             Complete(data, evaluated.Result, evaluated.Epoch, ancestry: evaluated.Ancestry, template: evaluated.Template);
         }
+    }
+
+    private static NodeResult OutputSelection(SavedNode output, Signal signal)
+    {
+        var selection = signal.Result.AsSelection();
+        // Only the recorded Output uses this snapshot epoch; the exported signal stays unchanged.
+        return output.Port!.Type == PortType.Files ? selection with { SelectionEpoch = signal.Epoch } : selection;
     }
 
     private Signal InputLiteral(SavedNode node) => ParseInputLiteral(node.Port!,
@@ -714,6 +743,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         public ParameterReferences.Values ParameterValues { get; } = new(Node, Definition.Parameters);
         public string[]? ReferencedParameters { get; } = Definition.ReferencedInputs?.Invoke(Node.Parameters);
         public (string Operand, string Dependency)? SwitchedCompareDependency { get; init; }
+        public SwitchedTemplateInputs? SwitchedBuildStringInputs { get; init; }
         public bool ShortCircuitsInputs => Child is null && Node.Kind != GraphPorts.Output;
         public bool UsesRowSequence(string id, Signal signal) => signal.ScalarRenderFailed &&
             (Definition.RowSequenceExpressions?.Contains(id) == true ||

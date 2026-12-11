@@ -1,3 +1,5 @@
+using System.IO.Compression;
+using System.Text.Json;
 using NodeDir.Core;
 
 namespace NodeDir.Tests;
@@ -774,6 +776,75 @@ public sealed class FileGroupsTests : IDisposable
         Assert.Equal("priority", File.ReadAllText(output));
         Assert.Equal("priority", File.ReadAllText(priority));
         Assert.Equal("other", File.ReadAllText(other));
+    }
+
+    [Theory]
+    [InlineData("files", "before-selection", false)]
+    [InlineData("copied-sources", "before-selection", true)]
+    [InlineData("files", "after-selection", false)]
+    [InlineData("copied-sources", "after-selection", false)]
+    [InlineData("copied-sources", "after-selection", true)]
+    [InlineData("files", "none", false)]
+    [InlineData("copied-sources", "none", true)]
+    [InlineData("copied-sources", "collision", false)]
+    public void CopyPreservesIncompleteGroupSelectionForManifestZip(string output, string scenario, bool moveCopy)
+    {
+        var removed = Write("source/a.txt", "A");
+        var surviving = Write("source/b.txt", "B");
+        var archivePath = Path.Combine(_folder.FullName, "bundle.zip");
+        var copiedPath = Path.Combine(_folder.FullName, "copies", "b.txt");
+        var removeMember = scenario is "before-selection" or "after-selection";
+        var collision = scenario == "collision";
+        if (collision) Write("copies/a.txt", "occupied");
+        var copy = Node("copy", "copies");
+        if (moveCopy) copy.Parameters["require-writable-source"] = "true";
+        var path = Path.Combine(_folder.FullName, "project.ndir");
+        SavedNode range = new("select-range", 0, 0, new() { ["value"] = "0", ["end"] = "0" });
+        SavedNode zip = new("zip", 0, 0, new() { ["value"] = "bundle.zip", ["working"] = "zip-work", ["manifest"] = "manifest.json" });
+        var late = scenario == "after-selection";
+        ProjectFile.Save(path, late
+            ? new GraphData([Node("goto", "source"), Node("group", "Handoff"), Node("select-group", "Handoff"), range,
+                Node("remove"), copy, zip], [Files(0, 1), Groups(1, 2), Files(0, 3), Files(3, 4), Files(2, 5), new(5, 6, output, "files")])
+            : new GraphData([Node("goto", "source"), range, Node(removeMember ? "remove" : "count-files"),
+                Node("group", "Handoff"), Node("select-group", "Handoff"), copy, zip],
+                [Files(0, 1), Files(1, 2), Files(0, 3), Groups(3, 4), Files(4, 5), new(5, 6, output, "files")]), new(), _folder.FullName);
+        _folder.CreateSubdirectory("zip-work");
+        var graph = ProjectFile.Load(path).Graph;
+
+        Preview(graph);
+        Assert.False(File.Exists(archivePath));
+        Assert.False(File.Exists(copiedPath));
+        Assert.Equal("A", File.ReadAllText(removed));
+        Assert.Equal("B", File.ReadAllText(surviving));
+
+        var run = Run(graph);
+        Assert.Equal(removeMember && !late, run[late ? 2 : 4].HasDroppedStaleGroupMembers);
+        if (late) Assert.Equal(new[] { removed, surviving }, run[2].Files);
+        Assert.Equal(removeMember || collision ? 1 : 2, run[5].Effect!.Succeeded);
+        Assert.Equal(!removeMember, File.Exists(removed));
+        Assert.Equal("B", File.ReadAllText(surviving));
+        Assert.Equal("B", File.ReadAllText(copiedPath));
+        if (removeMember)
+        {
+            Assert.False(File.Exists(archivePath));
+            Assert.Contains(run[6].Effect!.Diagnostics, diagnostic => diagnostic.Reason.Contains("complete, current file selection"));
+        }
+        else
+        {
+            using var archive = ZipFile.OpenRead(archivePath);
+            var expected = collision ? new[] { "b.txt" } : new[] { "a.txt", "b.txt" };
+            Assert.Equal(expected.Append("manifest.json"), archive.Entries.Select(entry => entry.FullName));
+            if (collision) Assert.Equal("occupied", File.ReadAllText(Path.Combine(_folder.FullName, "copies", "a.txt")));
+            else Assert.Equal("A", ReadEntry("a.txt"));
+            Assert.Equal("B", ReadEntry("b.txt"));
+            Assert.Equal(expected, JsonSerializer.Deserialize<string[]>(ReadEntry("manifest.json")));
+
+            string ReadEntry(string name)
+            {
+                using var reader = new StreamReader(archive.GetEntry(name)!.Open());
+                return reader.ReadToEnd();
+            }
+        }
     }
 
     private IReadOnlyDictionary<int, NodeResult> Preview(GraphData graph) => WorkflowRunner.Preview(graph, _folder.FullName, _folder.FullName);

@@ -482,11 +482,12 @@ public static class ParameterReferences
 
         // A promoted default can stand in for an authored text field. Path wires
         // normally carry literal operands; Copy's promoted destination already has its
-        // own mask and rebasing contract. Build String and Run Tool have separate authored
-        // templates whose wired arguments (and Run Tool's output path) stay data.
+        // own mask and rebasing contract. Build String can promote its dynamic String
+        // arguments, not its template. Run Tool's wired operands stay data.
         internal bool FormatsInputDefault(NodeParameter parameter) => Formats(parameter) &&
             (!IsPathField(parameter.Id) || (node.Kind, parameter.Id) == ("copy", "value")) &&
-            node.Kind is not (BuildStringNode.Id or RunToolNode.Id);
+            node.Kind != RunToolNode.Id &&
+            (node.Kind != BuildStringNode.Id || parameter.Connectable && BuildStringNode.InputIndex(parameter.Id) >= 0);
 
         internal Grammar Syntax(string id) => _grammars.TryGetValue(id, out var grammar) ? grammar :
             _grammars[id] = FindSyntax(node, id);

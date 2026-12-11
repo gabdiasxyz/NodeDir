@@ -4,9 +4,11 @@ namespace NodeDir.Core;
 
 internal static class RunQueueSchedule
 {
-    internal sealed record Schedule(int[] Roots, int?[] Priorities, int[] OuterRoots, int?[] OuterPriorities);
+    internal sealed record Schedule(int[] Roots, int?[] Priorities, int[] OuterRoots, int?[] OuterPriorities,
+        Dictionary<int, HashSet<int>> TemplatePrefixes);
 
-    public static Schedule? Plan(GraphData graph, CancellationToken token, bool conditional, LoopScope[] loops)
+    public static Schedule? Plan(GraphData graph, CancellationToken token, bool conditional, LoopScope[] loops,
+        IReadOnlySet<string>? enclosingWires, HashSet<SavedLink> switchedLinks)
     {
         if (!graph.Nodes.Any(node => node.Kind == RunQueueNode.Id))
             return null;
@@ -17,11 +19,12 @@ internal static class RunQueueSchedule
         bool CarriesPriority(SavedLink link)
         {
             var target = graph.Nodes[link.To];
-            return target.Kind != GraphPorts.Input || (target.CliInput is null &&
+            // A direct enclosing wire, like a CLI binding, wins before the local selector is read.
+            return target.Kind != GraphPorts.Input || (target.CliInput is null && enclosingWires?.Contains(target.Port!.Id) != true &&
                 (link.Target != InputNode.DefaultValue || target.Parameters.GetValueOrDefault(InputNode.SetDefault) == "true" ||
                     targets.Contains((link.To, InputNode.SetDefault))));
         }
-        var priorityGraph = graph with { Links = graph.Links.Where(CarriesPriority).ToArray() };
+        var priorityGraph = graph with { Links = graph.Links.Where(link => CarriesPriority(link) && !switchedLinks.Contains(link)).ToArray() };
         var count = graph.Nodes.Length;
         var outgoing = graph.Nodes.Select(_ => new List<int>()).ToArray();
         var hasFileConsumer = new bool[count];
@@ -81,14 +84,48 @@ internal static class RunQueueSchedule
         // scalar terminals must inherit queue orders, independently of the outer Out.
         var demandOrdered = conditional || loops.Length > 0;
         var priorities = demandOrdered ? ContinueThroughValues(priorityGraph, filePriorities, joins ?? [], [], token) : filePriorities;
+        var templatePrefixes = BuildTemplatePrefixes();
         var roots = Roots(priorities, demandOrdered);
         if (loops.Length == 0)
-            return new(roots, priorities, roots, priorities);
+            return new(roots, priorities, roots, priorities, templatePrefixes);
 
         // The outer evaluator opens a loop at Out, even when no Result wire leads
         // there. Include body demand in that priority without changing local order.
         var outerPriorities = ContinueThroughValues(priorityGraph, filePriorities, joins ?? [], loops, token);
-        return new(roots, priorities, Roots(outerPriorities, true), outerPriorities);
+        return new(roots, priorities, Roots(outerPriorities, true), outerPriorities, templatePrefixes);
+
+        Dictionary<int, HashSet<int>> BuildTemplatePrefixes()
+        {
+            var prefixes = new Dictionary<int, HashSet<int>>();
+            if (switchedLinks.Count == 0)
+                return prefixes;
+
+            // A possible continuation owns its supplier, but does not lend its
+            // order to the other operands. Schedule a supplier-only visit instead.
+            var consumers = priorityGraph.Links.Concat(switchedLinks).ToLookup(link => link.From, link => link.To);
+            var pending = new Queue<(int Node, int Order)>();
+            foreach (var link in switchedLinks)
+                if (priorities[link.From] is { } order)
+                    pending.Enqueue((link.To, order));
+            while (pending.TryDequeue(out var item))
+            {
+                token.ThrowIfCancellationRequested();
+                var (node, order) = item;
+                var consumerNode = graph.Nodes[node];
+                // Prefixes only follow ordinary value demand in this scope. A
+                // scope-opening or routing operator must retain its normal demand.
+                if (priorities[node] <= order || consumerNode.Network is not null ||
+                    consumerNode.Kind is GraphPorts.Input or BranchNode.Id or ForEachOutNode.Id ||
+                    GraphPorts.Describe(consumerNode).MergeInactiveSelections)
+                    continue;
+                if (!prefixes.TryGetValue(node, out var orders))
+                    prefixes.Add(node, orders = []);
+                if (orders.Add(order))
+                    foreach (var consumer in consumers[node])
+                        pending.Enqueue((consumer, order));
+            }
+            return prefixes;
+        }
 
         int[] Roots(int?[] order, bool includeValueNodes) => Enumerable.Range(0, count)
             .Where(i => (fileNodes[i] && !hasFileConsumer[i]) || (includeValueNodes && order[i].HasValue))

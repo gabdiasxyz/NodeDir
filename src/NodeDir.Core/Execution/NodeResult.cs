@@ -71,7 +71,8 @@ public sealed record NodeResult(IReadOnlyList<string> Files, string? Error = nul
     internal bool IsPreviewInspection { get; init; }
     internal bool IsInspection => IsIterationInspection || IsPreviewInspection;
     public IReadOnlyList<FileGroup> Groups { get; init; } = [];
-    // The completed Run's named report is a view, not the group selection supplied to consumers.
+    // The completed Run's named report is a view, not the selection supplied to consumers.
+    internal IReadOnlyList<string>? NamedReportFiles { get; init; }
     internal IReadOnlyList<FileGroup>? NamedReportGroups { get; init; }
     // Group projections can retain live rows after dropping stale ones; a manifest must not certify that subset.
     internal bool HasDroppedStaleGroupMembers { get; init; }

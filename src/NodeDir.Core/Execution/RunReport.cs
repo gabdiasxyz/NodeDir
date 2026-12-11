@@ -161,7 +161,7 @@ public sealed class RunReport(TextWriter standardOutput, TextWriter diagnostics)
 
     // After all operators finish, check the reported rows against the same generation
     // ledger as FileFlow consumers. A reused path does not revive an older row.
-    internal static void ProjectNamedFileGroups(GraphData graph, Dictionary<int, NodeResult> results,
+    internal static void ProjectNamedSelections(GraphData graph, Dictionary<int, NodeResult> results,
         Func<string, int, bool> isCurrent)
     {
         for (var index = 0; index < graph.Nodes.Length; index++)
@@ -169,30 +169,41 @@ public sealed class RunReport(TextWriter standardOutput, TextWriter diagnostics)
             var node = graph.Nodes[index];
             if (!results.TryGetValue(index, out var result))
                 continue;
-            if (IsNamedFileGroups(node))
-                results[index] = Project(result);
-            else if (graph.IsSubnetExport && node.Network is { } child && result.Children is not null)
+            if (IsNamedSelection(node))
+                results[index] = Project(result, node.Port!.Type, result.SelectionEpoch);
+            else if (graph.IsSubnetExport && node.Network is { } child && result.Children is { } children)
             {
                 Dictionary<string, NodeResult>? ports = null;
-                foreach (var output in child.Nodes.Where(IsNamedFileGroups))
+                for (var childIndex = 0; childIndex < child.Nodes.Length; childIndex++)
                 {
-                    var id = output.Port!.Id;
-                    if (result.Ports.TryGetValue(id, out var value) && Project(value) is { NamedReportGroups: not null } projected)
-                    {
-                        ports ??= new(result.Ports);
-                        ports[id] = projected;
-                    }
+                    var output = child.Nodes[childIndex];
+                    if (!IsNamedSelection(output) || !result.Ports.TryGetValue(output.Port!.Id, out var value))
+                        continue;
+                    var projected = Project(value, output.Port.Type, children.GetValueOrDefault(childIndex)?.SelectionEpoch);
+                    if (ReferenceEquals(projected, value))
+                        continue;
+                    ports ??= new(result.Ports);
+                    ports[output.Port.Id] = projected;
                 }
                 if (ports is not null)
                     results[index] = result with { Ports = ports };
             }
         }
 
-        static bool IsNamedFileGroups(SavedNode node) => node.Kind == GraphPorts.Output && node.Port!.Type == PortType.FileGroups;
+        static bool IsNamedSelection(SavedNode node) => node.Kind == GraphPorts.Output && node.Port!.Type.IsFileFlow();
 
-        NodeResult Project(NodeResult result)
+        NodeResult Project(NodeResult result, PortType type, int? selectionEpoch)
         {
-            if (result is { IsInactive: true } or { Error: not null } || result.Groups.Count == 0)
+            if (result is { IsInactive: true } or { Error: not null })
+                return result;
+            if (type == PortType.Files && selectionEpoch is { } epoch && result.Files.Count > 0)
+            {
+                var files = Enumerable.Range(0, result.Files.Count)
+                    .Where(row => result.IsPlaceholderAt(row) || isCurrent(result.Files[row], result.FileEpochAt(row, epoch)))
+                    .Select(row => result.Files[row]).ToArray();
+                return files.Length == result.Files.Count ? result : result with { NamedReportFiles = files };
+            }
+            if (result.Groups.Count == 0)
                 return result;
             var changed = false;
             var groups = result.Groups.Select(group =>
@@ -212,6 +223,8 @@ public sealed class RunReport(TextWriter standardOutput, TextWriter diagnostics)
     {
         if (type is PortType.String or PortType.Number or PortType.Boolean && result is { Scalar: null, Series.Rows.Count: 0 })
             standardOutput.WriteLine($"{name}: 0 values output.");
+        else if (type == PortType.Files)
+            ReportFiles(result.NamedReportFiles ?? result.Files, name);
         else
             ReportValue(result.NamedReportGroups is { } groups ? result with { Groups = groups } : result, type, name);
     }
@@ -219,11 +232,7 @@ public sealed class RunReport(TextWriter standardOutput, TextWriter diagnostics)
     private void ReportValue(NodeResult result, PortType type, string name)
     {
         if (type == PortType.Files)
-        {
-            standardOutput.WriteLine($"{name}: {result.Files.Count} {(result.Files.Count == 1 ? "file" : "files")} output.");
-            foreach (var file in result.Files)
-                standardOutput.WriteLine($"  {file}");
-        }
+            ReportFiles(result.Files, name);
         else if (type == PortType.FileGroups)
             foreach (var group in result.Groups)
             {
@@ -236,5 +245,12 @@ public sealed class RunReport(TextWriter standardOutput, TextWriter diagnostics)
         else if (result.Series is { } series)
             foreach (var row in series.Rows)
                 standardOutput.WriteLine($"{name}: {row.SourcePath}: {row.DisplayValue}");
+    }
+
+    private void ReportFiles(IReadOnlyList<string> files, string name)
+    {
+        standardOutput.WriteLine($"{name}: {files.Count} {(files.Count == 1 ? "file" : "files")} output.");
+        foreach (var file in files)
+            standardOutput.WriteLine($"  {file}");
     }
 }

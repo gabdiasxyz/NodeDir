@@ -358,6 +358,58 @@ public sealed class RunQueueTests
         Assert.Equal(earlyWins ? 0 : 1, results[7].Files.Count);
     }
 
+    [Theory]
+    [InlineData(true, null, "2", false)]
+    [InlineData(true, "false", "2", false)]
+    [InlineData(true, "true", "2", false)]
+    [InlineData(true, "false", "1", false)]
+    [InlineData(true, "true", "1", false)]
+    [InlineData(false, "true", "2", true)]
+    [InlineData(false, "true", "1", false)]
+    public void OnlyReachableSubnetInputDefaultsCarryQueueOrder(bool outerWire, string? selector, string downstreamOrder, bool conflict)
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-subnet-queue-");
+        try
+        {
+            foreach (var name in new[] { "outer", "fallback" })
+                File.WriteAllText(Path.Combine(folder.CreateSubdirectory(name).FullName, "selected.txt"), name);
+            var subnet = new SavedNode("subnet", 0, 0, new(), Name: "Recipe", Network: new GraphData([
+                Node("goto", "fallback"), Node("copy", "dormant"), Node("run-queue", "1"),
+                new("input", 0, 0, new() { ["set-default"] = "false" }, Port: new("source", "Source", PortType.Files)),
+                Node("run-queue", downstreamOrder), Node("copy", "output"),
+                .. (selector is not null ? new SavedNode[] { new("compare", 0, 0, new()
+                    { ["value"] = "0", ["right"] = "1", ["condition"] = selector == "true" ? "InputA < InputB" : "InputA > InputB" }) } : []),
+            ], [Files(0, 1), Files(1, 2), new(2, 3, "files", "default-value"), new(3, 4, "port", "files"), Files(4, 5),
+                .. (selector is not null ? new SavedLink[] { new(6, 3, "value", "set-default") } : [])]));
+            var graph = new GraphData([Node("goto", "outer"), subnet], outerWire ? [new(0, 1, "files", "source")] : []);
+            var copied = Path.Combine(folder.FullName, "output", "selected.txt");
+            var dormant = Path.Combine(folder.FullName, "dormant");
+
+            if (conflict)
+            {
+                Assert.Contains("Conflicting Queue Order", Assert.Throws<InvalidDataException>(() =>
+                    WorkflowRunner.Preview(graph, folder.FullName, folder.FullName)).Message);
+                Assert.Contains("Conflicting Queue Order", Assert.Throws<InvalidDataException>(() =>
+                    WorkflowRunner.Run(graph, folder.FullName, folder.FullName)).Message);
+                Assert.False(Directory.Exists(dormant));
+                Assert.False(File.Exists(copied));
+                return;
+            }
+
+            var preview = WorkflowRunner.Preview(graph, folder.FullName, folder.FullName)[1].Children!;
+            Assert.Equal(1, preview[5].Effect!.Succeeded);
+            Assert.False(Directory.Exists(dormant));
+            Assert.False(File.Exists(copied));
+            var run = WorkflowRunner.Run(graph, folder.FullName, folder.FullName)[1].Children!;
+            Assert.Equal(1, run[5].Effect!.Succeeded);
+            Assert.Equal(outerWire ? "outer" : "fallback", File.ReadAllText(copied));
+            Assert.Equal(!outerWire, Directory.Exists(dormant));
+            if (outerWire)
+                Assert.Null(run.GetValueOrDefault(1)?.Effect);
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
     [Fact]
     public void BranchQueuePriorityReachesATerminalThroughScalarOutputs()
     {

@@ -420,13 +420,15 @@ public partial class MainWindow : Window
         var loop = node?.LoopId is not null && result is { Error: null, IsInactive: false };
         var loopOut = loop && node!.Definition.Id is ForEachOutNode.Id or ForLoopOutNode.Id;
         var recovery = node?.Definition.Id == OnFailureNode.Id && result?.Ports.ContainsKey(OnFailureNode.Details) == true;
+        var jsonInvalid = node?.Definition.Id == ValidateJsonNode.Definition.Id ? result?.Ports.GetValueOrDefault("invalid") : null;
+        var showPrimaryWithOtherOutputs = branch || loop || recovery || jsonInvalid is not null;
         if (!ReferenceEquals(_displayedNode, node) || !ReferenceEquals(_displayedResult, result))
         {
             ClosePreviewAttribute();
             _displayedNode = node;
             _displayedResult = result;
             PreviewFiles.ItemsSource = node is null || result is null ? null
-                : multipleExports || branch || loop || recovery ? MultiOutputPreviewRows(node, result, branch || loop || recovery).ToArray()
+                : multipleExports || showPrimaryWithOtherOutputs ? MultiOutputPreviewRows(node, result, showPrimaryWithOtherOutputs).ToArray()
                 : result.Error is null || result.PreviewDeferred && result.Files.Count > 0
                     ? PreviewRows(node, result).ToArray() : null;
         }
@@ -452,8 +454,8 @@ public partial class MainWindow : Window
                 : _results.Count > 0 ? "Not evaluated" : "Choose Project → Run Preview. No files will be changed.";
             return;
         }
-        var plannedCount = Enumerable.Range(0, result.Files.Count)
-            .Count(row => result.PreviewEffectAt(row) is PreviewFileEffect.Changed or PreviewFileEffect.Destination);
+        var fileCount = result.Files.Count + (jsonInvalid?.Files.Count ?? 0);
+        var plannedCount = PlannedFileCount(result) + (jsonInvalid is null ? 0 : PlannedFileCount(jsonInvalid));
         var showsGroups = ShowsGroups(node);
         PreviewStatus.Text = multipleExports ? SubnetPreviewStatus(result)
             : loopOut ? LoopStatus(result)
@@ -476,14 +478,14 @@ public partial class MainWindow : Window
             result.Ports.GetValueOrDefault("unmatched") is { } unmatched
             ? $"{result.Files.Count:N0} matched · {unmatched.Files.Count:N0} unmatched" : result.Scalar is not null ? ""
             : result.Series is { } series ? $"{series.Rows.Count:N0} per-file values"
-            : ShowsFailures(node) ? $"{result.IterationFailures.Count:N0} failed iterations" : result.Files.Count == 0
-            ? "No matching files" : plannedCount > 0 ? $"{result.Files.Count:N0} {(result.Files.Count == 1 ? "file" : "files")} ({plannedCount:N0} planned)"
-            : $"{result.Files.Count:N0} {(result.Files.Count == 1 ? "file" : "files")}";
+            : ShowsFailures(node) ? $"{result.IterationFailures.Count:N0} failed iterations" : fileCount == 0
+            ? "No matching files" : plannedCount > 0 ? $"{fileCount:N0} {(fileCount == 1 ? "file" : "files")} ({plannedCount:N0} planned)"
+            : $"{fileCount:N0} {(fileCount == 1 ? "file" : "files")}";
         if (result.PlannedRemovals.Count > 0 && (multipleExports || result.Error is null))
         {
             var count = result.PlannedRemovals.Count;
             var removal = $"{count:N0} {(count == 1 ? "file" : "files")} to remove";
-            PreviewStatus.Text = string.IsNullOrEmpty(PreviewStatus.Text) || (!loopOut && !multipleExports && !showsGroups && result.Files.Count == 0)
+            PreviewStatus.Text = string.IsNullOrEmpty(PreviewStatus.Text) || (!loopOut && !multipleExports && !showsGroups && fileCount == 0)
                 ? removal : $"{PreviewStatus.Text} · {removal}";
         }
         AppendMessage(result.Notice?.DisplayText);
@@ -495,6 +497,9 @@ public partial class MainWindow : Window
         if (result.Children is not null)
             foreach (var child in result.DescendantsAndSelf().Skip(1).Where(item => item.Error is not null || item.Effect?.Diagnostics.Count > 0).Take(8))
                 AppendMessage(child.Error ?? FormatDiagnostics(child.Effect!));
+
+        static int PlannedFileCount(NodeResult output) => Enumerable.Range(0, output.Files.Count)
+            .Count(row => output.PreviewEffectAt(row) is PreviewFileEffect.Changed or PreviewFileEffect.Destination);
     }
 
     private static string SubnetPreviewStatus(NodeResult result)

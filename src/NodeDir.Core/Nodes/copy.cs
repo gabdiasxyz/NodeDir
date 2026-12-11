@@ -8,6 +8,7 @@ public static class FileCopy
         public IReadOnlyDictionary<string, string> CopiedSources { get; init; } = new Dictionary<string, string>();
         internal IReadOnlyList<Occurrence> Occurrences { get; init; } = [];
         internal bool CapturesWitnesses { get; init; }
+        internal bool DroppedStaleSource { get; init; }
     }
 
     internal sealed record Occurrence(int SourceRow, string Source, string Destination, string DestinationRoot,
@@ -39,6 +40,7 @@ public static class FileCopy
         var moveSources = requireWritableSource ? new HashSet<string>(StringComparer.OrdinalIgnoreCase) : null;
         var capturesWitnesses = captureProvenance && reservations is null && OperatingSystem.IsWindows();
         var notices = new List<Notice>();
+        var droppedStaleSource = false;
         var sequence = new ParameterReferences.Ordinals();
         for (var row = 0; row < files.Count; row++)
         {
@@ -83,6 +85,7 @@ public static class FileCopy
                 var verifiedSource = preserveRelativePaths ? sourceKey ?? VerifiedSource(source) : null;
                 if ((isCurrentRow?.Invoke(row, verifiedSource ?? source) ?? isCurrent?.Invoke(verifiedSource ?? source)) == false || reservations?.IsVacated(verifiedSource ?? source) == true)
                 {
+                    droppedStaleSource = true;
                     notices.Add(new(destination, "The selected file was already renamed by an earlier node.", Skipped: false));
                     continue;
                 }
@@ -160,7 +163,7 @@ public static class FileCopy
         }
         return new(occurrences.Select(copy => copy.Destination).ToArray(), notices)
         {
-            Occurrences = occurrences, CapturesWitnesses = capturesWitnesses,
+            Occurrences = occurrences, CapturesWitnesses = capturesWitnesses, DroppedStaleSource = droppedStaleSource,
             CopiedSources = occurrences.Where(copy => copy.IsFirstRealCopy)
                 .ToDictionary(copy => copy.Source, copy => copy.Destination, StringComparer.OrdinalIgnoreCase)
         };
@@ -330,6 +333,7 @@ internal static class CopyNode
             .ToHashSet(StringComparer.OrdinalIgnoreCase) : null;
         var result = new NodeResult(batch.Files)
         {
+            HasDroppedStaleGroupMembers = input.HasDroppedStaleGroupMembers,
             FileRoots = batch.Occurrences.Select(copy => copy.DestinationRoot).ToArray(),
             Effect = new("Copy", "copied", batch.Occurrences.Count(copy => copy.Sample is null), batch.Notices.Select(n => new NodeDiagnostic(n.Destination, n.Reason, n.Skipped)).ToArray()),
             PlannedFiles = planned,
@@ -341,6 +345,7 @@ internal static class CopyNode
             {
                 [CopiedSources] = new(sources.Select(row => row.Copy.Source).ToArray())
                 {
+                    HasDroppedStaleGroupMembers = input.HasDroppedStaleGroupMembers || batch.DroppedStaleSource,
                     RelatedFiles = batch.CopiedSources,
                     CopyWitnesses = batch.CapturesWitnesses ? realSources.Where(row => row.Copy.Witness is not null)
                         .ToDictionary(row => row.Copy.Source, row => row.Copy.Witness!, StringComparer.OrdinalIgnoreCase) : null,

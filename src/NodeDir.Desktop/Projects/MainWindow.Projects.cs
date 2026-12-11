@@ -403,11 +403,10 @@ public partial class MainWindow
 
     private static GraphData ExposeClipboardDefaultsAtRoot(SavedNode wrapper, GraphData data, HashSet<string> wiredDefaults)
     {
-        // Lift the parent literal only when the Input has no independent default.
+        // A disabled local default does not override the parent literal.
         var inherited = data with { Nodes = data.Nodes.Select(node =>
             node.Port is { Parameter: { } parameter } port && !wiredDefaults.Contains(port.Id) &&
-            node.Parameters.GetValueOrDefault(InputNode.SetDefault) != "true" &&
-            string.IsNullOrEmpty(node.Parameters.GetValueOrDefault(InputNode.DefaultValue))
+            node.Parameters.GetValueOrDefault(InputNode.SetDefault) != "true"
                 ? node with { Port = port with { Parameter = null, DefaultFromPromotion = port.Type == PortType.String }, Parameters = new(node.Parameters)
                     { [InputNode.SetDefault] = "true", [InputNode.DefaultValue] = parameter.DefaultValue } }
                 : node).ToArray() };

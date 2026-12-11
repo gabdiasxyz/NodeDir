@@ -139,17 +139,24 @@ public sealed class PromotedExpressionTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task WatchArrivalDemandsPromotedCompareTemplateOnlyWhenEnabled(bool enabled)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task WatchArrivalDemandsPromotedTemplateOnlyWhenEnabled(bool enabled, bool buildString)
     {
         var inbox = Directory.CreateDirectory(Path.Combine(_folder, "inbox"));
+        var consumer = buildString
+            ? Node("build-string", ("value", "result-{InputA}"), ("input-a-type", "String"), ("input-a", "dormant"),
+                ("input-b-type", "String"), ("input-b", "fallback"))
+            : Node("compare", ("type", "String"), ("value", "dormant"), ("right", "unset"), ("condition", "InputB == '1'"));
         var graph = RoundTrip([Node("watch-folder", ("value", "inbox")), Node("copy", ("value", "supplier")), Node("count-files"),
             Node("build-string", ("value", "{InputA}"), ("input-a", ""), ("input-a-type", "Number")),
-            RootDefault("right", "$([InputA])"), Node("compare", ("type", "String"), ("value", "dormant"), ("right", "unset"), ("condition", "InputB == '1'")),
+            RootDefault("arg", buildString ? "$([InputB])" : "$([InputA])", promoted: true), consumer,
             Node("variable", ("value", enabled ? "true" : "false")) with { VariableType = PortType.Boolean }, Node("copy", ("value", "direct"))],
             [new(0, 1, "files", "files"), new(1, 2, "files", "files"), new(2, 3, "value", "input-a"),
-                new(3, 5, "value", "value"), new(4, 5, "port", "right"), new(6, 4, "value", "set-default"), new(0, 7, "files", "files")]);
+                new(3, 5, "value", buildString ? "input-b" : "value"), new(4, 5, "port", buildString ? "input-a" : "right"),
+                new(6, 4, "value", "set-default"), new(0, 7, "files", "files")]);
         var batch = new TaskCompletionSource<IReadOnlyDictionary<int, NodeResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var session = WatchWorkflow.RunAsync(graph, _folder, _folder, () => File.WriteAllText(Path.Combine(inbox.FullName, "arrived.txt"), "arrival"),
@@ -165,7 +172,7 @@ public sealed class PromotedExpressionTests : IDisposable
             var destination = Path.Combine(_folder, "supplier", "arrived.txt");
             if (enabled)
             {
-                Assert.Equal("true", results[5].Scalar);
+                Assert.Equal(buildString ? "result-1" : "true", results[5].Scalar);
                 Assert.Equal("arrival", File.ReadAllText(destination));
             }
             else
@@ -450,6 +457,109 @@ public sealed class PromotedExpressionTests : IDisposable
         var rows = Assert.IsType<ValueSeries>(result.Series).Rows;
         Assert.Equal(new[] { "a.txt", "b.txt", "c.txt" }, rows.Select(row => Path.GetFileName(row.SourcePath)));
         Assert.Equal(expected, rows.Select(row => Assert.IsType<string>(row.Value)));
+    }
+
+    [Theory]
+    [InlineData("direct", "report-5.txt")]
+    [InlineData("root", "report-5.txt")]
+    [InlineData("nested", "report-5.txt")]
+    [InlineData("local-default", "report-$(2+3).txt")]
+    [InlineData("cli", "report-$(2+3).txt")]
+    [InlineData("wire", "report-$(2+3).txt")]
+    [InlineData("wired-default", "report-$(2+3).txt")]
+    public void SavedBuildStringKeepsArgumentAuthorship(string source, string expected)
+    {
+        const string expression = "$(2+3)";
+        var input = RootDefault("arg", expression, promoted: source != "local-default");
+        var opaque = Node("build-string", ("value", "$" + expression));
+        var build = Node("build-string", ("value", "report-{InputA}.txt"), ("input-a-type", "String"),
+            ("input-a", source == "direct" ? expression : "dormant"));
+        var output = "value";
+        var links = new List<SavedLink> { new(2, 3, "value", "value") };
+        switch (source)
+        {
+            case "nested":
+                build = Node("subnet", ("arg", expression)) with { Name = "Build name", Network = new([
+                    Promoted("arg"), build, Output("result", PortType.String)],
+                    [new(0, 1, "port", "input-a"), new(1, 2, "value", "port")]) };
+                output = "result";
+                break;
+            case "wire":
+                links.Add(new(4, 1, "value", "input-a"));
+                break;
+            case "wired-default":
+                links.Add(new(4, 0, "value", "default-value"));
+                goto default;
+            default:
+                if (source != "direct") links.Add(new(0, 1, "port", "input-a"));
+                break;
+        }
+        links.Add(new(1, 2, output, "relative"));
+        var graph = RoundTrip([input, build, Node("build-path", ("base", _folder)),
+            Node("write-text-file", ("contents", "payload")), opaque], links.ToArray());
+        if (source == "cli") Override(graph, 0, expression);
+
+        var preview = WorkflowRunner.Preview(graph, _folder, _folder);
+        Assert.Equal(expected, Path.GetFileName(Assert.Single(preview[3].Files)));
+        Assert.Empty(Directory.EnumerateFiles(_folder, "*.txt"));
+        var run = WorkflowRunner.Run(graph, _folder, _folder);
+        var destination = Path.Combine(_folder, expected);
+        Assert.Equal(destination, Assert.Single(run[3].Files));
+        Assert.Equal(destination, Assert.Single(Directory.EnumerateFiles(_folder, "*.txt")));
+        Assert.Equal("payload", File.ReadAllText(destination));
+    }
+
+    [Theory]
+    [InlineData("direct", false, "result-14", true)]
+    [InlineData("root", false, "result-14", true)]
+    [InlineData("root", true, "result-14", true)]
+    [InlineData("cli", false, "result-$([InputB] * 2)", false)]
+    [InlineData("wire", false, "result-$([InputB] * 2)", false)]
+    [InlineData("local", false, "result-$([InputB] * 2)", false)]
+    [InlineData("enabled", true, "result-14", true)]
+    [InlineData("disabled", true, null, false)]
+    [InlineData("chain", true, "result-14", true)]
+    public void SavedBuildStringDemandsSiblingOnlyForAuthoredArgument(string source, bool conditional, string? expected, bool demanded)
+    {
+        const string expression = "$([InputB] * 2)";
+        var input = Directory.CreateDirectory(Path.Combine(_folder, "input"));
+        for (var i = 0; i < 7; i++) File.WriteAllText(Path.Combine(input.FullName, $"{i}.txt"), "source");
+        var chain = source == "chain";
+        var build = Node("build-string", ("value", "result-{InputA}"), ("input-a-type", "String"),
+            ("input-a", source == "direct" ? expression : "dormant"), ("input-b-type", chain ? "String" : "Number"), ("input-b", "3"),
+            ("input-c-type", "Number"), ("input-c", "5"));
+        var links = new List<SavedLink> { new(0, 1, "files", "files"), new(1, 2, "files", "files"),
+            new(2, 4, "value", chain ? "input-d" : "input-b"), new(4, 5, "value", "port"), new(0, 8, "files", "files"),
+            new(8, 9, "files", "files"), new(9, 4, "value", "input-c") };
+        if (source != "direct") links.Add(new(3, 4, "port", "input-a"));
+        if (source == "wire") links.Add(new(6, 3, "value", "default-value"));
+        if (source is "enabled" or "disabled" or "chain") links.Add(new(7, 3, "value", "set-default"));
+        if (chain)
+        {
+            build.Parameters["input-d-type"] = "Number";
+            build.Parameters["input-d"] = "3";
+            links.Add(new(10, 4, "port", "input-b"));
+            links.Add(new(7, 10, "value", "set-default"));
+        }
+        var graph = RoundTrip([Node("goto", ("value", "input")), Node("copy", ("value", "supplier")), Node("count-files"),
+            RootDefault("arg", expression, promoted: source != "local"), build, Output("result", PortType.String),
+            Node("build-string", ("value", "$" + expression)), Node("variable", ("value", source == "disabled" ? "false" : "true"))
+                with { VariableType = PortType.Boolean }, Node("copy", ("value", "unused")), Node("count-files"),
+            .. (chain ? new[] { RootDefault("intermediate", "$([InputD])", promoted: true) } : []),
+            .. (conditional ? new[] { Node("branch", ("condition", "false")) } : [])], links.ToArray());
+        if (source == "cli") Override(graph, 3, expression);
+
+        var supplier = Path.Combine(_folder, "supplier");
+        var unused = Path.Combine(_folder, "unused");
+        var preview = WorkflowRunner.Preview(graph, _folder, _folder);
+        Assert.Equal(expected, preview[5].Scalar);
+        Assert.Equal(demanded, preview.GetValueOrDefault(1)?.Effect?.Succeeded == 7);
+        Assert.False(Directory.Exists(supplier));
+        Assert.False(Directory.Exists(unused));
+        var run = WorkflowRunner.Run(graph, _folder, _folder);
+        Assert.Equal(expected, run[5].Scalar);
+        Assert.Equal(demanded, Directory.Exists(supplier));
+        Assert.False(Directory.Exists(unused));
     }
 
     private GraphData RoundTrip(SavedNode[] nodes, SavedLink[] links)

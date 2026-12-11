@@ -246,6 +246,57 @@ class ProjectRunTests(unittest.TestCase):
                                                      if line.startswith('Output: ')])
                     self.assertEqual(before, self.project.read_bytes())
 
+    def test_named_files_report_only_surviving_occurrences_in_final_run(self):
+        env = self.startup_environment()
+        stale = self.source / 'stale.tmp'
+        other = self.source / 'other.txt'
+        other.write_bytes(b'another survivor')
+        replacement = self.folder / 'replacement'
+        replacement.mkdir()
+        (replacement / stale.name).write_bytes(b'replacement contents')
+        source = {'kind': 'input', 'parameters': {},
+                  'port': {'id': 'source', 'label': 'Source', 'type': 'Files'}}
+
+        def output(label):
+            return {'kind': 'output', 'parameters': {},
+                    'port': {'id': label.lower(), 'label': label, 'type': 'Files'}}
+
+        for exported, conditional in ((False, False), (False, True), (True, False), (True, True)):
+            with self.subTest(exported=exported, conditional=conditional):
+                stale.write_bytes(b'old contents')
+                nodes = [source, output('Old'), node('filter-by-extension', '.tmp'),
+                         {'kind': 'remove', 'parameters': {}}, node('goto', './replacement'),
+                         node('copy', './input'), output('New')]
+                links = [link(0, 1, 'port', 'port'), link(0, 2, 'port'), link(2, 3), link(4, 5),
+                         link(5, 6, input_port='port')]
+                if conditional:
+                    nodes.append({'kind': 'branch', 'parameters': {'condition': 'true'}})
+                    links[0:1] = [link(0, 7, 'port'), link(7, 1, 'true', 'port')]
+                if exported:
+                    nodes = [{'kind': 'subnet', 'name': 'Exported', 'parameters': {},
+                              'network': {'nodes': nodes, 'links': links}}]
+                    links = []
+                before = self.save(nodes, links, subnetExport=exported)
+                result = self.run_cli('run', self.project, '--param',
+                                      'source=input/stale.tmp,input/original.txt,input/other.txt,input/original.txt', env=env)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual('', result.stderr)
+                self.assertEqual(b'replacement contents', stale.read_bytes())
+                self.assertEqual(b'original contents', self.original.read_bytes())
+                self.assertEqual(before, self.project.read_bytes())
+                lines = result.stdout.splitlines()
+                self.assertIn('Remove (node 4): 1 removed.', result.stdout)
+                self.assertIn('Copy (node 6): 1 copied.', result.stdout)
+                prefix = '1.' if exported else ''
+                for label, position, paths in [('Old', 2, [self.original, other, self.original]), ('New', 7, [stale])]:
+                    header = f'Output: {label} (node {prefix}{position}):'
+                    indexes = [i for i, line in enumerate(lines) if line.startswith(header)]
+                    self.assertEqual(1, len(indexes), result.stdout)
+                    index, = indexes
+                    self.assertEqual(f'{header} {len(paths)} {"file" if len(paths) == 1 else "files"} output.', lines[index])
+                    self.assertEqual([f'  {path}' for path in paths], lines[index + 1:index + 1 + len(paths)])
+                    self.assertFalse(lines[index + 1 + len(paths)].startswith('  '), result.stdout)
+
     def test_named_file_groups_omit_removed_rows_without_deduplicating_survivors(self):
         env = self.startup_environment()
         stale = self.source / 'stale.tmp'
@@ -1347,6 +1398,49 @@ class ProjectRunTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual([unrelated], list(startup.iterdir()))
         self.assertEqual(b'untouched', unrelated.read_bytes())
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows Startup required')
+    def test_startup_approval_requires_the_same_subnet_export_intent(self):
+        env = self.startup_environment()
+        child_nodes, child_links = self.copy_graph()
+        child_nodes.append({'kind': 'output', 'parameters': {},
+                            'port': {'id': 'selected', 'label': 'Selected', 'type': 'Files'}})
+        child_links.append(link(1, 2, input_port='port'))
+        wrapper = {'kind': 'subnet', 'name': 'Recipe', 'parameters': {},
+                   'network': {'nodes': child_nodes, 'links': child_links}}
+        self.save([wrapper], [])
+        self.startup_cli(env, 'startup-schedule', self.project)
+        script, = Path(env['NODEDIR_STARTUP_FOLDER']).glob('*.vbs')
+        config, = (Path(env['NODEDIR_CLI_HOME']) / 'startup').glob('*.json')
+        host = Path(os.environ['SystemRoot']) / 'System32/cscript.exe'
+
+        def launch_entry():
+            return subprocess.run([str(host), '//B', '//nologo', str(script)], env=env, timeout=15).returncode
+
+        approved = config.read_bytes()
+        self.assertEqual(0, launch_entry())
+        copied = self.output / self.original.name
+        self.assertEqual(self.original.read_bytes(), copied.read_bytes())
+        copied.unlink()
+
+        for export in (True, False):
+            with self.subTest(export=export):
+                self.save([wrapper], [], subnetExport=export)
+                self.startup_cli(env, 'is-valid', self.project)
+                self.assertEqual(1, launch_entry())
+                self.assertIn('project graph changed', self.startup_cli(env, 'startup-log', self.project))
+                self.assertFalse(copied.exists())
+                self.assertEqual(approved, config.read_bytes())
+
+                self.startup_cli(env, 'startup-schedule', self.project)
+                self.assertNotEqual(approved, config.read_bytes())
+                approved = config.read_bytes()
+                self.assertEqual(0, launch_entry())
+                self.assertEqual(self.original.read_bytes(), copied.read_bytes())
+                copied.unlink()
+        self.startup_cli(env, 'startup-remove', self.project)
+        self.assertFalse(script.exists())
+        self.assertFalse(config.exists())
 
     @unittest.skipUnless(os.name == 'nt', 'Windows Startup required')
     def test_startup_script_write_failure_rolls_back_schedule_and_cleans_temporary_files(self):

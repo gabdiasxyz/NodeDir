@@ -89,10 +89,12 @@ internal sealed partial class WorkflowEvaluation
                 if (scope.OwnsLoopOut(index) is { } loop)
                     foreach (var member in loop.Members)
                         Push(new(scope, member));
-                foreach (var input in data.Inputs)
-                    if (scope.Source(index, input.Id) is { } upstream)
+                var selected = data.SwitchedBuildStringInputs is { } template
+                    ? ArrivalTemplateInputs(scope, index, template) : null;
+                foreach (var input in selected is null ? data.Inputs.Select(port => port.Id) : selected)
+                    if (scope.Source(index, input) is { } upstream)
                     {
-                        if (data.SwitchedCompareDependency is { } choice && input.Id == choice.Dependency)
+                        if (data.SwitchedCompareDependency is { } choice && input == choice.Dependency)
                         {
                             var gate = scope.Source(index, choice.Operand)!.Value with { Kind = RequestKind.Gate };
                             if (MayExecuteEffect(gate, probeArrival: true))
@@ -108,6 +110,23 @@ internal sealed partial class WorkflowEvaluation
         return false;
 
         void Push(Request source) => pending.Push((source, null));
+
+        IEnumerable<string> ArrivalTemplateInputs(Scope scope, int index, SwitchedTemplateInputs template)
+        {
+            var selected = new HashSet<string>();
+            foreach (var id in template.Walk(selected.Contains, token))
+            {
+                yield return id;
+                if (!template.Continuations.ContainsKey(id) || scope.Source(index, id) is not { } source)
+                    continue;
+                var gate = source with { Kind = RequestKind.Gate };
+                if (MayExecuteEffect(gate, probeArrival: true))
+                    continue;
+                Resolve(gate);
+                if (gate.Uncertain || Scope.SelectsAuthoredLiteral(source))
+                    selected.Add(id);
+            }
+        }
 
         void PushInputBinding(Scope scope, int index, bool enabled)
         {
@@ -285,7 +304,7 @@ internal sealed partial class WorkflowEvaluation
             }
             else if (!request.Scope.HasValue(request.Node, request.Port))
             {
-                if (prefixes is { Count: > 0 } && request.Priority is { } priority)
+                if (!request.TemplatePrefix && prefixes is { Count: > 0 } && request.Priority is { } priority)
                     foreach (var prefix in prefixes)
                         if (prefix.Scope == request.Scope && priority > prefix.Priority)
                         {
@@ -486,6 +505,33 @@ internal sealed partial class WorkflowEvaluation
                 if (active == false)
                     break;
             }
+        }
+        else if (data.SwitchedBuildStringInputs is { } template)
+        {
+            var selected = new HashSet<string>();
+            foreach (var id in template.Walk(selected.Contains, token, probeOnly ? null : MayRunEffect))
+            {
+                if (scope.Source(index, id) is not { } input)
+                    continue;
+                var gate = input with { Kind = kind };
+                if (uncertain && GateMayExecuteEffect(gate))
+                    break;
+                yield return gate;
+                dependencies?.Add(gate.ObservedGate);
+                active &= gate.Activation;
+                uncertain |= gate.Uncertain;
+                if (active == false)
+                    break;
+                if (template.Continuations.ContainsKey(id))
+                {
+                    if (probeOnly)
+                        active = null; // An unprobed continuation may contain an inactive gate.
+                    else if (Scope.SelectsAuthoredLiteral(input))
+                        selected.Add(id);
+                }
+            }
+
+            bool MayRunEffect(string id) => scope.Source(index, id) is { } source && GateMayExecuteEffect(source with { Kind = kind });
         }
         else
         {
@@ -749,6 +795,24 @@ internal sealed partial class WorkflowEvaluation
         }
         if (scope.IsIterationSeed(index))
             yield break;
+        if (selectInputBinding && data.SwitchedBuildStringInputs is { } template)
+        {
+            var selected = new HashSet<string>();
+            foreach (var id in template.Walk(selected.Contains, token))
+                if (scope.Source(index, id) is { } source)
+                {
+                    if (template.Continuations.ContainsKey(id))
+                    {
+                        var gate = source with { Kind = RequestKind.Gate };
+                        yield return gate;
+                        Resolve(gate);
+                        if (Scope.SelectsAuthoredLiteral(source))
+                            selected.Add(id);
+                    }
+                    yield return source with { Kind = kind };
+                }
+            yield break;
+        }
         var ignoreOperation = data.Definition.MergeInactiveSelections &&
             data.Inputs.Any(input => !input.Type.IsFileFlow() && scope.Source(index, input.Id) is not null) &&
             HasProvablyInactiveSelection(scope, index, data.Inputs);
@@ -796,7 +860,11 @@ internal sealed partial class WorkflowEvaluation
             scope.Values.Add((index, output!), export.Scope.Exports[output!]);
             yield break;
         }
-        yield return new(scope, index, NodeGate, RequestKind.Gate);
+        var gate = new Request(scope, index, NodeGate, RequestKind.Gate);
+        // Do not run a gate's effects speculatively just to find earlier work.
+        if (request.TemplatePrefix && MayExecuteEffect(gate, unresolvedOnly: true))
+            yield break;
+        yield return gate;
         var gateAncestry = scope.GateAncestry.GetValueOrDefault((index, NodeGate));
         if (!scope.IsActive(index, NodeGate))
         {
@@ -933,12 +1001,27 @@ internal sealed partial class WorkflowEvaluation
                 return (!priority.HasValue, priority);
             });
         }
+        var selectedTemplateInputs = data.SwitchedBuildStringInputs?.Walk(id => scope.Source(index, id) is { } source &&
+            Scope.SelectsAuthoredLiteral(source), token).ToHashSet();
         foreach (var port in orderedInputs)
         {
+            if (selectedTemplateInputs?.Contains(port.Id) == false)
+                continue;
             if (port.Id == data.SwitchedCompareDependency?.Dependency && !scope.UsesSwitchedCompareDependency(index))
                 continue;
             if ((merge && !port.Type.IsFileFlow()) || scope.Source(index, port.Id) is not { } source || !source.Active)
                 continue;
+            if (request.TemplatePrefix)
+            {
+                var order = request.ArrivalPrefix!.Value;
+                // The gate has selected the authored continuation by now. Do
+                // not demand unrelated inputs or finish this node in the early slot.
+                if (data.SwitchedBuildStringInputs is { } template && !template.Entries.Contains(port.Id) && source.Priority == order)
+                    yield return source;
+                else if (source.Scope == scope && scope.TemplatePrefixes(source.Node)?.Contains(order) == true)
+                    yield return source with { ArrivalPrefix = order, TemplatePrefix = true };
+                continue;
+            }
             if (request.ArrivalPrefix is { } cutoff && (source.Priority is not { } priority || priority > cutoff))
                 yield break;
             yield return source;
@@ -1024,7 +1107,7 @@ internal sealed partial class WorkflowEvaluation
             if (data.Node.Kind == GraphPorts.Output)
             {
                 scope.Exports.Add(data.Node.Port!.Id, signal);
-                result = result.AsSelection();
+                result = OutputSelection(data.Node, signal);
             }
             // An Input only transports this template; report the scalar error at actual scalar consumers.
             scope.Results.Add(index, data.Node.Kind == GraphPorts.Input && signal.ScalarRenderFailed ? result with { Error = null } : result);
@@ -1094,6 +1177,7 @@ internal sealed partial class WorkflowEvaluation
     private readonly record struct Request(Scope Scope, int Node, string? Port = null, RequestKind Kind = RequestKind.Value)
     {
         public int? ArrivalPrefix { get; init; }
+        public bool TemplatePrefix { get; init; }
         public int? Priority => Scope.QueuePriorities?[Node];
         // A named startup request follows the export boundary, not the subnet's
         // aggregate activation or its sibling terminals.
@@ -1112,6 +1196,30 @@ internal sealed partial class WorkflowEvaluation
         public MutationAncestry? ObservedGate => Kind == RequestKind.Gate ? Scope.GateAncestry.GetValueOrDefault((Node, Port!)) : null;
         public bool Uncertain => Kind == RequestKind.Gate && Scope.UncertainGates.Contains((Node, Port!));
         public Signal Signal => Scope.Values[(Node, Port!)];
+    }
+
+    private sealed record SwitchedTemplateInputs(string[] Entries, Dictionary<string, string[]> Continuations)
+    {
+        public IEnumerable<string> Walk(Predicate<string> selectsLiteral, CancellationToken token, Predicate<string>? mayRunEffect = null)
+        {
+            var pending = new PriorityQueue<string, (bool MayRunEffect, int Order)>();
+            var seen = new HashSet<string>();
+            var order = 0;
+            foreach (var entry in Entries) Push(entry);
+            while (pending.TryDequeue(out var id, out _))
+            {
+                token.ThrowIfCancellationRequested();
+                yield return id;
+                if (Continuations.TryGetValue(id, out var next) && selectsLiteral(id))
+                    foreach (var dependency in next)
+                        Push(dependency);
+            }
+
+            void Push(string id)
+            {
+                if (seen.Add(id)) pending.Enqueue(id, (mayRunEffect?.Invoke(id) == true, order++));
+            }
+        }
     }
 
     private sealed class Scope(Plan plan, Scope? parent = null, int parentIndex = -1, Scope? outer = null,
@@ -1190,22 +1298,27 @@ internal sealed partial class WorkflowEvaluation
 
         public IEnumerable<Request> ScheduleTerminals(IEnumerable<int> terminals)
         {
-            if (EventNodes is null || Iteration is not null || QueuePriorities is null)
+            var watchPrefixes = EventNodes is not null && Iteration is null;
+            if (QueuePriorities is null || !watchPrefixes && Plan.Queue?.TemplatePrefixes.Count is not > 0)
                 return terminals.Select(index => new Request(this, index));
 
-            return terminals.SelectMany(ArrivalSteps).OrderBy(request =>
+            return terminals.SelectMany(Steps).OrderBy(request =>
             {
                 var priority = request.ArrivalPrefix ?? request.Priority;
                 return (!priority.HasValue, priority);
             });
 
-            IEnumerable<Request> ArrivalSteps(int index)
+            IEnumerable<Request> Steps(int index)
             {
                 var request = new Request(this, index);
                 var data = Plan.Nodes[index];
+                if (TemplatePrefixes(index) is { } templateOrders)
+                    foreach (var order in templateOrders)
+                        if (!(request.Priority <= order))
+                            yield return request with { ArrivalPrefix = order, TemplatePrefix = true };
                 // Watch may visit the Files producer as an independent root. Give earlier
                 // scalar suppliers their own slots, without advancing the consumer itself.
-                if (request.Priority is { } priority && data.Child is null && data.Node.Kind != BranchNode.Id &&
+                if (watchPrefixes && request.Priority is { } priority && data.Child is null && data.Node.Kind != BranchNode.Id &&
                     !data.Definition.MergeInactiveSelections &&
                     data.Inputs.Any(port => port.Type.IsFileFlow() && Source(index, port.Id) is not null))
                     foreach (var earlier in data.Inputs.Where(port => !port.Type.IsFileFlow())
@@ -1214,6 +1327,7 @@ internal sealed partial class WorkflowEvaluation
                 yield return request;
             }
         }
+        public HashSet<int>? TemplatePrefixes(int node) => Plan.Queue?.TemplatePrefixes.GetValueOrDefault(node);
         public int?[]? QueuePriorities => Iteration is null ? Plan.Queue?.OuterPriorities : Plan.Queue?.Priorities;
         public LoopScope? Iteration { get; } = iteration;
         public bool IsIterationSeed(int node) => Iteration is { } loop && (node == loop.In || node == loop.Metadata);
@@ -1245,7 +1359,11 @@ internal sealed partial class WorkflowEvaluation
             // Called only after resolving the promoted operand's gate. Invalid,
             // inactive and Preview-deferred switches do not select a literal.
             var (operand, _) = Plan.Nodes[index].SwitchedCompareDependency!.Value;
-            var input = Source(index, operand)!.Value with { Kind = RequestKind.Gate };
+            return SelectsAuthoredLiteral(Source(index, operand)!.Value);
+        }
+        public static bool SelectsAuthoredLiteral(Request source)
+        {
+            var input = source with { Kind = RequestKind.Gate };
             var toggle = input.Scope.Source(input.Node, InputNode.SetDefault)!.Value;
             return input.Active && !input.Uncertain && TryReadInputToggle(toggle, out var enabled) && enabled;
         }

@@ -39,7 +39,10 @@ internal sealed class StartupProjects(string home)
         return full;
     }
     private static bool IsId(string id) => id.Length == 64 && id.All(c => char.IsAsciiHexDigitUpper(c));
-    private static string GraphHash(GraphData graph) => Hash(JsonSerializer.Serialize(graph));
+    // Bind approval to the effective CLI interface as well as the graph. Old hashes
+    // did not distinguish ordinary projects from exports; require fresh approval.
+    private static string GraphHash(GraphData graph) =>
+        Hash(JsonSerializer.Serialize(new { graph.IsSubnetExport, Graph = graph }));
 
     private static void RequireAuthorized(GraphData graph, RunPermissions permissions)
     {

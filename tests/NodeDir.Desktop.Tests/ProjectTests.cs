@@ -581,7 +581,8 @@ public sealed class ProjectTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public Task PastingAPromotedInputAtRootPreservesTheSelectedDefaultSyntaxAfterSave(bool useLocalDefault) => RunOnSta(() =>
+    [InlineData(null)]
+    public Task PastingAPromotedInputAtRootPreservesTheSelectedDefaultSyntaxAfterSave(bool? useLocalDefault) => RunOnSta(() =>
     {
         var fixture = Directory.CreateTempSubdirectory("clipboard-local-default-");
         var source = Path.Combine(fixture.FullName, "export.ndir");
@@ -589,15 +590,15 @@ public sealed class ProjectTests
         var window = CreateProjectTestWindow(fixture, target);
         const string local = "Local literal {##} $(2+3)";
         const string parent = "Parent template {##} $(2+3)";
-        var expected = useLocalDefault ? local : "Parent template 00 5";
+        var expected = useLocalDefault == true ? local : "Parent template 00 5";
         try
         {
             var (_, subnet) = CreateGreetingSubnet();
             var originalInput = subnet.Network!.Nodes.Single(node => node.Definition.Id == GraphPorts.Input);
             subnet.Fields.Single().Value = parent;
-            if (useLocalDefault)
+            if (useLocalDefault is { } enabled)
             {
-                originalInput.Fields.Single(field => field.Definition.Id == "set-default").Value = "true";
+                originalInput.Fields.Single(field => field.Definition.Id == "set-default").Value = enabled ? "true" : "false";
                 originalInput.Fields.Single(field => field.Definition.Id == "default-value").Value = local;
             }
             MainWindow.ExportSubnet(source, subnet, fixture.FullName);
@@ -607,12 +608,12 @@ public sealed class ProjectTests
 
             window.OpenProject(source);
             EnterProjectSubnet(window, Assert.Single(CurrentCanvas(window).Nodes));
-            foreach (var card in CurrentCanvas(window).Nodes)
+            foreach (var card in CurrentCanvas(window).Nodes.Where(card => card.Definition.Id != GraphPorts.Output))
                 ProjectEditor(window).SelectedItems!.Add(card);
             ClickMenu(window, "Copy");
             ClickMenu(window, "New");
             ClickMenu(window, "Paste");
-            Assert.Equal(3, CurrentCanvas(window).Nodes.Count);
+            Assert.Equal(2, CurrentCanvas(window).Nodes.Count);
             ClickMenu(window, "Save");
 
             var reopened = ProjectFile.Load(target).Graph;
@@ -621,9 +622,9 @@ public sealed class ProjectTests
             Assert.NotEqual(originalInput.Boundary!.Id, input.Boundary.Id);
             Assert.Null(input.Boundary.Parameter);
             Assert.Equal("true", input.Fields.Single(field => field.Definition.Id == "set-default").Value);
-            Assert.Equal(useLocalDefault ? local : parent, input.Fields.Single(field => field.Definition.Id == "default-value").Value);
-            var output = Assert.Single(reopened.Nodes, node => node.Definition.Id == GraphPorts.Output);
-            Assert.Equal(expected, reopened.CaptureRun(fixture.FullName, default, fixture.FullName)()[output].Scalar);
+            Assert.Equal(useLocalDefault == true ? local : parent, input.Fields.Single(field => field.Definition.Id == "default-value").Value);
+            var receiver = Assert.Single(reopened.Nodes, node => node.Definition.Id == "concat");
+            Assert.Equal(expected, reopened.CaptureRun(fixture.FullName, default, fixture.FullName)()[receiver].Scalar);
             Assert.Equal(original, File.ReadAllBytes(source));
         }
         finally { CloseProjectTestWindow(window); fixture.Delete(recursive: true); }
