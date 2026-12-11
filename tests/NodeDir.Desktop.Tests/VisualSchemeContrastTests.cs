@@ -53,7 +53,7 @@ public sealed class VisualSchemeContrastTests
 
         foreach (var (backgroundKey, textKey) in new[]
         {
-            ("GraphNodeSurface", "TextDim"), ("SurfaceRecessed", "Muted"), ("ChoiceHighlight", "NodeIcon"),
+            ("GraphNodeSurface", "TextDim"), ("SurfaceRecessed", "Muted"),
             ("CompactMenuHighlight", "UiText"), ("ControlFocused", "UiText"), ("ControlPressed", "UiText"),
             ("NoticeMessageBackground", "UiText"), ("NoticeWarningBackground", "UiText"), ("NoticeErrorBackground", "UiText"),
             ("AccentFillColorSelectedTextBackgroundBrush", "TextOnAccentFillColorSelectedTextBrush")

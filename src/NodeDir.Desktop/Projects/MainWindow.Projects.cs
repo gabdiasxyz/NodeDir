@@ -22,7 +22,7 @@ public partial class MainWindow
     private bool _confirmingClose;
     private ProjectTab? _active;
     private int _nextUntitled = 2;
-    private (GraphData Data, string SourceFolder, bool HasParentFields)? _clipboard;
+    private (GraphData Data, string SourceFolder, bool HasParentFields, HashSet<string> WiredDefaults)? _clipboard;
 
     private void ConfigureWorkspace()
     {
@@ -351,10 +351,15 @@ public partial class MainWindow
             if (_active?.Subnets.LastOrDefault()?.Subnet is { } parent)
                 data = CaptureClipboardParentFields(data, parent);
             var hasParentFields = _graph.Depth > 0 && data.Nodes.Any(node => node.Port?.Parameter is not null);
+            // A default with an unselected supplier is still wired in the source.
+            var wiredDefaults = hasParentFields
+                ? _graph.Links.Where(link => link.To.Id is InputNode.SetDefault or InputNode.DefaultValue)
+                    .Select(link => link.To.Node.Boundary).OfType<BoundaryPort>().Select(port => port.Id).ToHashSet()
+                : [];
             data = ResolveClipboardPaths(data, sourceFolder, sourceFolder, _graph.Depth, hasParentFields);
             if (cut)
                 DeleteNodes(nodes);
-            _clipboard = (data, sourceFolder, hasParentFields);
+            _clipboard = (data, sourceFolder, hasParentFields, wiredDefaults);
         }
         catch (Exception error) when (IsDocumentError(error)) { ReportError(cut ? "Cut Nodes" : "Copy Nodes", error); }
     }
@@ -378,13 +383,13 @@ public partial class MainWindow
     }
 
     private static GraphData ResolveClipboardPaths(GraphData data, string source, string target, int depth, bool hasParentFields,
-        bool exposeAtRoot = false)
+        HashSet<string>? rootWiredDefaults = null)
     {
         if (!hasParentFields)
             return Core.ProjectFile.ResolveWorkingPaths(data, source, depth, target);
 
-        // Path demand reaches a promoted literal through its enclosing Subnet field, not
-        // the Input node's own Set Default fields. Model that edge without the outer graph.
+        // Model the enclosing Subnet fields as well as the Input nodes' local defaults
+        // so both are rebased using their own path semantics.
         var fields = data.Nodes.Where(node => node.Port?.Parameter is not null)
             .ToDictionary(node => node.Port!.Id, node => node.Port!.Parameter!.DefaultValue);
         var wrapper = new SavedNode(GraphPorts.Subnet, 0, 0, fields, Name: "Clipboard", Network: data);
@@ -393,21 +398,26 @@ public partial class MainWindow
             node.Port is { Parameter: { } parameter } port
                 ? node with { Port = port with { Parameter = parameter with { DefaultValue = rebased.Parameters[port.Id] } } }
                 : node).ToArray() };
-        return exposeAtRoot ? Core.ProjectFile.ConvertClipboardRootFolders(rebased, ExposeClipboardDefaultsAtRoot(network)) : network;
+        return rootWiredDefaults is null ? network : ExposeClipboardDefaultsAtRoot(rebased, network, rootWiredDefaults);
     }
 
-    private static GraphData ExposeClipboardDefaultsAtRoot(GraphData data)
+    private static GraphData ExposeClipboardDefaultsAtRoot(SavedNode wrapper, GraphData data, HashSet<string> wiredDefaults)
     {
-        // At root there is no parent card. Use the persistable Input default when doing so
-        // would not replace an independently configured default branch.
-        var wiredDefaults = data.Links.Where(link => link.Target is InputNode.SetDefault or InputNode.DefaultValue)
-            .Select(link => link.To).ToHashSet();
-        return data with { Nodes = data.Nodes.Select((node, index) =>
-            node.Port is { Parameter: { } parameter } port && !wiredDefaults.Contains(index) &&
+        // Lift the parent literal only when the Input has no independent default.
+        var inherited = data with { Nodes = data.Nodes.Select(node =>
+            node.Port is { Parameter: { } parameter } port && !wiredDefaults.Contains(port.Id) &&
             node.Parameters.GetValueOrDefault(InputNode.SetDefault) != "true" &&
             string.IsNullOrEmpty(node.Parameters.GetValueOrDefault(InputNode.DefaultValue))
                 ? node with { Port = port with { Parameter = null }, Parameters = new(node.Parameters)
                     { [InputNode.SetDefault] = "true", [InputNode.DefaultValue] = parameter.DefaultValue } }
+                : node).ToArray() };
+        var converted = Core.ProjectFile.ConvertClipboardRootFolders(wrapper, inherited);
+        // Local literals already use Input semantics. Strip their metadata only after
+        // the parent-folder conversion so it cannot replace them with a parent value.
+        return converted with { Nodes = converted.Nodes.Select(node =>
+            node.Port is { Parameter: not null } port && !wiredDefaults.Contains(port.Id) &&
+            node.Parameters.GetValueOrDefault(InputNode.SetDefault) == "true"
+                ? node with { Port = port with { Parameter = null } }
                 : node).ToArray() };
     }
 
@@ -415,7 +425,7 @@ public partial class MainWindow
     {
         if (_active is null || _clipboard is not { Data.Nodes.Length: > 0 } clipboard)
             return;
-        var (data, sourceFolder, hasParentFields) = clipboard;
+        var (data, sourceFolder, hasParentFields, wiredDefaults) = clipboard;
         var anchor = Editor.ViewportLocation + new Vector(48, 80);
         var origin = new Point(data.Nodes.Min(n => n.X), data.Nodes.Min(n => n.Y));
         NodeCard[] inserted;
@@ -424,7 +434,8 @@ public partial class MainWindow
         {
             var targetFolder = ProjectFolder(_active);
             if (hasParentFields)
-                data = ResolveClipboardPaths(data, sourceFolder, targetFolder, _graph.Depth, hasParentFields, exposeAtRoot: _graph.Depth == 0);
+                data = ResolveClipboardPaths(data, sourceFolder, targetFolder, _graph.Depth, hasParentFields,
+                    rootWiredDefaults: _graph.Depth == 0 ? wiredDefaults : null);
             // Boundary IDs are interface identities, not transferable links to the original parent.
             var loopIds = data.Nodes.Select(node => node.LoopId).OfType<Guid>().Distinct().ToDictionary(id => id, _ => Guid.NewGuid());
             // Save Subnet can expose this canvas's inputs as a standalone CLI interface.

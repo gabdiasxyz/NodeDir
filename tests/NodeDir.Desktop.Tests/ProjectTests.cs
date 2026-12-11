@@ -578,12 +578,92 @@ public sealed class ProjectTests
         }
     });
 
+    [Fact]
+    public Task PastingAPromotedInputAtRootKeepsItsEnabledLocalDefaultAfterSave() => RunOnSta(() =>
+    {
+        var fixture = Directory.CreateTempSubdirectory("clipboard-local-default-");
+        var source = Path.Combine(fixture.FullName, "export.ndir");
+        var target = Path.Combine(fixture.FullName, "root.ndir");
+        var window = CreateProjectTestWindow(fixture, target);
+        const string local = "Local literal {##} $(2+3)";
+        try
+        {
+            var (root, subnet) = CreateGreetingSubnet();
+            var originalInput = subnet.Network!.Nodes.Single(node => node.Definition.Id == GraphPorts.Input);
+            originalInput.Fields.Single(field => field.Definition.Id == "set-default").Value = "true";
+            originalInput.Fields.Single(field => field.Definition.Id == "default-value").Value = local;
+            MainWindow.ExportSubnet(source, subnet, fixture.FullName);
+            var original = File.ReadAllBytes(source);
+            var exported = ProjectFile.Load(source).Graph;
+            Assert.Equal(local, exported.CaptureRun(fixture.FullName, default, fixture.FullName)()[Assert.Single(exported.Nodes)].Scalar);
+
+            window.OpenProject(source);
+            EnterProjectSubnet(window, Assert.Single(CurrentCanvas(window).Nodes));
+            foreach (var card in CurrentCanvas(window).Nodes)
+                ProjectEditor(window).SelectedItems!.Add(card);
+            ClickMenu(window, "Copy");
+            ClickMenu(window, "New");
+            ClickMenu(window, "Paste");
+            Assert.Equal(3, CurrentCanvas(window).Nodes.Count);
+            ClickMenu(window, "Save");
+
+            var reopened = ProjectFile.Load(target).Graph;
+            var input = Assert.Single(reopened.Nodes, node => node.Definition.Id == GraphPorts.Input);
+            Assert.Equal("Greeting", input.Boundary!.Label);
+            Assert.NotEqual(originalInput.Boundary!.Id, input.Boundary.Id);
+            Assert.Null(input.Boundary.Parameter);
+            Assert.Equal("true", input.Fields.Single(field => field.Definition.Id == "set-default").Value);
+            Assert.Equal(local, input.Fields.Single(field => field.Definition.Id == "default-value").Value);
+            var output = Assert.Single(reopened.Nodes, node => node.Definition.Id == GraphPorts.Output);
+            Assert.Equal(local, reopened.CaptureRun(fixture.FullName, default, fixture.FullName)()[output].Scalar);
+            Assert.Equal(original, File.ReadAllBytes(source));
+        }
+        finally { CloseProjectTestWindow(window); fixture.Delete(recursive: true); }
+    });
+
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public Task CrossProjectPasteCarriesThePromotedParentLiteralWithoutItsSupplier(bool wired, bool pasteAtRoot) => RunOnSta(() =>
+    [InlineData("set-default", true)]
+    [InlineData("default-value", true)]
+    [InlineData("default-value", false)]
+    public Task RootPasteDoesNotFlattenAPromotedInputWithAWiredDefault(string port, bool copySupplier) => RunOnSta(() =>
+    {
+        var fixture = Directory.CreateTempSubdirectory("clipboard-wired-default-");
+        var source = Path.Combine(fixture.FullName, "export.ndir");
+        var window = CreateProjectTestWindow(fixture);
+        try
+        {
+            var (root, subnet) = CreateGreetingSubnet();
+            var child = subnet.Network!;
+            var input = child.Nodes.Single(node => node.Definition.Id == GraphPorts.Input);
+            input.Fields.Single(field => field.Definition.Id == "set-default").Value = "true";
+            input.Fields.Single(field => field.Definition.Id == "default-value").Value = "Local literal";
+            var supplier = child.Add("variable");
+            supplier.VariableType = port == "set-default" ? PortType.Boolean : PortType.String;
+            supplier.Value = port == "set-default" ? "false" : "Wired value";
+            Assert.True(child.Connect(supplier.Output, input.InputPort(port)!));
+            MainWindow.ExportSubnet(source, subnet, fixture.FullName);
+
+            window.OpenProject(source);
+            EnterProjectSubnet(window, Assert.Single(CurrentCanvas(window).Nodes));
+            foreach (var card in CurrentCanvas(window).Nodes.Where(card => copySupplier || card.Definition.Id != "variable"))
+                ProjectEditor(window).SelectedItems!.Add(card);
+            ClickMenu(window, "Copy");
+            ClickMenu(window, "New");
+            ClickMenu(window, "Paste");
+            Assert.Empty(CurrentCanvas(window).Nodes);
+            Assert.Contains("not subnet parameter metadata", Assert.IsType<Run>(window.FindName("ErrorBannerMessage")).Text);
+            Assert.False(Assert.IsType<MenuItem>(window.FindName("UndoMenu")).IsEnabled);
+        }
+        finally { CloseProjectTestWindow(window); fixture.Delete(recursive: true); }
+    });
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, true, true)]
+    public Task CrossProjectPasteCarriesThePromotedLiteralWithoutItsParentSupplier(bool wired, bool pasteAtRoot, bool localDefault) => RunOnSta(() =>
     {
         var fixture = Directory.CreateTempSubdirectory("clipboard-promoted-folder-");
         var window = CreateProjectTestWindow(fixture);
@@ -629,6 +709,13 @@ public sealed class ProjectTests
                 Assert.True(root.Connect(supplier.Output, subnet.InputPort(originalId)!));
             }
             EnterProjectSubnet(window, subnet);
+            if (localDefault)
+            {
+                subnet.Fields.Single().Value = "initial";
+                var input = CurrentCanvas(window).Nodes.Single(node => node.Definition.Id == GraphPorts.Input);
+                input.Fields.Single(field => field.Definition.Id == "set-default").Value = "true";
+                input.Fields.Single(field => field.Definition.Id == "default-value").Value = "edited";
+            }
             foreach (var card in CurrentCanvas(window).Nodes)
                 ProjectEditor(window).SelectedItems!.Add(card);
             ClickMenu(window, "Copy");

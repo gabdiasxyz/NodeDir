@@ -49,7 +49,6 @@ internal sealed class VisualSchemeResources : ResourceDictionary
         Neutral("ControlPressed", PressedControlTone);
         Neutral("Line", 69);
         Neutral("Frame", 85);
-        Add("ChoiceHighlight", isPreset ? this["Frame"] : Brush(ContrastingColor(Tone(228), background, Tone(85), 4.5)));
         Neutral("GraphNodeSurface", 28);
         Neutral("GraphNodeOutline", 52);
         SecondaryText("Muted", 170, 44);

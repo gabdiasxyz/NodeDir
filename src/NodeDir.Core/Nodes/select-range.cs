@@ -12,19 +12,23 @@ internal static class SelectRangeNode
             return new([], "Use zero-based indices with end greater than or equal to start.");
         if (!TypedValue.TryIndex(context.Value("interval"), out var interval) || interval == 0)
             return new([], "Interval must be a positive whole number.");
-        if (context.Input is null)
+        if (context.Input is not { } input)
         {
             var files = context.ReadFiles();
             return context.Selection(files, SelectRange(files, start, end, interval));
         }
         var rows = context.ReadFileRows();
-        if (context.Input.Placeholders is null)
-            return context.SelectionRows(rows, SelectRange(rows, start, end, interval));
-
-        // Preview samples have their own positions; they never consume real slots.
-        var real = SelectRange(rows.Where(row => !context.Input.IsPlaceholderAt(row)).ToArray(), start, end, interval);
-        var samples = SelectRange(rows.Where(context.Input.IsPlaceholderAt).ToArray(), start, end, interval);
-        return context.SelectionRows(rows, real.Concat(samples).Order().ToArray());
+        IReadOnlyList<int> selected;
+        if (input.Placeholders is null)
+            selected = SelectRange(rows, start, end, interval);
+        else
+        {
+            // Preview samples have their own positions; they never consume real slots.
+            var real = SelectRange(rows.Where(row => !input.IsPlaceholderAt(row)).ToArray(), start, end, interval);
+            var samples = SelectRange(rows.Where(input.IsPlaceholderAt).ToArray(), start, end, interval);
+            selected = real.Concat(samples).Order().ToArray();
+        }
+        return context.SelectionRows(rows, selected) with { HasDroppedStaleGroupMembers = input.HasDroppedStaleGroupMembers };
     }
 
     /// <summary>Selects every interval-th item from start through end, preserving input order.</summary>

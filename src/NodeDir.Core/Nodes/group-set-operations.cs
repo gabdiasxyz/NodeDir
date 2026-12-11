@@ -42,13 +42,16 @@ internal static class GroupSetOperationsNode
         {
             if (matches.Count == 1)
                 return matches[0];
+            var incomplete = false;
             var selections = matches.Select(group =>
             {
                 var selection = context.FilterGroupMembers(group, out var hasStaleMembers);
                 stale |= hasStaleMembers;
+                incomplete |= hasStaleMembers || selection.HasDroppedStaleGroupMembers;
                 return context.ObservesPreviewSelection ? selection with { SelectionEpoch = group.Epoch } : selection;
             }).ToArray();
-            return new(matches[0].Name, FileSelectionCombiner.CombineRows(selections, context.CancellationToken, context.ObservesPreviewSelection)) { Epoch = context.CurrentEpoch };
+            var combined = FileSelectionCombiner.CombineRows(selections, context.CancellationToken, context.ObservesPreviewSelection);
+            return new(matches[0].Name, combined with { HasDroppedStaleGroupMembers = incomplete }) { Epoch = context.CurrentEpoch };
         }
     }
 }

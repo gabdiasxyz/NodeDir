@@ -255,6 +255,125 @@ public sealed class GroupProjectionTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void HandoffRequiresCompleteMembershipAfterAppendingSameNamedGroups(bool removeFirst, bool occupied)
+    {
+        var a = Write("source/a.txt", "A");
+        var b = Write("source/b.txt", "B");
+        var c = Write("extra/c.txt", "C");
+        var stage = _folder.CreateSubdirectory("stage");
+        var target = Path.Combine(_folder.FullName, "bundle.zip");
+        var previous = occupied ? File.ReadAllBytes(Write("bundle.zip", "existing destination")) : null;
+        var handoff = SubnetTemplate.Instantiate(SubnetTemplate.PrepareHandoffPaletteId);
+        handoff.Parameters["working"] = "stage";
+        handoff.Parameters["archive"] = "bundle.zip";
+        var graph = Save([
+            Node("goto", "source"), Node("select-range") with { Parameters = new() { ["value"] = "0", ["end"] = "0" } },
+            Node(removeFirst ? "remove" : "count-files"), Node("group", "Handoff"), Node("goto", "extra"), Node("group", "handoff"),
+            Node("group-set-operations"), Node("select-group", "Handoff"), handoff
+        ], [Files(0, 1), Files(1, 2), Files(0, 3), Files(4, 5), new(3, 6, "groups", "groups"), new(5, 6, "groups", "groups-b"),
+            new(6, 7, "groups", "groups"), new(7, 8, "files", "source")]);
+
+        var preview = Preview(graph)[8];
+        Assert.Equal(removeFirst ? [] : new[] { target }, preview.Ports.GetValueOrDefault("result")?.Files ?? []);
+        AssertDestinationUnchanged(target, previous);
+        Assert.Empty(stage.EnumerateFileSystemInfos());
+        Assert.Equal(["A", "B", "C"], new[] { a, b, c }.Select(File.ReadAllText));
+
+        var run = Run(graph);
+        Assert.Equal(removeFirst ? [b, c] : new[] { a, b, c }, run[7].Files);
+        Assert.Equal(!removeFirst, File.Exists(a));
+        Assert.Equal(["B", "C"], new[] { b, c }.Select(File.ReadAllText));
+        Assert.Empty(stage.EnumerateFileSystemInfos());
+        var result = run[8];
+        if (removeFirst)
+        {
+            AssertDestinationUnchanged(target, previous);
+            Assert.Empty(result.Ports["result"].Files);
+            AssertIncompleteZip(result.Children![3]);
+        }
+        else
+        {
+            Assert.Equal([target], result.Ports["result"].Files);
+            AssertZipContents(target, ["a.txt", "b.txt", "c.txt"], ["A", "B", "C"]);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, false, "100")]
+    [InlineData(true, true, "100")]
+    [InlineData(false, false, "100")]
+    [InlineData(false, false, "0")]
+    public void ManifestZipRequiresCompleteMembershipAfterSelectingRange(bool removeFirst, bool occupied, string end)
+    {
+        var a = Write("source/a.txt", "A");
+        var b = Write("source/b.txt", "B");
+        var stage = _folder.CreateSubdirectory("stage");
+        var target = Path.Combine(_folder.FullName, "bundle.zip");
+        var previous = occupied ? File.ReadAllBytes(Write("bundle.zip", "existing destination")) : null;
+        var graph = Save([
+            Node("goto", "source"), Node("select-range") with { Parameters = new() { ["value"] = "0", ["end"] = "0" } },
+            Node(removeFirst ? "remove" : "count-files"), Node("group", "Handoff"), Node("select-group", "Handoff"),
+            Node("select-range") with { Parameters = new() { ["value"] = "0", ["end"] = end } },
+            Node("zip") with { Parameters = new() { ["value"] = "bundle.zip", ["working"] = "stage", ["manifest"] = "manifest.json" } }
+        ], [Files(0, 1), Files(1, 2), Files(0, 3), new(3, 4, "groups", "groups"), Files(4, 5), Files(5, 6)]);
+
+        var preview = Preview(graph)[6];
+        Assert.Equal(removeFirst ? [] : new[] { target }, preview.Ports.GetValueOrDefault("archive")?.Files ?? []);
+        AssertDestinationUnchanged(target, previous);
+        Assert.Empty(stage.EnumerateFileSystemInfos());
+        Assert.Equal(["A", "B"], new[] { a, b }.Select(File.ReadAllText));
+
+        var run = Run(graph);
+        Assert.Equal(removeFirst ? [b] : end == "0" ? [a] : new[] { a, b }, run[5].Files);
+        Assert.Equal(!removeFirst, File.Exists(a));
+        Assert.Equal("B", File.ReadAllText(b));
+        Assert.Empty(stage.EnumerateFileSystemInfos());
+        if (removeFirst)
+        {
+            AssertDestinationUnchanged(target, previous);
+            AssertIncompleteZip(run[6]);
+        }
+        else
+        {
+            Assert.Equal([target], run[6].Ports["archive"].Files);
+            AssertZipContents(target, end == "0" ? ["a.txt"] : ["a.txt", "b.txt"], end == "0" ? ["A"] : ["A", "B"]);
+        }
+    }
+
+    private static void AssertDestinationUnchanged(string path, byte[]? previous)
+    {
+        if (previous is null)
+            Assert.False(File.Exists(path));
+        else
+            Assert.Equal(previous, File.ReadAllBytes(path));
+    }
+
+    private static void AssertIncompleteZip(NodeResult zip)
+    {
+        Assert.Empty(zip.Ports["archive"].Files);
+        Assert.Equal(0, zip.Effect?.Succeeded);
+        Assert.Contains(zip.Effect!.Diagnostics, diagnostic => !diagnostic.Skipped &&
+            diagnostic.Reason.Contains("complete, current file selection", StringComparison.Ordinal));
+    }
+
+    private static void AssertZipContents(string path, string[] members, string[] payloads)
+    {
+        using var archive = ZipFile.OpenRead(path);
+        Assert.Equal(members.Append("manifest.json"), archive.Entries.Select(entry => entry.FullName));
+        Assert.Equal(payloads, members.Select(ReadEntry));
+        Assert.Equal(members, JsonSerializer.Deserialize<string[]>(ReadEntry("manifest.json")));
+
+        string ReadEntry(string name)
+        {
+            using var reader = new StreamReader(archive.GetEntry(name)!.Open());
+            return reader.ReadToEnd();
+        }
+    }
+
     private GraphData ZipWorkflow(string projection, bool removeFirst = false, bool filterBeforeGroup = false)
     {
         _folder.CreateSubdirectory("stage");
