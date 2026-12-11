@@ -1779,6 +1779,28 @@ public sealed class WatchWorkflowTests : IDisposable
         Assert.False(Directory.Exists(PathFor("intermediate")));
     }
 
+    [Fact]
+    public void WatchedCountAloneDrivesLoopPreviewAndArrival()
+    {
+        Directory.CreateDirectory(PathFor("input"));
+        var file = PathFor("input/one.txt");
+        File.WriteAllText(file, "one");
+        File.WriteAllText(PathFor("input/two.txt"), "two");
+        var id = Guid.NewGuid();
+        var graph = new GraphData([
+            Node("watch-folder", "input"), new("count-files", 0, 0, new()),
+            new("for-loop-in", 0, 0, new() { ["iterations"] = "0" }, LoopId: id),
+            new("for-loop-metadata", 0, 0, new(), LoopId: id), new("for-loop-out", 0, 0, new(), LoopId: id)
+        ], [new(0, 1, "files", "files"), new(1, 2, "value", "iterations"), new(3, 4, "name", "result")]);
+
+        var preview = WorkflowRunner.Preview(graph, _root, _root, watchPlaceholders: "")[4];
+        Assert.Equal(2, preview.Iterations.Count);
+        Assert.All(preview.Iterations, trip => Assert.Equal("2", trip.Nodes[3].Ports["total"].Scalar));
+        var arrival = EvaluateArrival(graph, 0, file, PathFor("input"))[4];
+        var iteration = Assert.Single(arrival.Iterations);
+        Assert.Equal("1", iteration.Nodes[3].Ports["total"].Scalar);
+    }
+
     private IReadOnlyDictionary<int, NodeResult> EvaluateArrival(GraphData graph, int watcher, string file, params string[] folders) =>
         new WorkflowEvaluation(_root, _root, execute: true, CancellationToken.None,
             watch: new WatchRun(watcher, new NodeResult([file]).WithFileRoot(Path.GetDirectoryName(file)!), folders)).Evaluate(graph);

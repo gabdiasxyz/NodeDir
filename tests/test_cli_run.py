@@ -123,6 +123,32 @@ class ProjectRunTests(unittest.TestCase):
         self.assertIn('Output: Result (node 1.2): literal  {##} $(1 + 2)=end', self.startup_cli(env, 'run', self.project,
                       '--allow-open-with', '--param', 'example-parameter=literal  {##} $(1 + 2)=end'))
 
+    def test_root_number_parameter_controls_counted_loop_iterations(self):
+        repeat_count = {'kind': 'input', 'parameters': {'set-default': 'true', 'default-value': '3'},
+                        'port': {'id': 'repeat-count', 'label': 'Repeat Count', 'type': 'Number'}}
+        loop_id = '175504ee-a957-4e54-8ac5-0d8054fe848b'
+        nodes = [repeat_count, {**node('for-loop-in', 'kept', iterations='2'), 'loopId': loop_id},
+                 {'kind': 'for-loop-metadata', 'parameters': {}, 'loopId': loop_id},
+                 {'kind': 'for-loop-out', 'parameters': {}, 'loopId': loop_id},
+                 {'kind': 'output', 'parameters': {},
+                  'port': {'id': 'result', 'label': 'Result', 'type': 'String'}}]
+        before = self.save(nodes, [link(0, 1, 'port', 'iterations'), link(1, 3, 'item', 'result'),
+                                   link(3, 4, 'result', 'port')])
+        env = self.startup_environment()
+        for args, trips in [((), 3), (('--param', 'repeat-count=5'), 5), (('--param', 'repeat-count=0'), 0)]:
+            with self.subTest(args=args):
+                result = self.run_cli('run', self.project, *args, env=env)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertIn(f'For Loop Out (node 4): {trips} succeeded, 0 failed, 0 skipped.', result.stdout)
+                if trips:
+                    self.assertIn('Output: Result (node 5): kept', result.stdout)
+        for count in ('-1', '1.5', '2147483648'):
+            with self.subTest(count=count):
+                result = self.run_cli('run', self.project, '--param', f'repeat-count={count}', env=env)
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn('ITERATIONS must be a non-negative whole number (up to 2147483647).', result.stderr)
+        self.assertEqual(before, self.project.read_bytes())
+
     def test_exported_input_uses_saved_value_when_set_default_wire_is_inactive(self):
         port = {'id': 'message', 'label': 'Message', 'type': 'String'}
         promoted = {'kind': 'input', 'parameters': {'set-default': 'true', 'default-value': 'inner'},

@@ -227,9 +227,11 @@ public sealed class FileGroupsTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void EffectOnlyForLoopInheritsQueuePriority(bool conditional)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void EffectOnlyForLoopInheritsQueuePriority(bool conditional, bool wiredCount)
     {
         var early = Write("early/same.txt", "early");
         var late = Write("late/same.txt", "late");
@@ -238,7 +240,7 @@ public sealed class FileGroupsTests : IDisposable
         var nodes = new List<SavedNode> {
             Node("goto", "late"), Node("run-queue", "+10"), Node("copy", "out"),
             Node("goto", "early"), Node("run-queue", "-10"),
-            new("for-loop-in", 0, 0, new() { ["iterations"] = "1" }, LoopId: id),
+            new("for-loop-in", 0, 0, new() { ["iterations"] = wiredCount ? "0" : "1" }, LoopId: id),
             Node("for-loop-metadata") with { LoopId = id }, Node("for-loop-out") with { LoopId = id }, Node("copy", "out")
         };
         var links = new List<SavedLink> { Files(0, 1), Files(1, 2), Files(3, 4), new(4, 5, "files", "value") };
@@ -250,6 +252,11 @@ public sealed class FileGroupsTests : IDisposable
         }
         else
             links.Add(new(5, 8, "item", "files"));
+        if (wiredCount)
+        {
+            links.Add(new(nodes.Count, 5, "value", "iterations"));
+            nodes.Add(new("variable", 0, 0, new() { ["value"] = "1" }, PortType.Number));
+        }
         var graph = new GraphData(nodes.ToArray(), links.ToArray());
 
         var preview = Preview(graph);
@@ -266,6 +273,149 @@ public sealed class FileGroupsTests : IDisposable
         }
         Assert.Equal("early", File.ReadAllText(early));
         Assert.Equal("late", File.ReadAllText(late));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void EarlyLoopValuePriorityDoesNotAdvanceLaterCountCopy(bool wiredCount, bool consumeResult)
+    {
+        Write("seed/same.txt", "seed");
+        Write("late/same.txt", "late");
+        Write("middle/same.txt", "middle");
+        var output = Path.Combine(_folder.FullName, "out", "same.txt");
+        var id = Guid.NewGuid();
+        var graph = new GraphData([
+            Node("goto", "seed"), Node("run-queue", "-10"),
+            Node("goto", "late"), Node("run-queue", "+10"), Node("copy", "out"), Node("count-files"),
+            Node("goto", "middle"), Node("run-queue", "0"), Node("copy", "out"),
+            new("for-loop-in", 0, 0, new() { ["iterations"] = "1" }, LoopId: id),
+            Node("for-loop-metadata") with { LoopId = id }, Node("for-loop-out") with { LoopId = id },
+            .. (consumeResult ? new[] { Node("copy", "export") } : [])
+        ], [Files(0, 1), Files(2, 3), Files(3, 4), Files(4, 5), Files(6, 7), Files(7, 8),
+            new(1, 9, "files", "value"), new(9, 11, "item", "result"),
+            .. (wiredCount ? new SavedLink[] { new(5, 9, "value", "iterations") } : []),
+            .. (consumeResult ? new SavedLink[] { new(11, 12, "result", "files") } : [])]);
+
+        var preview = Preview(graph);
+        Assert.False(File.Exists(output));
+        var run = Run(graph);
+        Assert.Equal("middle", File.ReadAllText(output));
+        foreach (var results in new[] { preview, run })
+        {
+            Assert.Null(results[11].Error);
+            Assert.Equal(wiredCount ? 0 : 1, results[11].Iterations.Count);
+            Assert.Equal("0", results[5].Scalar);
+            Assert.True(Assert.Single(results[4].Effect!.Diagnostics).Skipped);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WiredZeroSkipsTheValueSupplierUnlessItHasAnotherConsumer(bool shared)
+    {
+        Write("input/one.txt", "source");
+        var output = Path.Combine(_folder.FullName, "out", "one.txt");
+        var id = Guid.NewGuid();
+        var graph = new GraphData([
+            Node("goto", "input"), Node("copy", "out"),
+            new("variable", 0, 0, new() { ["value"] = "0" }, PortType.Number),
+            new("for-loop-in", 0, 0, new() { ["iterations"] = "2" }, LoopId: id),
+            Node("for-loop-metadata") with { LoopId = id }, Node("for-loop-out") with { LoopId = id },
+            .. (shared ? new[] { Node("count-files") } : [])
+        ], [Files(0, 1), new(1, 3, "files", "value"), new(2, 3, "value", "iterations"), new(3, 5, "item", "result"),
+            .. (shared ? new[] { Files(1, 6) } : [])]);
+
+        var preview = Preview(graph);
+        Assert.False(File.Exists(output));
+        var run = Run(graph);
+        Assert.Equal(shared, File.Exists(output));
+        foreach (var results in new[] { preview, run })
+        {
+            Assert.Empty(results[5].Iterations);
+            Assert.Null(results[5].Error);
+            Assert.Equal(shared, results.ContainsKey(1));
+            if (shared)
+                Assert.Equal("1", results[6].Scalar);
+        }
+    }
+
+    [Theory]
+    [InlineData("0", false)]
+    [InlineData("0", true)]
+    [InlineData("1", false)]
+    public void SubnetLoopDemandsValueSupplierOnlyWhenNeeded(string count, bool shared)
+    {
+        Write("input/one.txt", "source");
+        var output = Path.Combine(_folder.FullName, "out", "one.txt");
+        var id = Guid.NewGuid();
+        var child = new GraphData([
+            new("input", 0, 0, new(), Port: new("source", "Source", PortType.Files)),
+            new("variable", 0, 0, new() { ["value"] = count }, PortType.Number),
+            new("for-loop-in", 0, 0, new() { ["iterations"] = "2" }, LoopId: id),
+            Node("for-loop-metadata") with { LoopId = id }, Node("for-loop-out") with { LoopId = id }
+        ], [new(0, 2, "port", "value"), new(1, 2, "value", "iterations"), new(2, 4, "item", "result")]);
+        var graph = new GraphData([
+            Node("goto", "input"), Node("copy", "out"),
+            new("subnet", 0, 0, new(), Name: "Nested loop", Network: child),
+            .. (shared ? new[] { Node("count-files") } : [])
+        ], [Files(0, 1), new(1, 2, "files", "source"), .. (shared ? new[] { Files(1, 3) } : [])]);
+
+        var preview = Preview(graph);
+        Assert.False(File.Exists(output));
+        var run = Run(graph);
+        Assert.Equal(shared || count == "1", File.Exists(output));
+        foreach (var results in new[] { preview, run })
+        {
+            var loop = results[2].Children![4];
+            Assert.Null(loop.Error);
+            Assert.Equal(count == "1" ? 1 : 0, loop.Iterations.Count);
+            Assert.Equal(shared || count == "1", results.ContainsKey(1));
+            if (shared)
+                Assert.Equal("1", results[3].Scalar);
+        }
+    }
+
+    [Fact]
+    public void WiredCountRejectsEvenASingleRowNumberSeries()
+    {
+        Write("input/one.txt", "source");
+        var id = Guid.NewGuid();
+        var graph = new GraphData([
+            Node("goto", "input"), Set("Count", "Number", "3"),
+            new("read-attribute", 0, 0, new() { ["attribute"] = "Count", ["type"] = "Number" }),
+            Node("for-loop-in") with { LoopId = id }, Node("for-loop-metadata") with { LoopId = id },
+            Node("for-loop-out") with { LoopId = id }
+        ], [Files(0, 1), Files(1, 2), new(2, 3, "attribute", "iterations"), new(3, 5, "item", "result")]);
+
+        foreach (var results in new[] { Preview(graph), Run(graph) })
+        {
+            Assert.Single(results[2].Ports["attribute"].Series!.Rows);
+            Assert.Empty(results[5].Iterations);
+            Assert.Contains("ITERATIONS requires a scalar value", results[5].Error);
+        }
+    }
+
+    [Fact]
+    public void PositiveWiredCountPreservesInactiveValueRouting()
+    {
+        Write("input/one.txt", "source");
+        var id = Guid.NewGuid();
+        var graph = new GraphData([
+            Node("goto", "input"), new("branch", 0, 0, new() { ["condition"] = "false" }),
+            new("variable", 0, 0, new() { ["value"] = "1" }, PortType.Number),
+            Node("for-loop-in") with { LoopId = id }, Node("for-loop-metadata") with { LoopId = id },
+            Node("for-loop-out") with { LoopId = id }, Node("count-files")
+        ], [Files(0, 1), new(1, 3, "true", "value"), new(2, 3, "value", "iterations"), new(3, 5, "item", "result"),
+            new(5, 6, "result", "files")]);
+
+        foreach (var results in new[] { Preview(graph), Run(graph) })
+        {
+            Assert.True(results[5].IsInactive);
+            Assert.True(results[6].IsInactive);
+        }
     }
 
     [Fact]

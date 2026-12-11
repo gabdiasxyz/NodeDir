@@ -2,9 +2,10 @@ namespace NodeDir.Core;
 
 // Invisible pairing is persisted; membership follows wires from In and Metadata until Out.
 // Incoming dependencies are not members, even if placed between the loop cards.
-internal sealed record LoopScope(int In, int Out, int Metadata, HashSet<int> Members, int? RepeatCount)
+internal sealed record LoopScope(int In, int Out, int Metadata, HashSet<int> Members, int? RepeatCount, bool HasWiredCount)
 {
     public string InputId => RepeatCount.HasValue ? ForLoopInNode.Value : ForEachInNode.Items;
+    public bool MayIterate => HasWiredCount || RepeatCount != 0;
 }
 
 internal static class LoopScopes
@@ -20,6 +21,7 @@ internal static class LoopScopes
             return [];
 
         var outgoing = graph.Links.ToLookup(link => link.From, link => link.To);
+        var wiredCounts = graph.Links.Where(link => link.Target == ForLoopInNode.Iterations).Select(link => link.To).ToHashSet();
         var owners = new Dictionary<int, int>();
         var scopes = new List<LoopScope>();
         foreach (var pair in pairs)
@@ -40,7 +42,7 @@ internal static class LoopScopes
             if (counted)
             {
                 if (!ForLoopInNode.TryCount(graph.Nodes[start], out var count) && validateIterations)
-                    throw new InvalidDataException("For Loop In: ITERATIONS must be a non-negative whole number (up to 2147483647).");
+                    throw new InvalidDataException($"For Loop In: {ForLoopInNode.InvalidCount}");
                 repeatCount = count;
             }
 
@@ -61,7 +63,7 @@ internal static class LoopScopes
             foreach (var index in members)
                 if (!owners.TryAdd(index, end))
                     throw new InvalidDataException("Overlapping loops are not supported.");
-            scopes.Add(new(start, end, metadata, members, repeatCount));
+            scopes.Add(new(start, end, metadata, members, repeatCount, counted && wiredCounts.Contains(start)));
         }
 
         // Collapsing each scope to its Out must still leave a DAG. This catches an Out

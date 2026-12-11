@@ -140,11 +140,15 @@ internal static class RunQueueSchedule
         LoopScope[] loops, CancellationToken token)
     {
         var priorities = filePriorities.ToArray();
-        var loopEdges = loops.Where(loop => loop.RepeatCount != 0)
+        var loopEdges = loops.Where(loop => loop.MayIterate)
             .SelectMany(loop => loop.Members.Where(member => member != loop.Out).Select(member => (From: member, To: loop.Out)));
         var edges = graph.Links.Select(link => (link.From, link.To)).Concat(loopEdges).ToArray();
         var outgoing = edges.ToLookup(link => link.From, link => link.To);
         var loopEnds = loops.Select(loop => loop.Out).ToHashSet();
+        var countSuppliers = (from loop in loops where loop.HasWiredCount
+                              join link in graph.Links.Where(link => link.Target == ForLoopInNode.Iterations) on loop.In equals link.To
+                              select (loop.Out, link.From)).ToDictionary(pair => pair.Out, pair => pair.From);
+        var countFloors = countSuppliers.Count == 0 ? null : new int?[priorities.Length];
         var incoming = new int[priorities.Length];
         foreach (var link in edges)
             incoming[link.To]++;
@@ -152,8 +156,18 @@ internal static class RunQueueSchedule
         while (ready.TryDequeue(out var node))
         {
             token.ThrowIfCancellationRequested();
+            // The count must resolve before VALUE or the body can be demanded.
+            // Carry its queue bound to Result consumers too: they can open the loop.
+            if (countFloors is not null && countSuppliers.TryGetValue(node, out var supplier) &&
+                priorities[supplier] is { } countOrder && !(countFloors[node] >= countOrder))
+                countFloors[node] = countOrder;
+            var floor = countFloors?[node];
+            if (priorities[node] < floor)
+                priorities[node] = floor;
             foreach (var next in outgoing[node])
             {
+                if (floor.HasValue && !(countFloors![next] >= floor))
+                    countFloors[next] = floor;
                 if ((filePriorities[next] is null || loopEnds.Contains(next)) && !joins.Contains(next) && priorities[node] is { } priority &&
                     (priorities[next] is null || priority < priorities[next]))
                     priorities[next] = priority;

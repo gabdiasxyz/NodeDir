@@ -442,13 +442,37 @@ internal sealed partial class WorkflowEvaluation
         }
         else if (scope.OwnsLoopOut(index) is { } loop)
         {
-            if (loop.RepeatCount != 0 && scope.Source(loop.In, loop.InputId) is { } source)
+            var input = loop.HasWiredCount ? ForLoopInNode.Iterations : loop.InputId;
+            if (loop.MayIterate && scope.Source(loop.In, input) is { } source)
             {
-                var collection = source with { Kind = kind };
-                yield return collection;
-                dependencies?.Add(collection.ObservedGate);
-                active = collection.Activation;
-                uncertain = collection.Uncertain;
+                var gate = source with { Kind = kind };
+                yield return gate;
+                dependencies?.Add(gate.ObservedGate);
+                active = gate.Activation;
+                uncertain = gate.Uncertain;
+                if (loop.HasWiredCount && active != false && !uncertain && scope.Source(loop.In, loop.InputId) is { } value)
+                {
+                    // VALUE only gates the loop if the count requires trips. The
+                    // runtime request below reuses this count from the outer cache.
+                    if (probeOnly)
+                        active = null;
+                    else
+                    {
+                        yield return source;
+                        var count = source.Signal;
+                        dependencies?.Add(count.Ancestry);
+                        if (count.Result.IsInactive)
+                            active = false;
+                        else if (ForLoopInNode.TryCount(count.Result, out var trips) && trips > 0)
+                        {
+                            var valueGate = value with { Kind = kind };
+                            yield return valueGate;
+                            dependencies?.Add(valueGate.ObservedGate);
+                            active = valueGate.Activation;
+                            uncertain = valueGate.Uncertain;
+                        }
+                    }
+                }
             }
         }
         else if (scope.IsIterationSeed(index))
@@ -789,7 +813,17 @@ internal sealed partial class WorkflowEvaluation
         }
         if (scope.OwnsLoopOut(index) is { } loop)
         {
-            if (loop.RepeatCount != 0 && scope.Source(loop.In, loop.InputId) is { } source)
+            if (loop.HasWiredCount && scope.Source(loop.In, ForLoopInNode.Iterations) is { } count)
+            {
+                yield return count with { Kind = kind };
+                if (scope.Source(loop.In, loop.InputId) is { } value)
+                {
+                    if (kind != RequestKind.Probe)
+                        yield return count; // The selected trip count can affect the VALUE gate.
+                    yield return value with { Kind = kind };
+                }
+            }
+            else if (loop.MayIterate && scope.Source(loop.In, loop.InputId) is { } source)
                 yield return source with { Kind = kind };
             yield break;
         }

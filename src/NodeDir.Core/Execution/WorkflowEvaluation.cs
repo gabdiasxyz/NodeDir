@@ -177,9 +177,19 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         var roots = (queue?.Roots.Concat(savedOrder) ?? savedOrder).ToArray();
         var outerRoots = loops.Length > 0 && queue is not null ? queue.OuterRoots.Concat(savedOrder).ToArray() : roots;
         var producers = runtime.Links.Select(link => link.From).ToHashSet();
-        var demandOnly = conditional && !resolvingWatchPaths ? DemandOnlyNodes(runtime, scheduledLinks, loops, token) : [];
+        var demandOnly = new HashSet<int>();
+        HashSet<string> loopDemandInputs = [];
+        if (!resolvingWatchPaths)
+        {
+            var loopSeeds = loops.Where(loop => loop.HasWiredCount).Select(loop => loop.In)
+                .Concat(scheduledLinks.Where(link => nodes[link.To].Child?.LoopDemandInputs.Contains(link.Target) == true)
+                    .Select(link => link.To)).Distinct().ToArray();
+            if (conditional || loopSeeds.Length > 0)
+                demandOnly = DemandOnlyNodes(runtime, scheduledLinks, loops, loopSeeds, conditional, token, out loopDemandInputs);
+        }
 
-        return new(nodes, inputs, roots, outerRoots, producers, queue, loops, demandOnly, previewSuppliers, previewInputs, dormantInputs);
+        return new(nodes, inputs, roots, outerRoots, producers, queue, loops, demandOnly, previewSuppliers, previewInputs, dormantInputs,
+            loopDemandInputs);
     }
 
     private static IEnumerable<int> UnusedSuppliers(IEnumerable<SavedLink> ignoredLinks, SavedLink[] activeLinks,
@@ -209,7 +219,8 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
     private static IEnumerable<(int From, int To)> LoopBoundaryEdges(LoopScope[] loops) => loops.SelectMany(loop =>
         new[] { (From: loop.In, To: loop.Out), (From: loop.Metadata, To: loop.Out) });
 
-    private static HashSet<int> DemandOnlyNodes(GraphData graph, SavedLink[] scheduledLinks, LoopScope[] loops, CancellationToken token)
+    private static HashSet<int> DemandOnlyNodes(GraphData graph, SavedLink[] scheduledLinks, LoopScope[] loops, int[] loopSeeds,
+        bool conditional, CancellationToken token, out HashSet<string> loopDemandInputs)
     {
         // A route can suppress suppliers as well as its own downstream consumers. Keep
         // their connected component demand-driven, without reordering independent roots.
@@ -218,20 +229,33 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             .ToLookup(edge => edge.From, edge => edge.To);
         // HasConditionalOutputs includes subnets with routing inside them. Ordinary
         // subnets only need demand scheduling when connected to another seed.
-        var pending = new Queue<int>(Enumerable.Range(0, graph.Nodes.Length).Where(index =>
+        var seeds = conditional ? Enumerable.Range(0, graph.Nodes.Length).Where(index =>
             GraphData.HasConditionalOutputs(graph.Nodes[index]) ||
             graph.Nodes[index].Kind is GraphPorts.Input or GraphPorts.Output)
             .Concat(graph.Links.Except(scheduledLinks).Select(link => link.To))
-            .Concat(SharedWatchDependents(graph, scheduledLinks, token)));
+            .Concat(SharedWatchDependents(graph, scheduledLinks, token)) : [];
+        // A dynamically zero or invalid count must not schedule a VALUE-only supplier
+        // as an eager root. Shared suppliers remain available to other consumers.
         var demandOnly = new HashSet<int>();
-        while (pending.TryDequeue(out var index))
-        {
-            token.ThrowIfCancellationRequested();
-            if (demandOnly.Add(index))
-                foreach (var neighbor in neighbors[index])
-                    pending.Enqueue(neighbor);
-        }
+        Visit(loopSeeds);
+        // A wired parent supplier must remain demand-only too if this component
+        // reaches it through an Input boundary. Keep these seeds separate from routing.
+        loopDemandInputs = demandOnly.Select(index => graph.Nodes[index]).Where(node => node.Kind == GraphPorts.Input && node.CliInput is null)
+            .Select(node => node.Port!.Id).ToHashSet();
+        Visit(seeds);
         return demandOnly;
+
+        void Visit(IEnumerable<int> roots)
+        {
+            var pending = new Queue<int>(roots);
+            while (pending.TryDequeue(out var index))
+            {
+                token.ThrowIfCancellationRequested();
+                if (demandOnly.Add(index))
+                    foreach (var neighbor in neighbors[index])
+                        pending.Enqueue(neighbor);
+            }
+        }
     }
 
     private static IEnumerable<int> SharedWatchDependents(GraphData graph, SavedLink[] links, CancellationToken token)
@@ -753,7 +777,8 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
     }
     private sealed record Plan(Settings[] Nodes, Dictionary<(int, string), SavedLink> Links, int[] Roots,
         int[] OuterRoots, HashSet<int> Producers, RunQueueSchedule.Schedule? Queue, LoopScope[] Loops, HashSet<int> DemandOnly,
-        HashSet<int> PreviewSuppliers, Dictionary<(int, string), SavedLink> PreviewLinks, HashSet<string> DormantInputs)
+        HashSet<int> PreviewSuppliers, Dictionary<(int, string), SavedLink> PreviewLinks, HashSet<string> DormantInputs,
+        HashSet<string> LoopDemandInputs)
     {
         public Dictionary<int, LoopScope> Owners { get; } = Loops.SelectMany(loop => loop.Members.Select(node => (node, loop)))
             .ToDictionary(entry => entry.node, entry => entry.loop);

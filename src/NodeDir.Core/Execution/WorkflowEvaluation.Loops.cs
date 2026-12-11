@@ -14,8 +14,39 @@ internal sealed partial class WorkflowEvaluation
             yield break;
         }
         var empty = new Signal(new([]), _epoch);
+        var repeatCount = loop.RepeatCount;
+        MutationAncestry? countAncestry = null;
+        if (loop.HasWiredCount)
+        {
+            if (outer.Source(loop.In, ForLoopInNode.Iterations) is not { } countSource)
+            {
+                Fail(ForLoopInNode.InvalidCount);
+                yield break;
+            }
+            yield return countSource;
+            var countSignal = countSource.Signal;
+            var count = countSignal.Result;
+            if (count.IsInactive)
+            {
+                complete(new(NodeResult.Inactive, _epoch));
+                yield break;
+            }
+            if (count.HasLocalPreviewValues || count.PreviewDeferred)
+            {
+                Fail(count.Error ?? DeferredLoopOutcome, deferred: true);
+                yield break;
+            }
+            if (!ForLoopInNode.TryCount(count, out var trips))
+            {
+                Fail(count.Error ?? (count.Series is null ? ForLoopInNode.InvalidCount :
+                    "ITERATIONS requires a scalar value, not a per-file series."));
+                yield break;
+            }
+            repeatCount = trips;
+            countAncestry = countSignal.Ancestry;
+        }
         var collection = empty;
-        if (loop.RepeatCount != 0)
+        if (repeatCount != 0)
         {
             if (source is { } upstream)
             {
@@ -28,8 +59,7 @@ internal sealed partial class WorkflowEvaluation
         }
         if (collection.Result.Error is { } error)
         {
-            complete(new(new([], $"{outer.Plan.Nodes[loop.In].Definition.Name}: {error}")
-                { PreviewDeferred = collection.Result.PreviewDeferred }, _epoch));
+            Fail(error, collection.Result.PreviewDeferred);
             yield break;
         }
 
@@ -38,7 +68,9 @@ internal sealed partial class WorkflowEvaluation
         var feedback = counted || outer.Plan.Nodes[loop.Out].Node.Parameters.GetValueOrDefault(ForEachOutNode.Mode) == "Feedback";
         var loopStart = _epoch;
         var localPreview = collection.Result.HasLocalPreviewValues;
-        var total = loop.RepeatCount ?? (groups ? collection.Result.Groups.Count : collection.Result.Files.Count);
+        var total = repeatCount ?? (groups ? collection.Result.Groups.Count : collection.Result.Files.Count);
+        if (countAncestry is not null)
+            collection = collection with { Ancestry = MutationAncestry.Combine([collection.Ancestry, countAncestry]) };
         var countedInput = counted ? collection.Result.AsSelection() with { SelectionEpoch = collection.Epoch } : null;
         var seed = counted ? empty with { Result = new([], Scalar: DefaultSeed(type)) } : empty;
         Signal? lastSuccess = null;
@@ -139,6 +171,12 @@ internal sealed partial class WorkflowEvaluation
 
         Signal Metadata(string value) => new(new([], Scalar: value)
         { HasLocalPreviewValues = collection.Result.HasLocalPreviewValues }, loopStart, collection.Ancestry);
+
+        void Fail(string error, bool deferred = false)
+        {
+            _deferredMutation |= loop.HasWiredCount && deferred;
+            complete(new(new([], $"{outer.Plan.Nodes[loop.In].Definition.Name}: {error}") { PreviewDeferred = deferred }, _epoch));
+        }
     }
 
     private static string? DefaultSeed(PortType type) => type switch
