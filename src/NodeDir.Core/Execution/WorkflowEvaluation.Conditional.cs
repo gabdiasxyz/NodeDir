@@ -91,7 +91,18 @@ internal sealed partial class WorkflowEvaluation
                         Push(new(scope, member));
                 foreach (var input in data.Inputs)
                     if (scope.Source(index, input.Id) is { } upstream)
+                    {
+                        if (data.SwitchedCompareDependency is { } choice && input.Id == choice.Dependency)
+                        {
+                            var gate = scope.Source(index, choice.Operand)!.Value with { Kind = RequestKind.Gate };
+                            if (MayExecuteEffect(gate, probeArrival: true))
+                                continue;
+                            Resolve(gate);
+                            if (!gate.Uncertain && !scope.UsesSwitchedCompareDependency(index))
+                                continue;
+                        }
                         Push(upstream);
+                    }
             }
         }
         return false;
@@ -480,8 +491,18 @@ internal sealed partial class WorkflowEvaluation
         else
         {
             var sources = new List<(GraphPort Port, Request Source)>();
+            var switched = data.SwitchedCompareDependency;
+            var useSwitchedDependency = false;
+            if (switched is { } choice && !probeOnly)
+            {
+                // Resolve Set Default before visiting the sibling's gate, which
+                // might require values from effectful operators.
+                var gate = scope.Source(index, choice.Operand)!.Value with { Kind = kind };
+                yield return gate;
+                useSwitchedDependency = scope.UsesSwitchedCompareDependency(index);
+            }
             foreach (var port in data.Inputs)
-                if (scope.Source(index, port.Id) is { } source)
+                if ((port.Id != switched?.Dependency || useSwitchedDependency) && scope.Source(index, port.Id) is { } source)
                     sources.Add((port, source with { Kind = kind }));
             // Resolve gates that cannot execute a mutation before gates that might. The
             // latter may be unnecessary once a required input proves inactive.
@@ -734,7 +755,17 @@ internal sealed partial class WorkflowEvaluation
             HasProvablyInactiveSelection(scope, index, data.Inputs);
         foreach (var input in data.Inputs)
             if ((!ignoreOperation || input.Type.IsFileFlow()) && scope.Source(index, input.Id) is { } source)
+            {
+                if (selectInputBinding && data.SwitchedCompareDependency is { } choice && input.Id == choice.Dependency)
+                {
+                    var gate = scope.Source(index, choice.Operand)!.Value with { Kind = RequestKind.Gate };
+                    yield return gate;
+                    Resolve(gate);
+                    if (gate.Uncertain || !scope.UsesSwitchedCompareDependency(index))
+                        continue;
+                }
                 yield return source with { Kind = kind };
+            }
     }
 
     private bool HasProvablyInactiveSelection(Scope scope, int index, GraphPort[] inputs)
@@ -905,6 +936,8 @@ internal sealed partial class WorkflowEvaluation
         }
         foreach (var port in orderedInputs)
         {
+            if (port.Id == data.SwitchedCompareDependency?.Dependency && !scope.UsesSwitchedCompareDependency(index))
+                continue;
             if ((merge && !port.Type.IsFileFlow()) || scope.Source(index, port.Id) is not { } source || !source.Active)
                 continue;
             if (request.ArrivalPrefix is { } cutoff && (source.Priority is not { } priority || priority > cutoff))
@@ -1208,6 +1241,15 @@ internal sealed partial class WorkflowEvaluation
             : Children[index] = new(Plan.Nodes[index].Child!, this, index, basis: basis?.Children.GetValueOrDefault(index));
         public Request? Source(int index, string port) => Plan.Links.TryGetValue((index, port), out var link)
             ? new(Iteration is null || Iteration.Members.Contains(link.From) ? this : Outer!, link.From, link.Source) : null;
+        public bool UsesSwitchedCompareDependency(int index)
+        {
+            // Called only after resolving the promoted operand's gate. Invalid,
+            // inactive and Preview-deferred switches do not select a literal.
+            var (operand, _) = Plan.Nodes[index].SwitchedCompareDependency!.Value;
+            var input = Source(index, operand)!.Value with { Kind = RequestKind.Gate };
+            var toggle = input.Scope.Source(input.Node, InputNode.SetDefault)!.Value;
+            return input.Active && !input.Uncertain && TryReadInputToggle(toggle, out var enabled) && enabled;
+        }
         public Request? ParentSource(string port) => Parent?.Source(ParentIndex, port);
         public IEnumerable<(string Id, Request Source)> ParentParameterSources(string port) => Parent is { } enclosing
             ? ParameterSources(enclosing, ParentIndex, port) : [];

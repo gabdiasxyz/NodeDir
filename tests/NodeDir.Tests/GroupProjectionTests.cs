@@ -344,6 +344,60 @@ public sealed class GroupProjectionTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void ManifestZipRequiresCompleteMembershipAfterSort(bool removeFirst, bool occupied)
+    {
+        var a = Write("source/a.txt", "A");
+        var b = Write("source/b.txt", "B");
+        var c = Write("source/c.txt", "C");
+        var d = Write("separate/d.txt", "D");
+        var stage = _folder.CreateSubdirectory("stage");
+        var target = Path.Combine(_folder.FullName, "bundle.zip");
+        var independent = Path.Combine(_folder.FullName, "independent.zip");
+        var previous = occupied ? File.ReadAllBytes(Write("bundle.zip", "existing destination")) : null;
+        SavedNode Zip(string name) => Node("zip") with
+        {
+            Parameters = new() { ["value"] = name, ["working"] = "stage", ["manifest"] = "manifest.json" }
+        };
+        SavedNode Sort(bool descending) => Node("sort") with
+        {
+            Parameters = new() { ["value"] = "System.FileName", ["descending"] = descending ? "true" : "false" }
+        };
+        var graph = Save([
+            Node("goto", "source"), Node("select-range") with { Parameters = new() { ["value"] = "0", ["end"] = "0" } },
+            Node(removeFirst ? "remove" : "count-files"), Node("group", "Handoff"), Node("select-group", "Handoff"),
+            Sort(descending: true), Zip("bundle.zip"), Node("goto", "separate"), Sort(descending: false), Zip("independent.zip")
+        ], [Files(0, 1), Files(1, 2), Files(0, 3), new(3, 4, "groups", "groups"), Files(4, 5), Files(5, 6), Files(7, 8), Files(8, 9)]);
+
+        var preview = Preview(graph);
+        Assert.Equal(removeFirst ? [] : new[] { target }, preview[6].Ports.GetValueOrDefault("archive")?.Files ?? []);
+        AssertDestinationUnchanged(target, previous);
+        Assert.False(File.Exists(independent));
+        Assert.Empty(stage.EnumerateFileSystemInfos());
+        Assert.Equal(["A", "B", "C", "D"], new[] { a, b, c, d }.Select(File.ReadAllText));
+
+        var run = Run(graph);
+        Assert.Equal(removeFirst ? [c, b] : new[] { c, b, a }, run[5].Files);
+        Assert.Equal(!removeFirst, File.Exists(a));
+        Assert.Equal(["B", "C", "D"], new[] { b, c, d }.Select(File.ReadAllText));
+        Assert.Empty(stage.EnumerateFileSystemInfos());
+        if (removeFirst)
+        {
+            AssertIncompleteZip(run[6]);
+            AssertDestinationUnchanged(target, previous);
+        }
+        else
+        {
+            Assert.Equal([target], run[6].Ports["archive"].Files);
+            AssertZipContents(target, ["c.txt", "b.txt", "a.txt"], ["C", "B", "A"]);
+        }
+        Assert.Equal([independent], run[9].Ports["archive"].Files);
+        AssertZipContents(independent, ["d.txt"], ["D"]);
+    }
+
     private static void AssertDestinationUnchanged(string path, byte[]? previous)
     {
         if (previous is null)

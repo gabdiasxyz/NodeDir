@@ -56,11 +56,12 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         Enumerable.Range(0, graph.Nodes.Length).Where(index => graph.Nodes[index].Kind == WatchFolderNode.Id);
 
     private static Plan Compile(GraphData graph, CancellationToken token, bool conditional = false,
-        bool includePreviewParameters = true, bool watchPreview = false, bool resolvingWatchPaths = false, Plan? watchPaths = null)
+        bool includePreviewParameters = true, bool watchPreview = false, bool resolvingWatchPaths = false, Plan? watchPaths = null,
+        bool root = true)
     {
         token.ThrowIfCancellationRequested();
         var loopTypes = GraphPorts.ResolveInferredTypes(graph);
-        var incomingParameters = graph.Links.ToLookup(link => link.To, link => link.Target);
+        var incoming = graph.Links.ToLookup(link => link.To);
         var nodes = graph.Nodes.Select((node, index) =>
         {
             var definition = GraphPorts.Describe(node);
@@ -68,19 +69,47 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             var inputs = GraphPorts.Inputs(node, type);
             var savedWatchPaths = watchPaths?.Nodes[index];
             var child = node.Network is { } network
-                ? Compile(network, token, conditional, includePreviewParameters, watchPreview, resolvingWatchPaths, savedWatchPaths?.Child) : null;
+                ? Compile(network, token, conditional, includePreviewParameters, watchPreview, resolvingWatchPaths, savedWatchPaths?.Child, root: false) : null;
             var settings = new Settings(node, definition, inputs, GraphPorts.Outputs(node, type), child) { WatchPath = savedWatchPaths?.WatchPath };
             if (includePreviewParameters && node.Kind == RunToolNode.Id)
                 inputs = inputs.Where(port => port.Id == definition.InputId).ToArray();
             else if (settings.ReferencedParameters is { } referenced)
             {
-                var wired = incomingParameters[index].ToHashSet();
+                var wired = incoming[index].Select(link => link.Target).ToHashSet();
                 var needed = referenced.SelectMany(id => settings.ParameterValues.WiredDependencies(id, wired.Contains)).ToHashSet();
+                if (root && node.Kind == CompareNode.Id && referenced.Length != 0)
+                {
+                    // A selected root literal is authored in Compare's scope, even
+                    // though it arrives on a wire. All other values stay opaque.
+                    var parameters = new Dictionary<string, string>(node.Parameters);
+                    var authored = new HashSet<string>();
+                    var switched = new HashSet<string>();
+                    foreach (var link in incoming[index])
+                    {
+                        var source = graph.Nodes[link.From];
+                        if (source is not { Kind: GraphPorts.Input, CliInput: null, Port.Type: PortType.String } ||
+                            incoming[link.From].Any(input => input.Target == InputNode.DefaultValue))
+                            continue;
+                        var toggle = incoming[link.From].Any(input => input.Target == InputNode.SetDefault);
+                        if (!toggle && source.Parameters.GetValueOrDefault(InputNode.SetDefault) != "true")
+                            continue;
+                        authored.Add(link.Target);
+                        if (toggle) switched.Add(link.Target);
+                        parameters[link.Target] = source.Parameters.GetValueOrDefault(InputNode.DefaultValue, "");
+                    }
+                    if (authored.Count != 0)
+                    {
+                        var values = new ParameterReferences.Values(node with { Parameters = parameters }, definition.Parameters);
+                        needed = referenced.SelectMany(id => values.WiredDependencies(id, wired.Contains, authored.Contains)).ToHashSet();
+                        if (referenced is [var operand] && switched.Contains(operand) && needed.SingleOrDefault(id => id != operand) is { } sibling)
+                            settings = settings with { SwitchedCompareDependency = (operand, sibling) };
+                    }
+                }
                 inputs = inputs.Where(port => referenced.Contains(port.Id) || needed.Contains(port.Id)).ToArray();
             }
             if (child is { DormantInputs.Count: > 0 })
             {
-                var wired = incomingParameters[index].ToHashSet();
+                var wired = incoming[index].Select(link => link.Target).ToHashSet();
                 var needed = inputs.Where(port => !child.DormantInputs.Contains(port.Id))
                     .SelectMany(port => settings.ParameterValues.WiredDependencies(port.Id, wired.Contains)).ToHashSet();
                 inputs = inputs.Where(port => !child.DormantInputs.Contains(port.Id) || needed.Contains(port.Id)).ToArray();
@@ -668,6 +697,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
     {
         public ParameterReferences.Values ParameterValues { get; } = new(Node, Definition.Parameters);
         public string[]? ReferencedParameters { get; } = Definition.ReferencedInputs?.Invoke(Node.Parameters);
+        public (string Operand, string Dependency)? SwitchedCompareDependency { get; init; }
         public bool ShortCircuitsInputs => Child is null && Node.Kind != GraphPorts.Output;
         public bool UsesRowSequence(string id, Signal signal) => signal.ScalarRenderFailed &&
             Definition.RowSequenceExpressions?.Contains(id) == true &&

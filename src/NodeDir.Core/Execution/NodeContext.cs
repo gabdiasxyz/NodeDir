@@ -152,6 +152,8 @@ public sealed class NodeContext(string defaultFolder, string pathBase, IReadOnly
             PlannedFiles = Input?.PlannedFiles, RelatedFiles = Input?.RelatedFiles, RelatedFileRoots = Input?.RelatedFileRoots,
             PlannedRelatedSources = Input?.PlannedRelatedSources, RelatedEpoch = Input?.RelatedEpoch,
             RelatedSourceEpochs = Input?.RelatedSourceEpochs, RelatedPreviewOccurrences = Input?.RelatedPreviewOccurrences, CopyWitnesses = Input?.CopyWitnesses, Attributes = Input?.Attributes,
+            // Narrowing or reordering does not repair an incomplete input, or make a fresh one incomplete.
+            HasDroppedStaleGroupMembers = Input?.HasDroppedStaleGroupMembers == true,
             RowAttributes = Input?.RowAttributes?.Select(rows), FileRoots = Input?.SelectFileRoots(rows),
             Placeholders = Input?.SelectPlaceholders(rows), FileOccurrences = Input?.SelectFileOccurrences(rows), FileEpochs = Input?.SelectFileEpochs(rows),
             PreviewOccurrences = Input?.SelectPreviewOccurrences(rows), SelectionEpoch = ObservesPreviewSelection ? Input?.SelectionEpoch : null

@@ -542,7 +542,7 @@ public static class ParameterReferences
 
         // The conditional evaluator uses the same lexical walk to demand only the wires needed by a promoted literal.
         // Invalid references are reported when the value is requested, not while probing activation.
-        internal string[] WiredDependencies(string id, Predicate<string> wired)
+        internal string[] WiredDependencies(string id, Predicate<string> wired, Predicate<string>? authored = null)
         {
             var seen = new HashSet<string>();
             var dependencies = new List<string>();
@@ -552,7 +552,11 @@ public static class ParameterReferences
             void Visit(string current)
             {
                 if (!seen.Add(current)) return;
-                if (wired(current)) { dependencies.Add(current); return; }
+                if (wired(current))
+                {
+                    dependencies.Add(current);
+                    if (authored?.Invoke(current) != true) return;
+                }
                 if (!_parameters.TryGetValue(current, out var parameter)) return;
                 foreach (var part in Walk(Template(parameter)))
                     if (part.Kind == PartKind.Reference && _names[part.Text].Take(2).ToArray() is [var target])
