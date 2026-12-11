@@ -73,9 +73,10 @@ internal sealed partial class WorkflowEvaluation
                      signal.DefaultSource == InputDefaultSource.PromotedField && values.FormatsInputDefault(parameter)))
                     (authored ??= []).Add(parameter.Id);
 
-            // Older saves did not distinguish a promoted field from a manually entered
-            // Input default. Preserve the receiving fields that already interpreted both.
-            bool FormatsLegacyInputDefault(string id) => data.Definition.RowSequenceExpressions?.Contains(id) == true ||
+            // Only historical receivers should interpret both promoted fields and manually entered
+            // Input defaults. Extract JSON Field opts into row rendering, not legacy default authorship.
+            bool FormatsLegacyInputDefault(string id) =>
+                (data.Node.Kind != ExtractJsonFieldNode.Id && data.Definition.RowSequenceExpressions?.Contains(id) == true) ||
                 data.Node.Kind == "rename" || (data.Node.Kind, id) is
                     ("copy" or "set-attribute", "value") or (CompareNode.Id, ValueOperation.Left or ValueOperation.Right);
 

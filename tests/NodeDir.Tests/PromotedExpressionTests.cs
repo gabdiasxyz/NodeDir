@@ -291,6 +291,7 @@ public sealed class PromotedExpressionTests : IDisposable
     [InlineData("nested", true)]
     [InlineData("wired", false)]
     [InlineData("cli", false)]
+    [InlineData("local-default", false)]
     public void SavedExtractJsonFieldSelectsTheKeyBeforeRenaming(string source, bool authored)
     {
         var folder = Directory.CreateDirectory(Path.Combine(_folder, "input")).FullName;
@@ -389,6 +390,68 @@ public sealed class PromotedExpressionTests : IDisposable
             Directory.EnumerateDirectories(_folder).Select(Path.GetFileName).Order());
     }
 
+    [Theory]
+    [InlineData("direct", "/~$(if([Row Index] = 0, 2, 0))", 0, "Invalid JSON Pointer escape")]
+    [InlineData("direct", "/~$(if([Row Index] = 1, 2, 0))", 1, "Invalid JSON Pointer escape")]
+    [InlineData("direct", "/~$((12 / [Row Index]) * 0)", 0, "divide by zero")]
+    [InlineData("root", "/~$((12 / [Row Index]) * 0)", 0, "divide by zero")]
+    [InlineData("nested", "/~$((12 / [Row Index]) * 0)", 0, "divide by zero")]
+    public void SavedExtractJsonFieldIsolatesInvalidSelectorRows(string source, string selector, int failed, string reason)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(_folder, "input")).FullName;
+        var names = new[] { "a.json", "b.json", "c.json" };
+        var files = names.Select(name => Path.Combine(folder, name)).ToArray();
+        var values = new[] { "A", "B", "C" };
+        for (var row = 0; row < files.Length; row++) File.WriteAllText(files[row], "{\"~\":\"" + values[row] + "\"}");
+        var before = files.Select(File.ReadAllBytes).ToArray();
+        var extract = Node("extract-json-field", ("field", source == "direct" ? selector : "dormant"), ("attribute", "Name"));
+        var nodes = new List<SavedNode> { Node("goto", ("value", "input")), extract };
+        var links = new List<SavedLink>();
+        ConfigureFileSelector(source, "field", selector, 1, nodes, links);
+        var graph = RoundTrip([.. nodes], [.. links]);
+
+        Check(WorkflowRunner.Preview(graph, _folder, _folder));
+        CheckUnchanged();
+        Check(WorkflowRunner.Run(graph, _folder, _folder));
+        CheckUnchanged();
+
+        void Check(IReadOnlyDictionary<int, NodeResult> results)
+        {
+            var outer = results[1];
+            Assert.Null(outer.Error);
+            var result = source == "nested" ? outer.Children![2] : outer;
+            Assert.Null(result.Error);
+            Assert.Equal(files, result.Files);
+            Assert.Equal(2, result.Effect!.Succeeded);
+            var diagnostic = Assert.Single(result.Effect.Diagnostics);
+            Assert.False(diagnostic.Skipped);
+            Assert.Equal(files[failed], diagnostic.Path);
+            Assert.Contains(reason, diagnostic.Reason);
+            var expected = values.Select((value, row) => row == failed ? null : value).ToArray();
+            Assert.Equal(expected, Enumerable.Range(0, files.Length).Select(row => result.AttributeAt("Name", row)));
+            var series = result.Ports["attribute"].Series!;
+            Assert.Equal(files, series.Rows.Select(row => row.SourcePath));
+            Assert.Equal(expected, series.Rows.Select(row => row.Value));
+        }
+
+        void CheckUnchanged()
+        {
+            Assert.Equal(names, Inventory(folder));
+            for (var row = 0; row < files.Length; row++) Assert.Equal(before[row], File.ReadAllBytes(files[row]));
+        }
+    }
+
+    [Fact]
+    public void SavedExtractJsonFieldReportsInvalidScalarPointerWithoutRows()
+    {
+        Directory.CreateDirectory(Path.Combine(_folder, "input"));
+        var graph = RoundTrip([Node("goto", ("value", "input")), Node("extract-json-field", ("field", "/~2"))],
+            [new(0, 1, "files", "files")]);
+
+        Assert.Contains("Invalid JSON Pointer escape", WorkflowRunner.Preview(graph, _folder, _folder)[1].Error);
+        Assert.Contains("Invalid JSON Pointer escape", WorkflowRunner.Run(graph, _folder, _folder)[1].Error);
+    }
+
     private static void ConfigureFileSelector(string source, string field, string expression, int index, List<SavedNode> nodes, List<SavedLink> links)
     {
         links.Add(new(index - 1, index, "files", "files"));
@@ -410,7 +473,8 @@ public sealed class PromotedExpressionTests : IDisposable
             nodes.Add(RootDefault("data", expression, promoted: true));
             return;
         }
-        nodes.Add(source == "wired" ? Node("build-string", ("value", "$" + expression)) : RootDefault("selector", expression, promoted: true));
+        nodes.Add(source == "wired" ? Node("build-string", ("value", "$" + expression))
+            : RootDefault("selector", expression, promoted: source != "local-default"));
     }
 
     private static string?[] Inventory(string folder) => Directory.EnumerateFiles(folder).Select(Path.GetFileName).Order().ToArray();

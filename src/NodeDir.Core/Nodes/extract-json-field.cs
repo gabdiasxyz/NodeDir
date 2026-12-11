@@ -5,21 +5,22 @@ namespace NodeDir.Core;
 
 internal static class ExtractJsonFieldNode
 {
+    internal const string Id = "extract-json-field";
     private const string Name = "Extract JSON Field";
     private static readonly NodeParameter Attribute = FileAttributeValues.NameParameter with { Optional = true };
     private static readonly NodeParameter Type = FileAttributeValues.TypeParameter with { Optional = true };
 
-    public static NodeDefinition Definition { get; } = new("extract-json-field", Name,
+    public static NodeDefinition Definition { get; } = new(Id, Name,
         "Attach a JSON field to each file. Select String (also compact JSON for objects and arrays), Number, or Boolean. JSON null leaves the attribute unset.",
         PortType.Files, PortType.Files, [JsonFiles.Field, Attribute, Type, JsonFiles.Source], Evaluate,
-        ExtraOutputs: [FileAttributeValues.Output(parameters => NodeTypes.Selected(parameters, Type.Id))]);
+        ExtraOutputs: [FileAttributeValues.Output(parameters => NodeTypes.Selected(parameters, Type.Id))])
+    { RowSequenceExpressions = new HashSet<string> { JsonFiles.Field.Id } };
 
     private static NodeResult Evaluate(NodeContext context)
     {
         if (context.Input is not { } input)
             return new([], "Connect a file list to Extract JSON Field.");
-        var field = context.HasAttributeReferences(JsonFiles.Field.Id) ? null : context.Value(JsonFiles.Field);
-        var segments = field is null ? null : JsonFiles.ParseField(field);
+        (string Field, string[] Segments)? selector = context.HasSequence(JsonFiles.Field.Id) ? null : ReadField(0);
         var numbers = context.SequenceNumbers(input);
         var source = JsonFiles.ReadSource(context, input, numbers);
         var attribute = FileAttributeValues.ReadName(context, Attribute);
@@ -27,10 +28,16 @@ internal static class ExtractJsonFieldNode
         var result = JsonFiles.Transform(context, input, Name, "extracted", source, attribute,
             (row, document, _) =>
             {
-                var current = context.Value(JsonFiles.Field, numbers[row], new(input, row));
-                return Extract(JsonFiles.SelectField(document, current, current == field ? segments! : JsonFiles.ParseField(current)), current, type);
+                var (field, segments) = selector ?? ReadField(numbers[row], new(input, row));
+                return Extract(JsonFiles.SelectField(document, field, segments), field, type);
             });
         return FileAttributeValues.WithSeries(result, context, attribute, (row, _) => result.AttributeAt(attribute, row));
+
+        (string Field, string[] Segments) ReadField(int number, ExpressionRow? row = null)
+        {
+            var field = context.Value(JsonFiles.Field, number, row);
+            return (field, JsonFiles.ParseField(field));
+        }
     }
 
     private static IComparable? Extract(JsonElement value, string field, PortType type) => (value.ValueKind, type) switch

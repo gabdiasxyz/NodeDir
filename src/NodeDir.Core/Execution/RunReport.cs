@@ -75,7 +75,7 @@ public sealed class RunReport(TextWriter standardOutput, TextWriter diagnostics)
                 else
                     foreach (var port in GraphPorts.Outputs(node).Where(p => p.Type == PortType.Files))
                         if (result.Ports.GetValueOrDefault(port.Id) is { Error: null, IsInactive: false } output)
-                            ReportValue(output, PortType.Files, $"{name} / {port.Label}");
+                            ReportNamedOutput(output, PortType.Files, $"{name} / {port.Label}");
             }
             else if (result.Error is { } error)
             {
@@ -171,23 +171,45 @@ public sealed class RunReport(TextWriter standardOutput, TextWriter diagnostics)
                 continue;
             if (IsNamedSelection(node))
                 results[index] = Project(result, node.Port!.Type, result.SelectionEpoch);
-            else if (graph.IsSubnetExport && node.Network is { } child && result.Children is { } children)
+            else if (node.Network is { } child && result.Children is { } children)
+                results[index] = ProjectSubnet(child, result, children, graph.IsSubnetExport);
+        }
+
+        NodeResult ProjectSubnet(GraphData child, NodeResult result, IReadOnlyDictionary<int, NodeResult> children, bool isExport)
+        {
+            Dictionary<string, NodeResult>? ports = null;
+            Dictionary<int, NodeResult>? projectedChildren = null;
+            for (var index = 0; index < child.Nodes.Length; index++)
             {
-                Dictionary<string, NodeResult>? ports = null;
-                for (var childIndex = 0; childIndex < child.Nodes.Length; childIndex++)
+                var node = child.Nodes[index];
+                var recorded = children.GetValueOrDefault(index);
+                if (node.Network is { } nested && recorded is { IsIterationInspection: false, Children: { } nestedChildren })
                 {
-                    var output = child.Nodes[childIndex];
-                    if (!IsNamedSelection(output) || !result.Ports.TryGetValue(output.Port!.Id, out var value))
-                        continue;
-                    var projected = Project(value, output.Port.Type, children.GetValueOrDefault(childIndex)?.SelectionEpoch);
-                    if (ReferenceEquals(projected, value))
-                        continue;
-                    ports ??= new(result.Ports);
-                    ports[output.Port.Id] = projected;
+                    var projected = ProjectSubnet(nested, recorded, nestedChildren, isExport: false);
+                    if (!ReferenceEquals(projected, recorded))
+                    {
+                        projectedChildren ??= new(children);
+                        projectedChildren[index] = projected;
+                    }
                 }
-                if (ports is not null)
-                    results[index] = result with { Ports = ports };
+                else if (IsNamedSelection(node) && (isExport || node.Port!.Type == PortType.Files) &&
+                    result.Ports.TryGetValue(node.Port!.Id, out var value))
+                {
+                    // The child Output records the incoming signal's epoch without changing the exported port value.
+                    var projected = Project(value, node.Port.Type, recorded?.SelectionEpoch);
+                    if (!ReferenceEquals(projected, value))
+                    {
+                        ports ??= new(result.Ports);
+                        ports[node.Port.Id] = projected;
+                    }
+                }
             }
+            // Only completed subnet branches are projected; loop iterations are historical diagnostics.
+            return ports is null && projectedChildren is null ? result : result with
+            {
+                Ports = ports ?? result.Ports,
+                Children = projectedChildren ?? children
+            };
         }
 
         static bool IsNamedSelection(SavedNode node) => node.Kind == GraphPorts.Output && node.Port!.Type.IsFileFlow();

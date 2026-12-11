@@ -259,10 +259,22 @@ class ProjectRunTests(unittest.TestCase):
 
         def output(label):
             return {'kind': 'output', 'parameters': {},
-                    'port': {'id': label.lower(), 'label': label, 'type': 'Files'}}
+                    'port': {'id': label.lower().replace(' ', '-'), 'label': label, 'type': 'Files'}}
 
-        for exported, conditional in ((False, False), (False, True), (True, False), (True, True)):
-            with self.subTest(exported=exported, conditional=conditional):
+        def subnet(name, nodes, links):
+            return {'kind': 'subnet', 'name': name, 'parameters': {}, 'network': {'nodes': nodes, 'links': links}}
+
+        def check_output(lines, header, paths):
+            indexes = [i for i, line in enumerate(lines) if line.startswith(header)]
+            self.assertEqual(1, len(indexes), '\n'.join(lines))
+            index, = indexes
+            self.assertEqual(f'{header} {len(paths)} {"file" if len(paths) == 1 else "files"} output.', lines[index])
+            self.assertEqual([f'  {path}' for path in paths], lines[index + 1:index + 1 + len(paths)])
+            self.assertFalse(lines[index + 1 + len(paths)].startswith('  '), '\n'.join(lines))
+
+        layouts = ('root', 'export', 'ordinary', 'nested export')
+        for layout, conditional in ((layout, conditional) for layout in layouts for conditional in (False, True)):
+            with self.subTest(layout=layout, conditional=conditional):
                 stale.write_bytes(b'old contents')
                 nodes = [source, output('Old'), node('filter-by-extension', '.tmp'),
                          {'kind': 'remove', 'parameters': {}}, node('goto', './replacement'),
@@ -272,9 +284,13 @@ class ProjectRunTests(unittest.TestCase):
                 if conditional:
                     nodes.append({'kind': 'branch', 'parameters': {'condition': 'true'}})
                     links[0:1] = [link(0, 7, 'port'), link(7, 1, 'true', 'port')]
+                ordinary = layout in ('ordinary', 'nested export')
+                if ordinary:
+                    nodes = [source, subnet('Wrapper', nodes, links), output('Outer Old'), output('Outer New')]
+                    links = [link(0, 1, 'port', 'source'), link(1, 2, 'old', 'port'), link(1, 3, 'new', 'port')]
+                exported = layout in ('export', 'nested export')
                 if exported:
-                    nodes = [{'kind': 'subnet', 'name': 'Exported', 'parameters': {},
-                              'network': {'nodes': nodes, 'links': links}}]
+                    nodes = [subnet('Exported', nodes, links)]
                     links = []
                 before = self.save(nodes, links, subnetExport=exported)
                 result = self.run_cli('run', self.project, '--param',
@@ -289,13 +305,13 @@ class ProjectRunTests(unittest.TestCase):
                 self.assertIn('Copy (node 6): 1 copied.', result.stdout)
                 prefix = '1.' if exported else ''
                 for label, position, paths in [('Old', 2, [self.original, other, self.original]), ('New', 7, [stale])]:
-                    header = f'Output: {label} (node {prefix}{position}):'
-                    indexes = [i for i, line in enumerate(lines) if line.startswith(header)]
-                    self.assertEqual(1, len(indexes), result.stdout)
-                    index, = indexes
-                    self.assertEqual(f'{header} {len(paths)} {"file" if len(paths) == 1 else "files"} output.', lines[index])
-                    self.assertEqual([f'  {path}' for path in paths], lines[index + 1:index + 1 + len(paths)])
-                    self.assertFalse(lines[index + 1 + len(paths)].startswith('  '), result.stdout)
+                    if ordinary:
+                        outer_position = 3 if label == 'Old' else 4
+                        check_output(lines, f'Output: Outer {label} (node {prefix}{outer_position}):', paths)
+                        wrapper = 'Exported (node 1) / ' if exported else ''
+                        check_output(lines, f'{wrapper}Wrapper (node 2) / {label}:', paths)
+                    else:
+                        check_output(lines, f'Output: {label} (node {prefix}{position}):', paths)
 
     def test_named_file_groups_omit_removed_rows_without_deduplicating_survivors(self):
         env = self.startup_environment()
