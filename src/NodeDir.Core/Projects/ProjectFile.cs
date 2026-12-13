@@ -9,7 +9,7 @@ namespace NodeDir.Core;
 public static partial class ProjectFile
 {
     private const int CurrentVersion = 4;
-    private const int MaxDocumentBytes = 16 * 1024 * 1024;
+    internal const int MaxDocumentBytes = 16 * 1024 * 1024;
     private static readonly Encoding DocumentEncoding = new UTF8Encoding(false, throwOnInvalidBytes: true);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
@@ -27,7 +27,7 @@ public static partial class ProjectFile
     internal static (GraphData Graph, ProjectOptions Options, string Folder, string? Alias) LoadWithAlias(string path)
     {
         path = Path.GetFullPath(path);
-        var (graph, options, alias) = ParseDocument(File.ReadAllText(path));
+        var (graph, options, alias) = ParseDocument(ReadProjectText(path));
         var folder = Path.GetDirectoryName(path)!;
         return (new ProjectPaths(graph).Load(folder), options, folder, alias);
     }
@@ -40,12 +40,12 @@ public static partial class ProjectFile
 
     internal static (GraphData Graph, ProjectOptions Options, string? Alias) ReadStructure(string path)
     {
-        var project = ParseDocument(File.ReadAllText(path));
+        var project = ParseDocument(ReadProjectText(path));
         new ProjectPaths(project.Graph).ValidateSaved();
         return project;
     }
 
-    /// <summary>Reads the saved JSON and a SHA-256 revision of the same bytes, without resolving graph operands.</summary>
+    /// <summary>Reads size-limited authoring JSON and a SHA-256 revision of the same bytes, without resolving graph operands.</summary>
     public static (string Json, string Revision) ReadDocument(string path)
     {
         using var file = OpenDocument(path);
@@ -127,14 +127,32 @@ public static partial class ProjectFile
 
     private static (string Json, string Revision) ReadDocumentSnapshot(Stream file)
     {
+        var bytes = ReadAuthoringBytes(file);
+        return (DecodeProject(bytes, DocumentEncoding), DocumentRevision(bytes));
+    }
+
+    private static string ReadProjectText(string path)
+    {
+        // Local loading and alias lookup must also work for projects saved before the write limit.
+        using var reader = new StreamReader(OpenDocument(path), Encoding.UTF8);
+        return reader.ReadToEnd();
+    }
+
+    private static byte[] ReadAuthoringBytes(Stream file)
+    {
         var length = file.Length;
         CheckDocumentSize(length);
         var bytes = new byte[(int)length];
         file.ReadExactly(bytes);
         if (file.ReadByte() != -1)
             throw new IOException("The project changed while it was being read. Retry the read.");
-        using var reader = new StreamReader(new MemoryStream(bytes, writable: false), DocumentEncoding);
-        return (reader.ReadToEnd(), DocumentRevision(bytes));
+        return bytes;
+    }
+
+    private static string DecodeProject(byte[] bytes, Encoding encoding)
+    {
+        using var reader = new StreamReader(new MemoryStream(bytes, writable: false), encoding);
+        return reader.ReadToEnd();
     }
 
     private static string DocumentRevision(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
@@ -188,6 +206,7 @@ public static partial class ProjectFile
         {
             published = JsonSerializer.SerializeToUtf8Bytes(new Document(CurrentVersion, options, data,
                 preserveAlias ? ReadAlias(path) : null, subnetExport), Json);
+            CheckDocumentSize(published.Length);
             PublishAtomically(path, temporary => File.WriteAllBytes(temporary, published),
                 requireExisting: mode == ProjectSaveMode.ReplaceExisting, overwrite: mode == ProjectSaveMode.CreateOrOverwrite);
         });
@@ -202,7 +221,7 @@ public static partial class ProjectFile
     {
         try
         {
-            using var document = JsonDocument.Parse(File.ReadAllText(path));
+            using var document = JsonDocument.Parse(ReadProjectText(path));
             if (document.RootElement.ValueKind == JsonValueKind.Object)
             {
                 string? alias = null;
@@ -227,7 +246,7 @@ public static partial class ProjectFile
 
     private static void UpdateAlias(string path, string? alias, string? expectedAlias)
     {
-        var text = File.ReadAllText(path);
+        var text = ReadProjectText(path);
         var (graph, _, previousAlias) = ParseDocument(text);
         if (previousAlias != expectedAlias)
             throw new IOException("The project's alias changed. Retry the command.");
@@ -238,7 +257,9 @@ public static partial class ProjectFile
                      .Where(key => key.Equals("alias", StringComparison.OrdinalIgnoreCase)).ToArray())
             document.Remove(key);
         if (alias is not null) document["alias"] = alias;
-        WriteAtomically(path, document.ToJsonString(Json), requireExisting: true);
+        var updated = document.ToJsonString(Json);
+        CheckDocumentSize(DocumentEncoding.GetByteCount(updated));
+        WriteAtomically(path, updated, requireExisting: true);
     }
 
     // State registries may take this lock before their directory exists.

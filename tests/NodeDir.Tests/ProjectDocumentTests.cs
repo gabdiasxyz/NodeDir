@@ -293,13 +293,57 @@ public sealed class ProjectDocumentTests
     }
 
     [Fact]
-    public void DocumentReadRejectsOversizedFileBeforeParsing()
+    public void GraphSaveAtTheByteLimitCanBeReadAndCannotGrowPastIt()
+    {
+        const int maxBytes = 16 * 1024 * 1024;
+        using var fixture = new ProjectDirectory();
+        var path = fixture.Path;
+        ProjectFile.Save(path, Graph(""), new());
+        var literal = new string('x', maxBytes - (int)new FileInfo(path).Length);
+        ProjectFile.Save(path, Graph(literal), new());
+
+        var original = File.ReadAllBytes(path);
+        Assert.Equal(maxBytes, original.Length);
+        Assert.Equal(literal, Assert.Single(ProjectFile.Load(path).Graph.Nodes).Parameters["value"]);
+        Assert.Equal(Convert.ToHexString(SHA256.HashData(original)), ProjectFile.ReadDocument(path).Revision);
+        // An escaped character can exceed the byte limit without adding any characters to the literal.
+        Assert.Contains("may not exceed", Assert.Throws<InvalidDataException>(() =>
+            ProjectFile.Save(path, Graph(literal[..^1] + "é"), new())).Message);
+        Assert.Equal(original, File.ReadAllBytes(path));
+
+        static GraphData Graph(string value) => new([new("variable", 0, 0, new() { ["value"] = value })], []);
+    }
+
+    [Fact]
+    public void AddingAnAliasCannotGrowAProjectPastTheByteLimit()
+    {
+        const int maxBytes = 16 * 1024 * 1024;
+        using var fixture = new ProjectDirectory();
+        var path = fixture.Path;
+        var json = EmptyProject.Insert(1, "\"metadata\":\"\",");
+        json = json.Insert(json.IndexOf("\"\"", StringComparison.Ordinal) + 1, new string('x', maxBytes - json.Length));
+        var revision = ProjectFile.WriteDocument(path, json, expectedRevision: null);
+
+        Assert.Throws<InvalidDataException>(() => ProjectFile.SetAlias(path, "registered", expectedAlias: null));
+        Assert.Equal(revision, ProjectFile.ReadDocument(path).Revision);
+    }
+
+    [Fact]
+    public void LocalReadersAcceptAnOversizedDocumentThatAuthoringCannotReadOrReplace()
     {
         using var fixture = new ProjectDirectory();
-        using (var file = File.Create(fixture.Path))
-            file.SetLength(16 * 1024 * 1024 + 1);
+        var json = EmptyProject.Insert(1, "\"alias\":\"legacy\",\"metadata\":\"" + new string('x', 16 * 1024 * 1024) + "\",");
+        var original = Encoding.UTF8.GetBytes(json);
+        File.WriteAllBytes(fixture.Path, original);
 
+        Assert.Equal("legacy", ProjectFile.LoadWithAlias(fixture.Path).Alias);
+        Assert.Equal("legacy", ProjectFile.ReadStructure(fixture.Path).Alias);
+        Assert.Equal("legacy", ProjectFile.ReadAlias(fixture.Path));
         Assert.Contains("may not exceed", Assert.Throws<InvalidDataException>(() => ProjectFile.ReadDocument(fixture.Path)).Message);
+        var revision = Convert.ToHexString(SHA256.HashData(original));
+        Assert.Contains("may not exceed", Assert.Throws<InvalidDataException>(() =>
+            ProjectFile.WriteDocument(fixture.Path, EmptyProject, revision)).Message);
+        Assert.Equal(original, File.ReadAllBytes(fixture.Path));
     }
 
     private sealed class ProjectDirectory : IDisposable

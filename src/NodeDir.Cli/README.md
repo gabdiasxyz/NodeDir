@@ -42,6 +42,8 @@ Use `nodedir project --help` for the same read/validate/write operations without
 
 Raw authoring writes UTF-8 without a byte-order mark (BOM). Reading a UTF-8 BOM file omits the BOM from the returned JSON text, but the revision covers the actual saved bytes. Saving that JSON back can therefore change the revision even without a JSON edit. Use the revision returned by the write for subsequent edits.
 
+The `.ndir` limit for new writes and for CLI/MCP authoring reads is 16 MiB (16,777,216 bytes), including any BOM or alias in the file. Existing larger projects can still be opened or reloaded in Desktop, and inspected or run in the CLI by path or registered alias. To save a larger project again, reduce it to 16 MiB or less, or split it into smaller projects. A save over the limit leaves the existing file unchanged.
+
 #### Authoring a subnet
 
 Save a node with `kind: "subnet"`, a nonblank `name`, a `parameters` object, and a `network` containing its own `nodes` and `links`. Child Input and Output cards define the wrapper's external ports via their `port.id` values. Inside the child graph, wire those cards using the literal port ID `port`. For a promoted scalar Input, put the field definition in the child's `port.parameter` (its `id` and `type` must match `port`) and the saved value under that ID in the wrapper's `parameters`. Use `{}` for the wrapper's `parameters` if nothing is promoted.

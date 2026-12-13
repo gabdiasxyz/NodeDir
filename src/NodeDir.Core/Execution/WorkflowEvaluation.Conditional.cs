@@ -8,7 +8,7 @@ internal sealed partial class WorkflowEvaluation
     {
         var terminals = network.Terminals.Where(terminal =>
             (network.EventNodes is null || network.EventNodes.Contains(terminal)) && includeRoot?.Invoke(terminal) != false);
-        foreach (var request in network.ScheduleTerminals(terminals))
+        foreach (var request in network.ScheduleTerminals(terminals, token))
             if (CanDemandArrivalTerminal(network, request.Node))
                 Resolve(request);
         Finish(network);
@@ -179,7 +179,9 @@ internal sealed partial class WorkflowEvaluation
         {
             // Wired Input defaults are conditional even without a Branch or Split.
             var conditional = hasRouting || HasWiredInputDefaults(graph);
-            var standalonePlan = hasRouting ? plan : Compile(graph, token, conditional, watchPaths: watchPaths);
+            // Keep routed Watch Preview's inspection links, but a standalone scope
+            // does not schedule arrival prefixes and needs ordinary queue priorities.
+            var standalonePlan = Compile(graph, token, conditional, watchPreview: hasRouting, watchPaths: watchPaths);
             return conditional || graph.HasLoops ? RunConditional(new(standalonePlan), standalone.Contains)
                 : Run(standalonePlan, new Dictionary<string, Signal>(), standalone.Contains).Results;
         }
@@ -254,7 +256,7 @@ internal sealed partial class WorkflowEvaluation
 
     internal static void ValidateWatchStructure(GraphData graph, int[] watchNodes, CancellationToken token)
     {
-        var plan = Compile(graph, token, conditional: true, includePreviewParameters: false);
+        var plan = Compile(graph, token, conditional: true, includePreviewParameters: false, watchEvent: true);
         foreach (var watcher in watchNodes)
             Validate(new(plan, watchNode: watcher));
 
@@ -304,7 +306,7 @@ internal sealed partial class WorkflowEvaluation
             }
             else if (!request.Scope.HasValue(request.Node, request.Port))
             {
-                if (!request.TemplatePrefix && prefixes is { Count: > 0 } && request.Priority is { } priority)
+                if (request.ArrivalPrefix is null && prefixes is { Count: > 0 } && request.Priority is { } priority)
                     foreach (var prefix in prefixes)
                         if (prefix.Scope == request.Scope && priority > prefix.Priority)
                         {
@@ -896,7 +898,8 @@ internal sealed partial class WorkflowEvaluation
         }
         var gate = new Request(scope, index, NodeGate, RequestKind.Gate);
         // Do not run a gate's effects speculatively just to find earlier work.
-        if (request.TemplatePrefix && MayExecuteEffect(gate, unresolvedOnly: true))
+        if (request.ArrivalPrefix is not null && (request.TemplatePrefix || scope.Iteration is not null) &&
+            MayExecuteEffect(gate, unresolvedOnly: true))
             yield break;
         yield return gate;
         var gateAncestry = scope.GateAncestry.GetValueOrDefault((index, NodeGate));
@@ -997,7 +1000,7 @@ internal sealed partial class WorkflowEvaluation
             if (output is not null && scope.OpenSubnets.Contains(index))
                 yield return new(child, child.OutputNodes[output]);
             else
-                foreach (var terminal in child.ScheduleTerminals(child.DemandedTerminals(output)))
+                foreach (var terminal in child.ScheduleTerminals(child.DemandedTerminals(output), token))
                     if ((output is not null && child.Plan.Nodes[terminal.Node].Node.Kind == GraphPorts.Output) ||
                         CanDemandArrivalTerminal(child, terminal.Node))
                         yield return terminal;
@@ -1056,8 +1059,21 @@ internal sealed partial class WorkflowEvaluation
                     yield return source with { ArrivalPrefix = order, TemplatePrefix = true };
                 continue;
             }
-            if (request.ArrivalPrefix is { } cutoff && (source.Priority is not { } priority || priority > cutoff))
-                yield break;
+            if (request.ArrivalPrefix is { } cutoff)
+            {
+                if (source.Scope == scope && scope.LoopSupplierOrders(source.Node)?.Contains(cutoff) == true)
+                {
+                    // Visit the earlier suppliers behind this input without resolving its value.
+                    yield return source with { ArrivalPrefix = cutoff };
+                    continue;
+                }
+                if (source.Priority is not { } priority || priority > cutoff)
+                {
+                    if (scope.Iteration is not null)
+                        continue; // A later input can still carry an earlier partial visit.
+                    yield break;
+                }
+            }
             yield return source;
             var signal = source.Signal;
             if (signal.Result.Error is { } error && data.ShortCircuitsInputs && !data.UsesRowSequence(port.Id, signal))
@@ -1330,11 +1346,15 @@ internal sealed partial class WorkflowEvaluation
         public Dictionary<string, int> OutputNodes => Plan.OutputNodes;
         public int[] Terminals => Plan.Terminals(Iteration);
 
-        public IEnumerable<Request> ScheduleTerminals(IEnumerable<int> terminals)
+        private Dictionary<int, HashSet<int>>? _loopSupplierPrefixes;
+        public HashSet<int>? LoopSupplierOrders(int node) => _loopSupplierPrefixes?.GetValueOrDefault(node);
+
+        public IEnumerable<Request> ScheduleTerminals(IEnumerable<int> terminals, CancellationToken token)
         {
-            var watchPrefixes = EventNodes is not null && Iteration is null;
-            if (QueuePriorities is null || !watchPrefixes && Plan.Queue?.TemplatePrefixes.Count is not > 0)
+            if (QueuePriorities is null || EventNodes is null && Iteration is null && Plan.Queue?.TemplatePrefixes.Count is not > 0)
                 return terminals.Select(index => new Request(this, index));
+            if (Iteration is { } loop)
+                _loopSupplierPrefixes = Plan.LoopSupplierPrefixes(loop, token);
 
             return terminals.SelectMany(Steps).OrderBy(request =>
             {
@@ -1350,13 +1370,14 @@ internal sealed partial class WorkflowEvaluation
                     foreach (var order in templateOrders)
                         if (!(request.Priority <= order))
                             yield return request with { ArrivalPrefix = order, TemplatePrefix = true };
-                // Watch may visit the Files producer as an independent root. Give earlier
-                // scalar suppliers their own slots, without advancing the consumer itself.
-                if (watchPrefixes && request.Priority is { } priority && data.Child is null && data.Node.Kind != BranchNode.Id &&
-                    !data.Definition.MergeInactiveSelections &&
+                if (LoopSupplierOrders(index) is { } loopOrders)
+                    foreach (var order in loopOrders)
+                        yield return request with { ArrivalPrefix = order };
+                // In Watch, an early scalar supplier may not be visited as a root.
+                if (Iteration is null && EventNodes is not null && RunQueueSchedule.CanSplitSuppliers(data.Node, data.Definition) &&
                     data.Inputs.Any(port => port.Type.IsFileFlow() && Source(index, port.Id) is not null))
                     foreach (var earlier in data.Inputs.Where(port => !port.Type.IsFileFlow())
-                        .Select(port => Source(index, port.Id)?.Priority).OfType<int>().Where(order => order < priority).Distinct())
+                        .Select(port => Source(index, port.Id)?.Priority).OfType<int>().Where(order => !(request.Priority <= order)).Distinct())
                         yield return request with { ArrivalPrefix = earlier };
                 yield return request;
             }

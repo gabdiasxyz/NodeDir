@@ -65,7 +65,7 @@ internal static class ProjectCommands
 
     private static string ReadInput()
     {
-        const int maxBytes = 16 * 1024 * 1024;
+        const int maxBytes = ProjectFile.MaxDocumentBytes;
         using var input = Console.OpenStandardInput();
         using var data = new MemoryStream();
         var buffer = new byte[8192];

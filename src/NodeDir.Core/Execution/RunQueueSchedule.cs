@@ -7,7 +7,11 @@ internal static class RunQueueSchedule
     internal sealed record Schedule(int[] Roots, int?[] Priorities, int[] OuterRoots, int?[] OuterPriorities,
         Dictionary<int, HashSet<int>> TemplatePrefixes);
 
-    public static Schedule? Plan(GraphData graph, CancellationToken token, bool conditional, LoopScope[] loops,
+    // Routing and scope boundaries keep their specialized activation and demand rules.
+    internal static bool CanSplitSuppliers(SavedNode node, NodeDefinition definition) => node.Network is null &&
+        node.Kind is not (BranchNode.Id or GraphPorts.Input) && !definition.MergeInactiveSelections;
+
+    public static Schedule? Plan(GraphData graph, CancellationToken token, bool conditional, bool watchEvent, LoopScope[] loops,
         IReadOnlySet<string>? enclosingWires, HashSet<SavedLink> switchedLinks)
     {
         if (!graph.Nodes.Any(node => node.Kind == RunQueueNode.Id))
@@ -59,6 +63,11 @@ internal static class RunQueueSchedule
         if (!active)
             return null;
 
+        // Only Watch events and loop bodies schedule supplier-only visits.
+        // Ordinary routed demand must still carry scalar order to its terminals.
+        var loopMembers = loops.SelectMany(loop => loop.Members).ToHashSet();
+        var separateFileOrder = incoming.Select((links, index) => links != 0 && (watchEvent || loopMembers.Contains(index)) &&
+            CanSplitSuppliers(graph.Nodes[index], GraphPorts.Describe(graph.Nodes[index]))).ToArray();
         var joins = conditional ? ConditionalJoins(priorityGraph, incoming, token) : null;
         var ready = new Queue<int>(Enumerable.Range(0, count).Where(i => incoming[i] == 0));
         while (ready.TryDequeue(out var node))
@@ -83,7 +92,9 @@ internal static class RunQueueSchedule
         // A loop body is demand-evaluated even without conditional routing. Its
         // scalar terminals must inherit queue orders, independently of the outer Out.
         var demandOrdered = conditional || loops.Length > 0;
-        var priorities = demandOrdered ? ContinueThroughValues(priorityGraph, filePriorities, joins ?? [], [], token) : filePriorities;
+        var priorities = demandOrdered
+            ? ContinueThroughValues(priorityGraph, filePriorities, fileInputs, separateFileOrder, joins ?? [], [], token)
+            : filePriorities;
         var templatePrefixes = BuildTemplatePrefixes();
         var roots = Roots(priorities, demandOrdered);
         if (loops.Length == 0)
@@ -91,7 +102,7 @@ internal static class RunQueueSchedule
 
         // The outer evaluator opens a loop at Out, even when no Result wire leads
         // there. Include body demand in that priority without changing local order.
-        var outerPriorities = ContinueThroughValues(priorityGraph, filePriorities, joins ?? [], loops, token);
+        var outerPriorities = ContinueThroughValues(priorityGraph, filePriorities, fileInputs, separateFileOrder, joins ?? [], loops, token);
         return new(roots, priorities, Roots(outerPriorities, true), outerPriorities, templatePrefixes);
 
         Dictionary<int, HashSet<int>> BuildTemplatePrefixes()
@@ -134,16 +145,19 @@ internal static class RunQueueSchedule
 
     // Conditional evaluation starts at actual consumers, which may end in scalar outputs.
     // Carry priority along those demand paths too. A scalar fan-in may have independent
-    // queues; use the earliest priority, without overriding an explicit file-chain order
-    // or treating that fan-in as a file-branch conflict.
-    private static int?[] ContinueThroughValues(GraphData graph, int?[] filePriorities, HashSet<int> joins,
+    // queues; use the earliest priority without promoting an independently scheduled
+    // Files chain (including one with no marker) or treating that fan-in as a conflict.
+    private static int?[] ContinueThroughValues(GraphData graph, int?[] filePriorities,
+        HashSet<string>[] fileInputs, bool[] separateFileOrder, HashSet<int> joins,
         LoopScope[] loops, CancellationToken token)
     {
         var priorities = filePriorities.ToArray();
         var loopEdges = loops.Where(loop => loop.MayIterate)
-            .SelectMany(loop => loop.Members.Where(member => member != loop.Out).Select(member => (From: member, To: loop.Out)));
-        var edges = graph.Links.Select(link => (link.From, link.To)).Concat(loopEdges).ToArray();
-        var outgoing = edges.ToLookup(link => link.From, link => link.To);
+            .SelectMany(loop => loop.Members.Where(member => member != loop.Out)
+                .Select(member => (From: member, To: loop.Out, CarriesPriority: true)));
+        var edges = graph.Links.Select(link => (link.From, link.To,
+            CarriesPriority: !separateFileOrder[link.To] || fileInputs[link.To].Contains(link.Target))).Concat(loopEdges).ToArray();
+        var outgoing = edges.ToLookup(link => link.From);
         var loopEnds = loops.Select(loop => loop.Out).ToHashSet();
         var countSuppliers = (from loop in loops where loop.HasWiredCount
                               join link in graph.Links.Where(link => link.Target == ForLoopInNode.Iterations) on loop.In equals link.To
@@ -164,11 +178,12 @@ internal static class RunQueueSchedule
             var floor = countFloors?[node];
             if (priorities[node] < floor)
                 priorities[node] = floor;
-            foreach (var next in outgoing[node])
+            foreach (var (_, next, carriesPriority) in outgoing[node])
             {
                 if (floor.HasValue && !(countFloors![next] >= floor))
                     countFloors[next] = floor;
-                if ((filePriorities[next] is null || loopEnds.Contains(next)) && !joins.Contains(next) && priorities[node] is { } priority &&
+                if ((carriesPriority && filePriorities[next] is null || loopEnds.Contains(next)) &&
+                    !joins.Contains(next) && priorities[node] is { } priority &&
                     (priorities[next] is null || priority < priorities[next]))
                     priorities[next] = priority;
                 if (--incoming[next] == 0)

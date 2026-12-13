@@ -659,6 +659,9 @@ public partial class MainWindow
         public void UpdateDirty()
         {
             var dirty = Revision != _savedRevision || Options != _savedOptions;
+            // There is nothing left to autosave once both graph and options match the saved state.
+            if (!dirty)
+                SaveError = null;
             if (Dirty == dirty)
                 return;
             Dirty = dirty;

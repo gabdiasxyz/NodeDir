@@ -99,11 +99,11 @@ internal sealed partial class WorkflowEvaluation
                 [ForEachMetadataNode.Total] = Metadata(TypedValue.Format(total)),
                 [ForEachMetadataNode.Name] = Metadata(name)
             });
-            foreach (var terminal in scope.Terminals)
+            foreach (var request in scope.ScheduleTerminals(scope.Terminals, token))
                 // Out is the required return value, even if it does not itself depend on the arrival.
                 // Independently scheduled body effects need their own live path to the event.
-                if (terminal == loop.Out || outer.EventNodes?.Contains(loop.Out) != true || CanDemandArrivalTerminal(scope, terminal))
-                    yield return new(scope, terminal);
+                if (request.Node == loop.Out || outer.EventNodes?.Contains(loop.Out) != true || CanDemandArrivalTerminal(scope, request.Node))
+                    yield return request;
             Finish(scope);
             foreach (var member in loop.Members)
                 if (member != loop.Out)

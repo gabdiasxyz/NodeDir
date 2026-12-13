@@ -440,6 +440,27 @@ class McpTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), write['revision'].lower())
         self.assertNotEqual(read['revision'], write['revision'])
 
+    def test_cli_and_mcp_authoring_cannot_read_or_replace_a_large_legacy_file(self):
+        self.start()
+        path = self.workspace / 'large.ndir'
+        original = json.dumps({**DOCUMENT, 'metadata': 'x' * (16 * 1024 * 1024)}).encode('utf-8')
+        path.write_bytes(original)
+        revision = hashlib.sha256(original).hexdigest().upper()
+        replacement = json.dumps(DOCUMENT)
+        message = 'may not exceed 16777216 bytes'
+
+        for args, payload in ((('read', path.name), None),
+                              (('write', path.name, '--expected-revision', revision), replacement)):
+            result = self.cli('project', *args, input=payload)
+            self.assertEqual(1, result.returncode, result.stderr)
+            self.assertIn(message, result.stderr)
+
+        for tool, arguments in (('read_project', {'path': path.name}),
+                                ('write_project', {'path': path.name, 'json': replacement, 'expectedRevision': revision})):
+            result = self.call(tool, error=True, **arguments)
+            self.assertIn(message, '\n'.join(item['text'] for item in result['content']))
+        self.assertEqual(original, path.read_bytes())
+
     def test_full_document_edit_and_revision_conflict(self):
         self.start()
         project = self.workspace / 'workflow.ndir'

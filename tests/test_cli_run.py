@@ -1171,6 +1171,23 @@ class ProjectRunTests(unittest.TestCase):
         self.assertEqual(before, json.loads(self.project.read_bytes()))
         self.assertEqual(1, self.run_cli('run', 'My_Copy', env=env).returncode)
 
+    def test_large_legacy_project_can_be_inspected_and_run_by_path_or_alias(self):
+        env = self.startup_environment()
+        nodes, links = self.copy_graph()
+        self.save(nodes, links)
+        self.startup_cli(env, 'alias', self.project, 'legacy')
+        nodes.append(node('variable', 'x' * (16 * 1024 * 1024)))
+        original = self.save(nodes, links, alias='legacy')
+
+        self.assertIn('legacy', self.startup_cli(env, 'alias-list'))
+        for reference in (self.project, 'legacy'):
+            with self.subTest(reference=reference):
+                self.startup_cli(env, 'is-valid', reference)
+                self.startup_cli(env, 'run', reference)
+                self.assertEqual(b'original contents', (self.output / self.original.name).read_bytes())
+                shutil.rmtree(self.output)
+        self.assertEqual(original, self.project.read_bytes())
+
     def test_deleted_project_alias_does_not_run_a_replacement_and_can_be_reused(self):
         env = {**os.environ, 'NODEDIR_CLI_HOME': str(self.root / 'cli-state')}
         before = self.save(*self.copy_graph())

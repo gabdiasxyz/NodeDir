@@ -89,7 +89,7 @@ internal static partial class McpAuthoringGuide
         "Input and Output require port.id, port.label, and port.type. On their own graph, Input emits from 'port' and Output receives at 'port'. A root Input's label defines its CLI parameter name; use set-default and default-value in parameters, not port.parameter. These settings can also receive wires. Use describe_node for type variants.",
         SubnetRules,
         "Use one In, Out, and Metadata card from the same loop family in the same graph with a shared nonempty UUID in loopId. For Each In and Out need the same item type. Loop membership follows wires from In and Metadata until Out; route body results through Out before connecting to consumers outside the body. Loops cannot overlap or nest. See the node:for-loop-in example for a complete wiring.",
-        "Use get_example to retrieve complete JSON, validate_project to check your edited document, and write_project to save it. Structure validation and saving do not run the workflow or test access to workflow operands.");
+        $"Project files read or written through the authoring tools may not exceed {ProjectFile.MaxDocumentBytes} bytes. Use get_example to retrieve complete JSON, validate_project to check your edited document, and write_project to save it. Structure validation and saving do not run the workflow or test access to workflow operands.");
 
 
     private static Stream OpenResource(string name) => typeof(McpAuthoringGuide).Assembly.GetManifestResourceStream(ResourcePrefix + name)

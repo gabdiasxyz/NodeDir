@@ -4,6 +4,46 @@ namespace NodeDir.Tests;
 
 public sealed class RunQueueTests
 {
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void RoutedFanInKeepsEarlyScalarSupplierAheadOfMiddleCopy(bool execute, bool disconnectedWatch)
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-queue-routed-fan-in-");
+        try
+        {
+            foreach (var name in new[] { "early", "middle", "late" })
+                File.WriteAllText(Path.Combine(folder.CreateSubdirectory(name).FullName, "same.txt"), name);
+
+            var graph = new GraphData([
+                Node("goto", "late"), Node("copy", "other"),
+                Node("goto", "early"), Node("run-queue", "-10"), Node("copy", "out"), new("count-files", 0, 0, new()),
+                new("set-attribute", 0, 0, new() { ["attribute"] = "Count", ["type"] = "Number", ["value"] = "0" }),
+                new("branch", 0, 0, new() { ["condition"] = "true" }), Node("goto", "middle"), Node("run-queue", "0"), Node("copy", "out")
+            ], [Files(0, 1), Files(2, 3), Files(3, 4), Files(4, 5), Files(1, 6), new(5, 6, "value", "value"),
+                Files(6, 7), Files(8, 9), Files(9, 10)]);
+            if (disconnectedWatch)
+            {
+                folder.CreateSubdirectory("watch");
+                graph = graph with { Nodes = [.. graph.Nodes, Node("watch-folder", "watch")] };
+            }
+            graph.Validate();
+
+            var results = execute ? WorkflowRunner.Run(graph, folder.FullName, folder.FullName)
+                : WorkflowRunner.Preview(graph, folder.FullName, folder.FullName);
+            var destination = Path.Combine(folder.FullName, "out", "same.txt");
+            if (execute)
+                Assert.Equal("early", File.ReadAllText(destination));
+            else
+                Assert.False(Directory.Exists(Path.GetDirectoryName(destination)));
+            Assert.Equal(new[] { 4, 10 }, EffectOrder(results).Where(index => index is 4 or 10));
+            Assert.Equal(1, results[4].Effect?.Succeeded);
+            Assert.Equal(0, results[10].Effect?.Succeeded);
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
     [Fact]
     public void FanOutInheritsItsQueueAndUsesSavedTerminalOrderForTies()
     {
@@ -315,6 +355,65 @@ public sealed class RunQueueTests
             Assert.Equal(queued ? "early"u8.ToArray() : "late"u8.ToArray(), File.ReadAllBytes(destination));
             foreach (var results in new[] { preview, run })
                 AssertMixedFanIn(loop ? Assert.Single(results[10].Iterations).Nodes : results, queued);
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    public void LoopRunsQueuedScalarSupplierBeforeIndependentMiddleCopy(bool execute, bool observeResult, bool intermediateFanIn)
+    {
+        var folder = Directory.CreateTempSubdirectory("nodedir-loop-queue-");
+        try
+        {
+            foreach (var name in new[] { "early", "middle", "late" })
+                File.WriteAllText(Path.Combine(folder.CreateSubdirectory(name).FullName, "same.txt"), name);
+            var id = Guid.NewGuid();
+            // Anchor the +10 Files supplier inside the loop so its copy order is observable.
+            const int lateInput = 14;
+            var countConsumer = observeResult ? 16 : 15;
+            var graph = new GraphData([
+                Node("goto", "late"), Node("run-queue", "+10"), Node("copy", "other"),
+                Node("goto", "early"), Node("run-queue", "-10"), Node("copy", ""),
+                new("count-files", 0, 0, new()),
+                new("set-attribute", 0, 0, new() { ["attribute"] = "Count", ["type"] = "Number", ["value"] = "0" }),
+                Node("goto", "middle"), Node("run-queue", "0"), Node("copy", ""),
+                new("for-loop-in", 0, 0, new() { ["iterations"] = "1", ["value"] = "out" }, LoopId: id),
+                new("for-loop-metadata", 0, 0, new(), LoopId: id),
+                new("for-loop-out", 0, 0, new(), LoopId: id),
+                new("set-attribute", 0, 0, new() { ["attribute"] = "Loop", ["type"] = "Number", ["value"] = "0" }),
+                .. (observeResult ? new[] { Node("create-folder", "unused") } : []),
+                .. (intermediateFanIn ? new SavedNode[] { new("count-files", 0, 0, new()) } : [])
+            ], [Files(0, lateInput), new(11, lateInput, "item", "attribute"), Files(lateInput, 1),
+                Files(1, 2), Files(3, 4), Files(4, 5), Files(5, 6), Files(2, 7),
+                new(6, 7, "value", "value"), Files(8, 9), Files(9, 10),
+                new(11, 5, "item", "value"), new(11, 10, "item", "value"), new(11, 7, "item", "attribute"),
+                new(11, 13, "item", "result"),
+                .. (observeResult ? new[] { new SavedLink(13, 15, "result", "value") } : []),
+                .. (intermediateFanIn ? new[] { Files(7, countConsumer) } : [])]);
+            graph.Validate();
+            var results = execute ? WorkflowRunner.Run(graph, folder.FullName, folder.FullName)
+                : WorkflowRunner.Preview(graph, folder.FullName, folder.FullName);
+            var body = Assert.Single(results[13].Iterations).Nodes;
+            var destination = Path.Combine(folder.FullName, "out", "same.txt");
+
+            if (execute)
+                Assert.Equal("early", File.ReadAllText(destination));
+            else
+                Assert.False(Directory.Exists(Path.GetDirectoryName(destination)));
+            Assert.Equal(new[] { 5, 10, 2 }, EffectOrder(body));
+            Assert.Equal(1, body[5].Effect!.Succeeded);
+            Assert.Equal(0, body[10].Effect!.Succeeded);
+            Assert.Equal("1", body[6].Scalar);
+            if (intermediateFanIn)
+                Assert.Equal("1", body[countConsumer].Scalar);
         }
         finally { folder.Delete(recursive: true); }
     }

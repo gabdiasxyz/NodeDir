@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Threading;
@@ -363,6 +364,88 @@ public sealed class ProjectTests
     });
 
     [Fact]
+    public Task OversizedProjectSaveReportsTheLimitAndKeepsUnsavedChanges() => RunOnSta(() =>
+    {
+        var fixture = Directory.CreateTempSubdirectory("oversized-project-save-");
+        var path = Path.Combine(fixture.FullName, "Large.ndir");
+        var window = CreateProjectTestWindow(fixture);
+        try
+        {
+            var graph = new WorkflowGraph();
+            graph.Add("variable");
+            ProjectFile.Save(path, graph, new(Autosave: true, AutomaticPreview: false));
+            var original = File.ReadAllBytes(path);
+            window.OpenProject(path);
+            var tab = Assert.IsType<ListBox>(window.FindName("ProjectTabs")).SelectedItem;
+            var field = Assert.Single(CurrentCanvas(window).Nodes).Fields.Single(field => field.Definition.Id == "value");
+            var largeLiteral = new string('x', 16 * 1024 * 1024);
+            field.Value = largeLiteral;
+            InvokeProjectAction(window, "GraphEdited");
+
+            ClickMenu(window, "Save");
+            Assert.Contains("may not exceed", Assert.IsType<Run>(window.FindName("ErrorBannerMessage")).Text);
+            InvokeProjectAction(window, "AutosaveDue");
+            var preview = Assert.IsType<TextBlock>(window.FindName("PreviewMessage"));
+            Assert.Contains("Autosave failed", preview.Text);
+            Assert.Contains("may not exceed", preview.Text);
+            Assert.True(Assert.IsType<bool>(tab.GetType().GetProperty("Dirty")!.GetValue(tab)));
+            Assert.Same(largeLiteral, field.Value);
+            Assert.Equal(original, File.ReadAllBytes(path));
+        }
+        finally { CloseProjectTestWindow(window); fixture.Delete(recursive: true); }
+    });
+
+    [Fact]
+    public Task LargeLegacyProjectCanBeOpenedReloadedAndReducedInPlace() => RunOnSta(() =>
+    {
+        var fixture = Directory.CreateTempSubdirectory("legacy-project-recovery-");
+        var path = Path.Combine(fixture.FullName, "Legacy.ndir");
+        var window = CreateProjectTestWindow(fixture);
+        try
+        {
+            var graph = new WorkflowGraph();
+            graph.Add("variable").Fields.Single(field => field.Definition.Id == "value").Value = "fixture-marker";
+            ProjectFile.Save(path, graph, new(AutomaticPreview: false));
+            var template = File.ReadAllText(path).Insert(1, "\"alias\":\"legacy\",");
+            var large = new string('x', 16 * 1024 * 1024);
+            File.WriteAllText(path, template.Replace("fixture-marker", large));
+            window.OpenProject(path);
+            Assert.Equal(large, ValueField().Value);
+
+            var external = large + "y";
+            File.WriteAllText(path, template.Replace("fixture-marker", external));
+            var original = File.ReadAllBytes(path);
+            ClickMenu(window, "Reload");
+            Assert.Equal(external, ValueField().Value);
+
+            Edit(large);
+            ClickMenu(window, "Save");
+            Assert.Contains("may not exceed", Assert.IsType<Run>(window.FindName("ErrorBannerMessage")).Text);
+            var tab = Assert.IsType<ListBox>(window.FindName("ProjectTabs")).SelectedItem;
+            var dirty = tab.GetType().GetProperty("Dirty")!;
+            Assert.Equal(true, dirty.GetValue(tab));
+            Assert.Equal(original, File.ReadAllBytes(path));
+
+            Edit("recovered");
+            ClickMenu(window, "Save");
+            Assert.Equal(false, dirty.GetValue(tab));
+            Assert.InRange(new FileInfo(path).Length, 1, 16 * 1024 * 1024);
+            using var saved = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(path));
+            Assert.Equal("legacy", saved.RootElement.GetProperty("alias").GetString());
+            Assert.Equal("recovered", Assert.Single(ProjectFile.Load(path).Graph.Nodes)
+                .Fields.Single(field => field.Definition.Id == "value").Value);
+
+            NodeField ValueField() => Assert.Single(CurrentCanvas(window).Nodes).Fields.Single(field => field.Definition.Id == "value");
+            void Edit(string value)
+            {
+                ValueField().Value = value;
+                InvokeProjectAction(window, "GraphEdited");
+            }
+        }
+        finally { CloseProjectTestWindow(window); fixture.Delete(recursive: true); }
+    });
+
+    [Fact]
     public Task AutosaveDoesNotReplaceAnExportAfterItsStandaloneInterfaceIsRemoved() => RunOnSta(() =>
     {
         var fixture = Directory.CreateTempSubdirectory("invalidated-subnet-export-");
@@ -383,6 +466,82 @@ public sealed class ProjectTests
             var tab = Assert.IsType<ListBox>(window.FindName("ProjectTabs")).SelectedItem;
             Assert.Contains("A subnet export must contain a single standalone subnet.",
                 Assert.IsType<string>(tab.GetType().GetProperty("SaveError")!.GetValue(tab)));
+        }
+        finally { CloseProjectTestWindow(window); fixture.Delete(recursive: true); }
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task UndoClearsAutosaveFailureOnlyWhenTheProjectIsClean(bool unsavedOptions) => RunOnSta(() =>
+    {
+        var fixture = Directory.CreateTempSubdirectory("undo-autosave-");
+        var path = Path.Combine(fixture.FullName, "Original.ndir");
+        var window = CreateProjectTestWindow(fixture);
+        try
+        {
+            var graph = new WorkflowGraph();
+            graph.Add("variable");
+            ProjectFile.Save(path, graph, new(Autosave: true, AutomaticPreview: false));
+            var original = File.ReadAllBytes(path);
+            window.OpenProject(path);
+            var tabs = Assert.IsType<ListBox>(window.FindName("ProjectTabs"));
+            var tab = tabs.SelectedItem;
+            var title = tab.GetType().GetProperty("Title")!;
+            var preview = Assert.IsType<TextBlock>(window.FindName("PreviewMessage"));
+            var timer = Assert.IsType<DispatcherTimer>(typeof(MainWindow).GetField("_autosave",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(window));
+            timer.Interval = TimeSpan.FromMilliseconds(25);
+
+            using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                Edit("first");
+                Edit("second");
+                Assert.True(timer.IsEnabled);
+                PumpUntil(() => !timer.IsEnabled, TimeSpan.FromSeconds(3));
+            }
+            Assert.Contains("Autosave failed", preview.Text);
+            ClickMenu(window, "Undo");
+            Assert.Equal("first", ValueField().Value);
+            Assert.Equal("Original *", title.GetValue(tab));
+            Assert.Contains("Autosave failed", preview.Text);
+
+            var autoPreview = Assert.IsType<ToggleButton>(window.FindName("AutomaticPreviewToggle"));
+            if (unsavedOptions)
+                SetAutoPreview(true);
+            ClickMenu(window, "Undo");
+            if (unsavedOptions)
+            {
+                Assert.Equal("Original *", title.GetValue(tab));
+                Assert.Contains("Autosave failed", preview.Text);
+                SetAutoPreview(false);
+            }
+            Assert.Equal("Original", title.GetValue(tab));
+            Assert.Equal(original, File.ReadAllBytes(path));
+            Assert.DoesNotContain("Autosave failed", preview.Text);
+            ClickMenu(window, "New");
+            tabs.SelectedItem = tab;
+            Assert.DoesNotContain("Autosave failed", preview.Text);
+
+            ClickMenu(window, "Redo");
+            Assert.Equal("Original *", title.GetValue(tab));
+            Assert.DoesNotContain("Autosave failed", preview.Text);
+            ClickMenu(window, "Save");
+            Assert.Equal("Original", title.GetValue(tab));
+            Assert.Equal("first", Assert.Single(ProjectFile.Load(path).Graph.Nodes).Fields.Single(field => field.Definition.Id == "value").Value);
+
+            void SetAutoPreview(bool enabled)
+            {
+                autoPreview.IsChecked = enabled;
+                autoPreview.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, autoPreview));
+            }
+
+            NodeField ValueField() => Assert.Single(CurrentCanvas(window).Nodes).Fields.Single(field => field.Definition.Id == "value");
+            void Edit(string value)
+            {
+                ValueField().Value = value;
+                InvokeProjectAction(window, "GraphEdited");
+            }
         }
         finally { CloseProjectTestWindow(window); fixture.Delete(recursive: true); }
     });

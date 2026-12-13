@@ -41,10 +41,13 @@ public sealed class WatchWorkflowTests : IDisposable
     }
 
     [Theory]
-    [InlineData(null)] // Eager Preview and Run are the ordering control.
-    [InlineData(-1)]
-    [InlineData(1)]
-    public async Task EarlyValueSupplierDoesNotAdvanceLaterFilesAtWatchFanIn(int? pollSeconds)
+    [InlineData(null, true)] // Eager Preview and Run are the ordering control.
+    [InlineData(-1, true)]
+    [InlineData(1, true)]
+    [InlineData(null, false)]
+    [InlineData(-1, false)]
+    [InlineData(1, false)]
+    public async Task EarlyValueSupplierDoesNotAdvanceLaterFilesAtWatchFanIn(int? pollSeconds, bool explicitLateQueue)
     {
         foreach (var folder in new[] { "inbox", "static", "count-source" })
             Directory.CreateDirectory(PathFor(folder));
@@ -59,13 +62,14 @@ public sealed class WatchWorkflowTests : IDisposable
             Node("goto", "count-source"), Node("run-queue", "-10"), Node("copy", "count-out"), new("count-files", 0, 0, new()),
             CountAttribute(), Node("run-queue", "0"), Node("copy", "out"), Node("goto", "static"),
             new("count-files", 0, 0, new()), CountAttribute()
-        ], [Files(0, 1), Files(1, 2), Files(3, 4), Files(4, 5), Files(5, 6), Files(2, 7), new(6, 7, "value", "value"),
+        ], [.. (explicitLateQueue ? new[] { Files(0, 1), Files(1, 2) } : new[] { Files(0, 2) }),
+            Files(3, 4), Files(4, 5), Files(5, 6), Files(2, 7), new(6, 7, "value", "value"),
             Files(10, 8), Files(8, 9), Files(0, 11), Files(9, 12), new(11, 12, "value", "value") ]);
         if (pollSeconds is not null)
             graph.Nodes[0].Parameters["new-files-only"] = "true";
 
         var preview = WorkflowRunner.Preview(graph, _root, _root, watchPlaceholders: "");
-        Assert.False(File.Exists(destination));
+        Assert.False(Directory.Exists(PathFor("out")));
         Assert.False(Directory.Exists(PathFor("count-out")));
         IReadOnlyDictionary<int, NodeResult> run;
         if (pollSeconds is null)
@@ -87,6 +91,7 @@ public sealed class WatchWorkflowTests : IDisposable
         Assert.Equal("late"u8.ToArray(), File.ReadAllBytes(arrival));
         foreach (var results in new[] { preview, run })
         {
+            Assert.Equal(new[] { 5, 9, 2 }, results.Where(pair => pair.Value.Effect is not null).Select(pair => pair.Key));
             Assert.Equal(0, results[2].Effect?.Succeeded);
             Assert.Equal(1, results[5].Effect?.Succeeded);
             Assert.Equal("1", results[6].Scalar);
