@@ -138,12 +138,14 @@ public partial class MainWindow
         if (NodeMatches is null || NodeSearch is null)
             return;
         var terms = NodeSearch.Text.Split(' ', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        NoNodeMatches.Visibility = Visibility.Collapsed;
         if (terms.Length > 0)
         {
-            NodeMatches.ItemsSource = NodePaletteCatalog.Nodes.Where(node => terms.All(term =>
-                node.Name.Contains(term, StringComparison.OrdinalIgnoreCase) ||
-                node.Description.Contains(term, StringComparison.OrdinalIgnoreCase))).ToArray();
-            NodeMatches.SelectedIndex = NodeMatches.Items.Count == 0 ? -1 : 0;
+            NodeMatches.ItemsSource = NodePaletteCatalog.Search(terms);
+            if (NodeMatches.HasItems)
+                NodeMatches.SelectedIndex = 0;
+            else
+                NoNodeMatches.Visibility = Visibility.Visible;
         }
         else if (_paletteFolder is { } folder)
         {
@@ -154,7 +156,7 @@ public partial class MainWindow
         }
         else
         {
-            NodeMatches.ItemsSource = NodePaletteCatalog.Folders.ToArray();
+            NodeMatches.ItemsSource = NodePaletteCatalog.Folders;
             NodeMatches.SelectedIndex = returnTo is null ? 0 : NodeMatches.Items.IndexOf(returnTo);
         }
         if (NodeMatches.SelectedItem is { } selected)

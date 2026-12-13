@@ -52,6 +52,35 @@ internal static class NodePaletteCatalog
         Folder("Subnet", GraphPorts.Input, GraphPorts.Output),
     ];
 
+    internal static NodeDefinition[] Search(string[] terms)
+    {
+        const StringComparison comparison = StringComparison.OrdinalIgnoreCase;
+        var phrase = string.Join(' ', terms);
+        var matches = new List<(NodeDefinition Node, int Rank)>();
+        foreach (var node in Nodes)
+        {
+            var rank = MatchRank(node);
+            if (rank >= 0)
+                matches.Add((node, rank));
+        }
+        // Stable ordering keeps the catalog's order within each tier.
+        return matches.OrderBy(match => match.Rank).Select(match => match.Node).ToArray();
+
+        int MatchRank(NodeDefinition node)
+        {
+            if (node.Name.Equals(phrase, comparison)) return 0;
+            if (node.Name.StartsWith(phrase, comparison)) return 1;
+            var nameOnly = true;
+            foreach (var term in terms)
+            {
+                if (node.Name.Contains(term, comparison)) continue;
+                if (!node.Description.Contains(term, comparison)) return -1;
+                nameOnly = false;
+            }
+            return nameOnly ? 2 : 3;
+        }
+    }
+
     private static PaletteFolder Folder(string name, params string[] ids) => new(name, ids.Select(id => ById[id]).ToArray());
     private static PaletteFolder MediaFolder(string name, params string[] ids) => Folder(name, ids.Select(id => "template:" + id).ToArray());
 }

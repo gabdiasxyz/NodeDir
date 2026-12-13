@@ -734,6 +734,8 @@
                                     </ControlTemplate>
                                 </TextBox.Template>
                             </TextBox>
+                            <TextBlock x:Name="NoNodeMatches" Text="No matches. Press Esc to clear." Margin="6,4"
+                                       Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Visibility="Collapsed" />
                             <ListBox x:Name="NodeMatches" MaxHeight="235" BorderThickness="0" Background="Transparent" Focusable="False"
                                      UseLayoutRounding="True" SnapsToDevicePixels="True" AutomationProperties.Name="Node palette entries">
                                 <ListBox.ItemContainerStyle>

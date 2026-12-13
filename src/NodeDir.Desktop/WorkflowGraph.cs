@@ -8,6 +8,7 @@ public sealed partial class WorkflowGraph
 {
     private readonly ObservableCollection<NodeCard> _nodes = [];
     private readonly ObservableCollection<NodeLink> _links = [];
+    private readonly Dictionary<NodePort, NodeLink> _incoming = [];
     public ReadOnlyObservableCollection<NodeCard> Nodes { get; }
     public ReadOnlyObservableCollection<NodeLink> Links { get; }
     internal event EventHandler<NodeField?>? SettingChanging;
@@ -50,8 +51,11 @@ public sealed partial class WorkflowGraph
         {
             if (node == to.Node)
                 return false;
-            if (visited.Add(node))
-                foreach (var link in _links.Where(link => link.To.Node == node))
+            if (!visited.Add(node))
+                continue;
+            var inputs = node.Inputs;
+            for (var i = 0; i < inputs.Count; i++)
+                if (Incoming(inputs[i]) is { } link)
                     pending.Push(link.From.Node);
         }
 
@@ -80,7 +84,7 @@ public sealed partial class WorkflowGraph
         var (from, to) = first.IsOutput ? (first, second) : (second, first);
         var previous = Incoming(to);
         if (previous is not null)
-            _links.Remove(previous);
+            RemoveLink(previous, replacing: true);
         var link = new NodeLink(from, to);
         AddLink(link);
         if (validateScope && FeedsInferredPort(link))
@@ -98,16 +102,20 @@ public sealed partial class WorkflowGraph
         return true;
     }
 
-    private bool RemoveLink(NodeLink link)
+    private bool RemoveLink(NodeLink link, bool replacing = false)
     {
-        if (!_links.Remove(link))
+        if (Incoming(link.To) != link)
             return false;
-        link.To.SetConnected(false);
+        _incoming.Remove(link.To);
+        _links.Remove(link);
+        if (!replacing)
+            link.To.SetConnected(false);
         return true;
     }
 
     private void AddLink(NodeLink link)
     {
+        _incoming.Add(link.To, link);
         _links.Add(link);
         link.To.SetConnected(true);
     }
@@ -170,7 +178,7 @@ public sealed partial class WorkflowGraph
             child.ParentNetwork = null;
     }
 
-    private NodeLink? Incoming(NodePort port) => _links.FirstOrDefault(link => link.To == port);
+    private NodeLink? Incoming(NodePort port) => _incoming.GetValueOrDefault(port);
 
     private bool RemoveLinks(Func<NodeLink, bool> matches)
     {
