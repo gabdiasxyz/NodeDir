@@ -4,10 +4,4 @@
     <Project Path="src/NodeDir.Core/NodeDir.Core.csproj" />
     <Project Path="src/NodeDir.Desktop/NodeDir.Desktop.csproj" />
   </Folder>
-  <Folder Name="/tests/">
-    <Project Path="tests/NodeDir.Desktop.Tests/NodeDir.Desktop.Tests.csproj" />
-    <Project Path="tests/NodeDir.RunToolFixture/NodeDir.RunToolFixture.csproj" />
-    <Project Path="tests/NodeDir.RunToolTreeFixture/NodeDir.RunToolTreeFixture.csproj" />
-    <Project Path="tests/NodeDir.Tests/NodeDir.Tests.csproj" />
-  </Folder>
 </Solution>

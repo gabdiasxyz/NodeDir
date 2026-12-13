@@ -10,7 +10,8 @@
     <Resource Include="Assets\NodeDir.ico" />
     <EmbeddedResource Include="Assets\NodeDir.ico" Link="Documentation\nodedir.ico"
                       LogicalName="NodeDir.Documentation.Site/nodedir.ico" />
-    <EmbeddedResource Include="Documentation\site\**\*.html;Documentation\site\**\*.css;Documentation\site\**\*.js;Documentation\site\**\*.json;Documentation\site\**\*.gif"
+    <Compile Include="..\..\docs\*.cs" Link="Documentation\%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\..\docs\site\**\*.html;..\..\docs\site\**\*.css;..\..\docs\site\**\*.js;..\..\docs\site\**\*.json;..\..\docs\site\**\*.gif"
                       LogicalName="NodeDir.Documentation.Site/%(RecursiveDir)%(Filename)%(Extension)" />
     <EmbeddedResource Include="..\NodeDir.Cli\examples-mcp\nodes.json;..\NodeDir.Cli\examples-mcp\for-each-group.ndir;..\NodeDir.Cli\examples-mcp\typed.ndir"
                       Link="Documentation\Examples\%(Filename)%(Extension)" LogicalName="NodeDir.Documentation.Examples.%(Filename)%(Extension)" />

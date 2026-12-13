@@ -1,7 +1,7 @@
 """Generate the illustrated fixture GIFs with Python 3.10+, Pillow and .NET SDK.
 
     python -m pip install 'Pillow>=10.1'
-    python src/NodeDir.Desktop/Documentation/tools/render_node_motion.py [copy ...]
+    python docs/tools/render_node_motion.py [copy ...]
 
 No workflow is evaluated. Storyboards summarize the bundled examples;
 [[kind.parameter]] interpolates saved settings directly from the fixture.
@@ -18,10 +18,10 @@ from xml.sax.saxutils import escape
 
 from PIL import Image, ImageColor, ImageDraw, ImageFont
 
-ROOT = Path(__file__).resolve().parents[4]
+ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = ROOT / 'src/NodeDir.Cli/examples-mcp/nodes.json'
 GROUP_EXAMPLE = ROOT / 'src/NodeDir.Cli/examples-mcp/for-each-group.ndir'
-OUTPUT = ROOT / 'src/NodeDir.Desktop/Documentation/site/motion'
+OUTPUT = ROOT / 'docs/site/motion'
 WIDTH, PANEL = 860, 383
 BG, CANVAS, SURFACE = '#161616', '#121212', '#1c1c1c'
 LINE, TEXT, MUTED = '#454545', '#f0f0f0', '#b4b4b4'

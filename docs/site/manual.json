@@ -451,8 +451,7 @@
           ],
           "sources": [
             "src/NodeDir.Core/Execution/NativeExpression.cs",
-            "src/NodeDir.Core/Execution/ParameterReferences.cs",
-            "tests/NodeDir.Tests/SequenceTests.cs"
+            "src/NodeDir.Core/Execution/ParameterReferences.cs"
           ],
           "notes": [
             "Each expression is limited to 4,096 source characters, 32 nesting levels, 256 syntax nodes, and 512 source fragments.",
@@ -488,9 +487,7 @@
           ],
           "sources": [
             "src/NodeDir.Core/Execution/ParameterReferences.cs",
-            "src/NodeDir.Core/Execution/ExpressionReferences.cs",
-            "tests/NodeDir.Tests/SequenceTests.cs",
-            "tests/NodeDir.Tests/PromotedExpressionTests.cs"
+            "src/NodeDir.Core/Execution/ExpressionReferences.cs"
           ]
         }
       ]
@@ -516,9 +513,7 @@
           ],
           "sources": [
             "src/NodeDir.Core/Nodes/compare.cs",
-            "src/NodeDir.Core/Nodes/split.cs",
-            "tests/NodeDir.Tests/AttributeTests.cs",
-            "tests/NodeDir.Tests/ValueTests.cs"
+            "src/NodeDir.Core/Nodes/split.cs"
           ]
         }
       ]
@@ -556,8 +551,7 @@
             }
           ],
           "sources": [
-            "src/NodeDir.Core/Nodes/regex.cs",
-            "tests/NodeDir.Tests/ValueTests.cs"
+            "src/NodeDir.Core/Nodes/regex.cs"
           ],
           "notes": [
             "Type one backslash in the Desktop Pattern field. In raw `.ndir` JSON, escape that backslash with another backslash. NodeDir does not regex-escape inserted references.",
@@ -592,8 +586,7 @@
           ],
           "sources": [
             "src/NodeDir.Core/Nodes/regex.cs",
-            "src/NodeDir.Core/Nodes/regex-match.cs",
-            "tests/NodeDir.Tests/ValueTests.cs"
+            "src/NodeDir.Core/Nodes/regex-match.cs"
           ]
         }
       ]
@@ -630,9 +623,7 @@
           ],
           "sources": [
             "src/NodeDir.Core/Nodes/regex-replace.cs",
-            "src/NodeDir.Core/Nodes/rename.cs",
-            "tests/NodeDir.Tests/FileRenameTests.cs",
-            "tests/NodeDir.Tests/PromotedExpressionTests.cs"
+            "src/NodeDir.Core/Nodes/rename.cs"
           ]
         }
       ]
@@ -663,8 +654,7 @@
           ],
           "sources": [
             "src/NodeDir.Core/Nodes/read-property.cs",
-            "src/NodeDir.Core/Execution/PlaceholderFile.cs",
-            "tests/NodeDir.Tests/AttributeTests.cs"
+            "src/NodeDir.Core/Execution/PlaceholderFile.cs"
           ]
         }
       ]
@@ -696,8 +686,7 @@
           "sources": [
             "src/NodeDir.Core/Execution/ValueOperation.cs",
             "src/NodeDir.Core/Nodes/attribute-to-value.cs",
-            "src/NodeDir.Core/Nodes/set-attribute.cs",
-            "tests/NodeDir.Tests/AttributeTests.cs"
+            "src/NodeDir.Core/Nodes/set-attribute.cs"
           ]
         }
       ]
@@ -722,8 +711,7 @@
           ],
           "sources": [
             "src/NodeDir.Core/Nodes/build-path.cs",
-            "src/NodeDir.Core/Projects/ProjectPaths.cs",
-            "tests/NodeDir.Tests/PromotedExpressionTests.cs"
+            "src/NodeDir.Core/Projects/ProjectPaths.cs"
           ]
         }
       ]
