@@ -4,7 +4,7 @@ namespace NodeDir.Desktop;
 
 public partial class App : Application
 {
-    internal const string ProductVersion = "0.0.082";
+    internal const string ProductVersion = "0.0.083";
 
     protected override void OnStartup(StartupEventArgs e)
     {

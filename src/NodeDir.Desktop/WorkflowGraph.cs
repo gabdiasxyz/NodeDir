@@ -33,9 +33,7 @@ public sealed partial class WorkflowGraph
         return AddSaved(new(kind, location.X, location.Y, parameters), default);
     }
 
-    public bool CanConnect(NodePort first, NodePort second) => CanConnect(first, second, validateScope: true);
-
-    private bool CanConnect(NodePort first, NodePort second, bool validateScope)
+    public bool CanConnect(NodePort first, NodePort second)
     {
         if (first is null || second is null)
             return false;
@@ -61,7 +59,7 @@ public sealed partial class WorkflowGraph
 
         if (Incoming(to)?.From == from)
             return false;
-        if (!validateScope || !_nodes.Any(node => node.LoopId.HasValue))
+        if (!_nodes.Any(node => node.LoopId.HasValue))
             return true;
         var data = this.CaptureData();
         var target = _nodes.IndexOf(to.Node);
@@ -75,11 +73,9 @@ public sealed partial class WorkflowGraph
         catch (InvalidDataException) { return false; }
     }
 
-    public bool Connect(NodePort first, NodePort second) => Connect(first, second, validateScope: true);
-
-    internal bool Connect(NodePort first, NodePort second, bool validateScope)
+    public bool Connect(NodePort first, NodePort second)
     {
-        if (!CanConnect(first, second, validateScope))
+        if (!CanConnect(first, second))
             return false;
         var (from, to) = first.IsOutput ? (first, second) : (second, first);
         var previous = Incoming(to);
@@ -87,7 +83,7 @@ public sealed partial class WorkflowGraph
             RemoveLink(previous, replacing: true);
         var link = new NodeLink(from, to);
         AddLink(link);
-        if (validateScope && FeedsInferredPort(link))
+        if (FeedsInferredPort(link))
             RefreshInferredPortTypes();
         return true;
     }
@@ -118,6 +114,26 @@ public sealed partial class WorkflowGraph
         _incoming.Add(link.To, link);
         _links.Add(link);
         link.To.SetConnected(true);
+    }
+
+    internal NodeCard[] InsertSnapshot(GraphData data, Vector offset)
+    {
+        // Validate once, not once per wire. Stage in isolation so a bad port cannot partially edit the canvas.
+        if (!data.HasAcyclicTopology())
+            throw new InvalidOperationException("Invalid or cyclic project connections.");
+        var staged = new WorkflowGraph { Depth = Depth };
+        foreach (var saved in data.Nodes)
+            staged.AddSaved(saved, offset);
+        staged.ApplyInferredPortTypes(data);
+        foreach (var wire in data.Links)
+        {
+            var from = staged._nodes[wire.From].OutputPort(wire.Source);
+            var to = staged._nodes[wire.To].InputPort(wire.Target);
+            if (from is null || to is null || !to.AcceptsSource(from) || staged.Incoming(to) is not null)
+                throw new InvalidOperationException("Could not attach a validated project connection.");
+            staged.AddLink(new(from, to));
+        }
+        return Import(staged);
     }
 
     internal NodeCard[] Import(WorkflowGraph staged)

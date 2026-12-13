@@ -65,8 +65,6 @@ public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
         var inputs = Nodes.Select((node, index) => GraphPorts.Inputs(node, loopTypes.GetValueOrDefault(index, PortType.String)).ToDictionary(port => port.Id)).ToArray();
         var outputs = Nodes.Select((node, index) => GraphPorts.Outputs(node, loopTypes.GetValueOrDefault(index, PortType.String)).ToDictionary(port => port.Id)).ToArray();
         var targets = new HashSet<(int, string)>();
-        var dependents = Nodes.Select(_ => new List<int>()).ToArray();
-        var dependencies = new int[Nodes.Length];
         for (var index = 0; index < Links.Length; index++)
         {
             var link = Links[index];
@@ -88,27 +86,46 @@ public sealed record GraphData(SavedNode[] Nodes, SavedLink[] Links)
                 throw InvalidLink($"source '{source.Id}' ({source.Type}) on {Endpoint(link.From)} is incompatible with target '{target.Id}' ({target.Type}) on {Endpoint(link.To)}.");
             if (!targets.Add((link.To, link.Target)))
                 throw InvalidLink($"target '{target.Id}' on {Endpoint(link.To)} already has a connection.");
-            dependents[link.From].Add(link.To);
-            dependencies[link.To]++;
 
             string Endpoint(int nodeIndex) => $"nodes[{nodeIndex}] ({Nodes[nodeIndex].Kind})";
             InvalidDataException InvalidLink(string reason) => new($"The project contains an invalid connection at {path}.links[{index}]: {reason}");
         }
 
-        // Validate the entire graph before executing any node, including independent branches.
-        var ready = new Queue<int>(Enumerable.Range(0, Nodes.Length).Where(i => dependencies[i] == 0));
+        if (!HasAcyclicTopology())
+            throw new InvalidDataException($"The project contains a connection cycle in {path}.");
+        if (Nodes.Any(node => node.LoopId.HasValue))
+            LoopScopes.Analyze(this);
+    }
+
+    // History can contain unfinished literals. Check the entire topology without validating settings.
+    internal bool HasAcyclicTopology()
+    {
+        if (Links.Length == 0) return true;
+        var dependents = new List<int>?[Nodes.Length];
+        var dependencies = new int[Nodes.Length];
+        foreach (var link in Links)
+        {
+            if (link is null || link.MissingEndpoint is not null ||
+                (uint)link.From >= Nodes.Length || (uint)link.To >= Nodes.Length)
+                return false;
+            (dependents[link.From] ??= []).Add(link.To);
+            dependencies[link.To]++;
+        }
+
+        var ready = new Queue<int>();
+        for (var i = 0; i < dependencies.Length; i++)
+            if (dependencies[i] == 0)
+                ready.Enqueue(i);
         var visited = 0;
         while (ready.TryDequeue(out var node))
         {
             visited++;
-            foreach (var dependent in dependents[node])
+            if (dependents[node] is not { } children) continue;
+            foreach (var dependent in children)
                 if (--dependencies[dependent] == 0)
                     ready.Enqueue(dependent);
         }
-        if (visited != Nodes.Length)
-            throw new InvalidDataException($"The project contains a connection cycle in {path}.");
-        if (Nodes.Any(node => node.LoopId.HasValue))
-            LoopScopes.Analyze(this);
+        return visited == Nodes.Length;
     }
 
     private void ValidateNodes(int depth, string path)

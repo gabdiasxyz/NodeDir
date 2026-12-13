@@ -95,14 +95,6 @@ internal static class GraphPresentation
         return links.ToArray();
     }
 
-    public static NodeCard[] Insert(this GraphData data, WorkflowGraph graph, Vector offset)
-    {
-        var staged = new WorkflowGraph { Depth = graph.Depth };
-        var inserted = data.Nodes.Select(saved => staged.AddSaved(saved, offset)).ToArray();
-        staged.ApplyInferredPortTypes(data);
-        foreach (var link in data.Links)
-            if (!staged.Connect(inserted[link.From].OutputPort(link.Source)!, inserted[link.To].InputPort(link.Target)!, validateScope: false))
-                throw new InvalidOperationException("Could not attach a validated project connection.");
-        return graph.Import(staged);
-    }
+    public static NodeCard[] Insert(this GraphData data, WorkflowGraph graph, Vector offset) =>
+        graph.InsertSnapshot(data, offset);
 }
