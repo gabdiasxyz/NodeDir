@@ -13,6 +13,7 @@ public partial class MainWindow
         {
             _watchFolderPlaceholderPreferences = candidate;
             VisualSchemeResources.Apply(this, candidate.VisualScheme ?? VisualScheme.Dark);
+            _documentationHost?.UpdateTheme(DocumentationTheme.Capture(this));
             RefreshTerminalTypography();
         }
 

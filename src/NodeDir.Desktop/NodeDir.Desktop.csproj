@@ -8,6 +8,12 @@
     <PackageReference Include="Nodify" Version="7.3.0" />
     <InternalsVisibleTo Include="NodeDir.Desktop.Tests" />
     <Resource Include="Assets\NodeDir.ico" />
+    <EmbeddedResource Include="Assets\NodeDir.ico" Link="Documentation\nodedir.ico"
+                      LogicalName="NodeDir.Documentation.Site/nodedir.ico" />
+    <EmbeddedResource Include="Documentation\site\**\*.html;Documentation\site\**\*.css;Documentation\site\**\*.js;Documentation\site\**\*.json;Documentation\site\**\*.gif"
+                      LogicalName="NodeDir.Documentation.Site/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\NodeDir.Cli\examples-mcp\nodes.json;..\NodeDir.Cli\examples-mcp\for-each-group.ndir;..\NodeDir.Cli\examples-mcp\typed.ndir"
+                      Link="Documentation\Examples\%(Filename)%(Extension)" LogicalName="NodeDir.Documentation.Examples.%(Filename)%(Extension)" />
     <None Include="..\ThirdPartyNotices\*.txt" Link="licenses\%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 

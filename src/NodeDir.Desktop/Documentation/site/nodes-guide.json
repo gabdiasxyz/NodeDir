@@ -1,0 +1,3082 @@
+{
+  "abs": {
+    "overview": "Return the size of a number without its sign.",
+    "details": [
+      "A Number series keeps its file associations. Missing rows stay missing."
+    ],
+    "input": [
+      "`Operand` defaults to the Number `-3.5`.",
+      "No files or folders are needed."
+    ],
+    "output": [
+      "`Result` is the Number `3.5`."
+    ],
+    "walkthrough": [
+      {
+        "node": "Input: Operand",
+        "text": "Sends `-3.5` to Abs → Value."
+      },
+      {
+        "node": "Abs",
+        "text": "Takes the absolute value and sends `3.5` to Result."
+      },
+      {
+        "node": "Output: Result",
+        "text": "Exposes `3.5` as a Number."
+      }
+    ],
+    "notes": []
+  },
+  "add": {
+    "overview": "Add two Numbers or sum corresponding rows of two Number series.",
+    "details": [
+      "A scalar applies to every row of a series. Two series must have the same number of real rows and pair by position, not by filename.",
+      "A missing operand leaves that row missing."
+    ],
+    "input": [
+      "`Operand` defaults to `7`. Add has `5` saved in Right.",
+      "No files or folders are needed."
+    ],
+    "output": [
+      "`Result` is the Number `12`."
+    ],
+    "walkthrough": [
+      {
+        "node": "Input: Operand",
+        "text": "Sends `7` to Add → Left."
+      },
+      {
+        "node": "Add",
+        "text": "Adds the saved Right value `5` and sends `12` to Result."
+      },
+      {
+        "node": "Output: Result",
+        "text": "Exposes the sum `12`."
+      }
+    ],
+    "notes": []
+  },
+  "aggregate": {
+    "overview": "Reduce a series of Numbers to one summary value.",
+    "details": [
+      "Sum is the default. Other modes are Min, Max, Average and Median.",
+      "Missing rows do not count. A series with no numbers errors; a scalar passes through unchanged.",
+      "With two middle values, Median takes their mean."
+    ],
+    "input": [
+      "Beside the `.ndir`, create `example-data/low.json` with `{\"quantity\":3}` and `example-data/high.json` with `{\"quantity\":7}`.",
+      "Select Files already lists `low.json` before `high.json`; Extract JSON Field is set to read `/quantity` as Number `Qty`. Aggregate is set to Average."
+    ],
+    "output": [
+      "`Average Quantity` is the scalar Number `5`. Neither JSON file changes."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Sends the two JSON files, in line order, to Extract JSON Field."
+      },
+      {
+        "node": "Extract JSON Field",
+        "text": "Reads `Qty` as `3`, then `7`, and wires Attribute to Aggregate → Values."
+      },
+      {
+        "node": "Aggregate",
+        "text": "Averages the two Numbers and sends `5` to Average Quantity."
+      },
+      {
+        "node": "Output: Average Quantity",
+        "text": "Exposes the single Number `5`."
+      }
+    ],
+    "notes": []
+  },
+  "and": {
+    "overview": "Return true only when both Boolean operands are true.",
+    "details": [
+      "And computes a value; it does not choose a workflow branch.",
+      "A scalar applies to each series row. Two series pair by position and need equal real-row counts. A missing operand stays missing even if the other is `false`."
+    ],
+    "input": [
+      "`Operand` defaults to `true`. And has `false` saved in Right.",
+      "No files or folders are needed."
+    ],
+    "output": [
+      "`Result` is the Boolean `false`."
+    ],
+    "walkthrough": [
+      {
+        "node": "Input: Operand",
+        "text": "Sends `true` to And → Left."
+      },
+      {
+        "node": "And",
+        "text": "Combines it with the saved Right value `false` and sends `false` to Result."
+      },
+      {
+        "node": "Output: Result",
+        "text": "Exposes the Boolean `false`."
+      }
+    ],
+    "notes": []
+  },
+  "any-true": {
+    "overview": "Reduce a Boolean series to one answer: did any real row pass?",
+    "details": [
+      "A `true` row decides the result even if another row is missing. Without a `true`, a missing real row makes the result undecidable.",
+      "An empty or all-false series returns `false`. A scalar passes through, and Preview samples do not count."
+    ],
+    "input": [
+      "Beside the `.ndir`, create `example-data/low.json` with `{\"quantity\":3}` and `example-data/high.json` with `{\"quantity\":7}`.",
+      "Select Files already lists `low.json` before `high.json`; Extract JSON Field is set to read `/quantity` as Number `Qty`. Compare uses `InputA >= InputB` with Input B set to `5`."
+    ],
+    "output": [
+      "`Any Quantity At Least Five` is the scalar Boolean `true`. Neither JSON file changes."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Sends the ordered JSON file list to Extract JSON Field."
+      },
+      {
+        "node": "Extract JSON Field",
+        "text": "Reads `/quantity` and sends the Number series `3`, `7` to Compare → Input A."
+      },
+      {
+        "node": "Compare",
+        "text": "Tests each value against `5` and sends `false`, `true` to Any True → Value."
+      },
+      {
+        "node": "Any True",
+        "text": "Finds a `true` row and sends the scalar `true` to Any Quantity At Least Five."
+      },
+      {
+        "node": "Output: Any Quantity At Least Five",
+        "text": "Exposes the Boolean `true`."
+      }
+    ],
+    "notes": []
+  },
+  "attribute-to-value": {
+    "overview": "Take one row of an attribute series and return it as a scalar.",
+    "details": [
+      "Accepts per-file String, Number or Boolean and keeps that type. Index starts at `0` and counts real rows only.",
+      "An empty series, an out-of-range index or a missing value at the chosen index produces no scalar. The node does not skip missing values."
+    ],
+    "input": [
+      "Beside the `.ndir`, create `example-data/low.json` with `{\"quantity\":3}` and `example-data/high.json` with `{\"quantity\":7}`.",
+      "Select Files already lists `low.json` before `high.json`; Extract JSON Field is set to read `/quantity` as Number `Qty`. Attribute to Value has Index set to `1`."
+    ],
+    "output": [
+      "`Second Quantity` is the scalar Number `7`, not a one-row series. Neither JSON file changes."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Sends `low.json` first and `high.json` second to Extract JSON Field."
+      },
+      {
+        "node": "Extract JSON Field",
+        "text": "Sends the Number series `3`, `7` from Attribute to Attribute to Value."
+      },
+      {
+        "node": "Attribute to Value",
+        "text": "Reads the zero-based row `1` and sends `7` to Second Quantity."
+      },
+      {
+        "node": "Output: Second Quantity",
+        "text": "Exposes the scalar `7`."
+      }
+    ],
+    "notes": []
+  },
+  "branch": {
+    "overview": "Send a whole file selection or set of file groups down one of two arms.",
+    "details": [
+      "Condition takes one Boolean. The unchosen arm is **inactive**, not an active empty selection.",
+      "Use Split to send different rows down different arms."
+    ],
+    "input": [
+      "Create `example-data/note.txt` beside the `.ndir`; its contents do not matter. Select Files already points to it.",
+      "Branch is set to Files. The wired `Keep Files` input defaults to `true` and takes precedence over the saved `false` on Branch."
+    ],
+    "output": [
+      "At the default, `Kept Files` reports `example-data/note.txt` and `Alternate Files` is inactive. The file is unchanged."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Sends `example-data/note.txt` to Branch → Selection."
+      },
+      {
+        "node": "Input: Keep Files",
+        "text": "Sends the default `true` to Branch → Condition."
+      },
+      {
+        "node": "Branch",
+        "text": "Routes the entire selection through True and leaves False inactive."
+      },
+      {
+        "node": "Output: Kept Files",
+        "text": "Receives the note on the True wire."
+      },
+      {
+        "node": "Output: Alternate Files",
+        "text": "Connects to False; it receives no active selection at the default."
+      }
+    ],
+    "notes": [
+      "The two Output cards are shown in reading order; only the selected arm is active. Setting `Keep Files` to `false` activates `Alternate Files` instead.",
+      "Branch resolves Condition before it requests Selection. For conditional effects, connect their Files input to the intended arm; an unconnected, independently eligible effect is not controlled by Branch."
+    ]
+  },
+  "build-path": {
+    "overview": "Build an absolute path under a base folder without opening or creating anything.",
+    "details": [
+      "The base must not be blank. A relative base resolves against the project path base.",
+      "The suffix must be unrooted and cannot escape the base with `..`. The result is a String, not Files."
+    ],
+    "input": [
+      "Base Folder is `example-data`. `Relative Name` defaults to `reports/daily.txt`.",
+      "Neither the folder nor the file needs to exist."
+    ],
+    "output": [
+      "`Daily Report Path` is the full path to `example-data/reports/daily.txt` under the project directory. Nothing is created."
+    ],
+    "walkthrough": [
+      {
+        "node": "Input: Relative Name",
+        "text": "Sends `reports/daily.txt` to Build Path → Relative Path."
+      },
+      {
+        "node": "Build Path",
+        "text": "Joins it to `example-data` under the project directory and sends Path to Daily Report Path."
+      },
+      {
+        "node": "Output: Daily Report Path",
+        "text": "Exposes the resulting absolute path as text."
+      }
+    ],
+    "notes": []
+  },
+  "build-string": {
+    "overview": "Build text from a template with typed inputs and optional expressions.",
+    "details": [
+      "The template is saved text, not a wire target. Use `{InputA}` for interpolation or `$([InputA] + 1)` for an NCalc expression. Wired text stays data.",
+      "Input names go from A through Z, then `0`, `1` and so on. Reordering the inputs does not change their names or wires."
+    ],
+    "input": [
+      "`Count` defaults to the Number `41`. Build String has String input C set to `Ada` and displays C before A.",
+      "The saved template is `Hello {InputC}: $([InputA] + 1)`. No files are needed."
+    ],
+    "output": [
+      "`Result` is the String `Hello Ada: 42`."
+    ],
+    "walkthrough": [
+      {
+        "node": "Input: Count",
+        "text": "Sends `41` to Build String → Input A."
+      },
+      {
+        "node": "Build String",
+        "text": "Inserts `Ada` from C, adds `1` to A and sends `Hello Ada: 42` to Result."
+      },
+      {
+        "node": "Output: Result",
+        "text": "Exposes the formatted String."
+      }
+    ],
+    "notes": []
+  },
+  "check-application": {
+    "overview": "Check whether a local executable meets the file rules for Open With.",
+    "details": [
+      "Supply an absolute path to an ordinary local `.exe`. The check does not search PATH and rejects links and recognized command or script hosts.",
+      "A `true` result is neither launch approval nor proof that the viewer can open a given file."
+    ],
+    "input": [
+      "Build Path is set to `example-data` and `Viewer.exe`. To get `true`, place an ordinary, trusted local viewer at `example-data/Viewer.exe` beside the `.ndir`.",
+      "Leave it absent to see the warning case. No document is needed."
+    ],
+    "output": [
+      "`Viewer Available` is `true` for an acceptable executable or `false` with a warning if it is missing or rejected. Nothing is launched or approved."
+    ],
+    "walkthrough": [
+      {
+        "node": "Build Path",
+        "text": "Sends the absolute path of `example-data/Viewer.exe` to Check Application → Application."
+      },
+      {
+        "node": "Check Application",
+        "text": "Checks the file without running it and sends Available to Viewer Available."
+      },
+      {
+        "node": "Output: Viewer Available",
+        "text": "Exposes the Boolean availability result."
+      }
+    ],
+    "notes": []
+  },
+  "compare": {
+    "overview": "Evaluate a condition on typed operands and return a Boolean.",
+    "details": [
+      "Both operands use the selected type. The default is Number with `InputA == InputB`. NCalc text comparisons ignore case.",
+      "Only operands named in the condition are evaluated. Series pair by position; attribute references need a clear file-row context."
+    ],
+    "input": [
+      "`Operand` defaults to `7`. Compare is set to Number, with Input B set to `10` and Condition set to `InputA < InputB`.",
+      "No files or folders are needed."
+    ],
+    "output": [
+      "`Result` is the Boolean `true`."
+    ],
+    "walkthrough": [
+      {
+        "node": "Input: Operand",
+        "text": "Sends `7` to Compare → Input A."
+      },
+      {
+        "node": "Compare",
+        "text": "Tests `7 < 10` and sends `true` to Result."
+      },
+      {
+        "node": "Output: Result",
+        "text": "Exposes the Boolean `true`."
+      }
+    ],
+    "notes": []
+  },
+  "compare-folders": {
+    "overview": "Find which relative file paths appear in one folder tree or both.",
+    "details": [
+      "Only A and Only B report paths found in just one tree. Common A and Common B each report the matches under their own root. File contents do not affect a match.",
+      "Max Depth `-1` is unlimited; `0` scans the roots only. Links inside the trees are skipped.",
+      "Separate Destination allows a missing B but rejects equal or nested roots. The default folder can substitute only when both folder fields are blank."
+    ],
+    "input": [
+      "Beside the `.ndir`, create `notes.txt` and `sub/shared.txt` under `example-data/left`, then `extra.txt` and `sub/shared.txt` under `example-data/right`. File contents do not matter.",
+      "`Left Folder` defaults to `example-data/left`; Folder B is saved as `example-data/right`. Max Depth is `-1`, Separate Destination is on, and default-folder substitution is off."
+    ],
+    "output": [
+      "`Only Left`: `example-data/left/notes.txt`. `Only Right`: `example-data/right/extra.txt`.",
+      "`Common Left`: `example-data/left/sub/shared.txt`. `Common Right`: `example-data/right/sub/shared.txt`. No files change."
+    ],
+    "walkthrough": [
+      {
+        "node": "Input: Left Folder",
+        "text": "Sends `example-data/left` to Compare Folders → Folder A."
+      },
+      {
+        "node": "Compare Folders",
+        "text": "Compares the two roots by relative path and sends the results through Only A, Only B, Common A and Common B."
+      },
+      {
+        "node": "Output: Only Left",
+        "text": "Receives the left `notes.txt` from Only A."
+      },
+      {
+        "node": "Output: Only Right",
+        "text": "Receives the right `extra.txt` from Only B."
+      },
+      {
+        "node": "Output: Common Left",
+        "text": "Receives the left `sub/shared.txt` from Common A."
+      },
+      {
+        "node": "Output: Common Right",
+        "text": "Receives the right `sub/shared.txt` from Common B."
+      }
+    ],
+    "notes": []
+  },
+  "concat": {
+    "overview": "Join two strings with nothing added between them.",
+    "details": [
+      "Put any spaces or punctuation you want in the operands.",
+      "A scalar applies to every series row. Two series pair by position and need equal real-row counts. Missing values are not empty strings."
+    ],
+    "input": [
+      "`Greeting` defaults to `Hello`. Right is saved as `, Ada!`, including the space after the comma.",
+      "No files or folders are needed."
+    ],
+    "output": [
+      "`Result` is the String `Hello, Ada!`."
+    ],
+    "walkthrough": [
+      {
+        "node": "Input: Greeting",
+        "text": "Sends `Hello` to Concat → Left."
+      },
+      {
+        "node": "Concat",
+        "text": "Appends `, Ada!` and sends the joined String to Result."
+      },
+      {
+        "node": "Output: Result",
+        "text": "Exposes `Hello, Ada!`."
+      }
+    ],
+    "notes": []
+  },
+  "contains": {
+    "overview": "Test whether a string includes a literal substring.",
+    "details": [
+      "Matching ignores case and does not use regular expressions. A series produces a Boolean per row; missing values stay missing.",
+      "Send the Boolean series to Split if you need to route the corresponding file rows."
+    ],
+    "input": [
+      "`Text` defaults to `Quarterly report draft`. Search Text is saved as `report`.",
+      "No files or folders are needed."
+    ],
+    "output": [
+      "`Result` is the Boolean `true`."
+    ],
+    "walkthrough": [
+      {
+        "node": "Input: Text",
+        "text": "Sends `Quarterly report draft` to Contains → Text."
+      },
+      {
+        "node": "Contains",
+        "text": "Finds `report` in the text and sends `true` to Result."
+      },
+      {
+        "node": "Output: Result",
+        "text": "Exposes the Boolean `true`."
+      }
+    ],
+    "notes": []
+  },
+  "convert": {
+    "overview": "Change a value between String, Number and Boolean.",
+    "details": [
+      "Choose the source and target type separately. A string must parse as the target type.",
+      "Boolean converts to `0` or `1`; only those Numbers can convert to Boolean. String formatting is locale-independent. Series keep their file associations."
+    ],
+    "input": [
+      "`Operand` defaults to the String `0042`. Convert is set to String input and Number output.",
+      "No files or folders are needed."
+    ],
+    "output": [
+      "`Result` is the Number `42`; the leading zeros are not part of the Number."
+    ],
+    "walkthrough": [
+      {
+        "node": "Input: Operand",
+        "text": "Sends `0042` to Convert → Value as text."
+      },
+      {
+        "node": "Convert",
+        "text": "Parses the String as a Number and sends `42` to Result."
+      },
+      {
+        "node": "Output: Result",
+        "text": "Exposes `42` as a Number."
+      }
+    ],
+    "notes": []
+  },
+  "copy": {
+    "overview": "Copy selected files to a destination while leaving the originals in place.",
+    "details": [
+      "Files reports successful destination paths; Copied Sources reports their originals once per source.",
+      "Copy creates missing destination folders and never overwrites. Rename on Collision can choose a new name; Preserve Relative Paths uses recorded source roots.",
+      "Require Writable Source verifies and claims the source for workflows that remove it after a successful copy. Copy itself never removes it.",
+      "Workflow attributes travel with the copied rows to their destination paths. Copied Sources keeps the original associations and, for a real source copied to multiple destinations, relates it to the first successful copy."
+    ],
+    "input": [
+      "Save the `.ndir` in a disposable project folder. Create `example-data/note.txt` and leave `example-data/copies/note.txt` unused.",
+      "Copy already targets `example-data/copies`. Preserve Relative Paths, Rename on Collision and Require Writable Source are off."
+    ],
+    "output": [
+      "On Run, `Copied Files` reports the new `example-data/copies/note.txt`; `Original Files` reports the unchanged `example-data/note.txt`. Copy creates the destination folder if needed."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Sends `example-data/note.txt` to Copy’s Files input."
+      },
+      {
+        "node": "Copy",
+        "text": "Copies the note on Run and sends the new path through Files and the original through Copied Sources."
+      },
+      {
+        "node": "Output: Copied Files",
+        "text": "Receives the new `example-data/copies/note.txt` from Files."
+      },
+      {
+        "node": "Output: Original Files",
+        "text": "Receives the unchanged source path from Copied Sources."
+      }
+    ],
+    "notes": [
+      "**Preview** plans the destination without writing the file.",
+      "An occupied name with Rename on Collision off is a skip. An empty Files output does not necessarily mean the node failed; check Copy's per-path diagnostics to distinguish a skip from an error."
+    ]
+  },
+  "count-files": {
+    "overview": "Report the number of rows in a connected file selection.",
+    "details": [
+      "Repeated paths count as separate occurrences. An empty selection returns `0`.",
+      "Count Files does not scan directories, deduplicate paths or measure file size."
+    ],
+    "input": [
+      "Beside the `.ndir`, create `example-data/note.txt` and `example-data/second.txt`. Their contents do not matter.",
+      "Select Files already lists the two paths."
+    ],
+    "output": [
+      "`Total Files` is the Number `2`. Neither file changes."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Sends the two saved file paths to Count Files."
+      },
+      {
+        "node": "Count Files",
+        "text": "Counts the two incoming rows and sends `2` to Total Files."
+      },
+      {
+        "node": "Output: Total Files",
+        "text": "Exposes the Number `2`."
+      }
+    ],
+    "notes": []
+  },
+  "create-folder": {
+    "overview": "Ensure a local folder exists and return its full path.",
+    "details": [
+      "Run creates missing parent directories and accepts an existing directory. An ordinary file blocking the path causes an error.",
+      "**Preview** plans the creation without making a directory."
+    ],
+    "input": [
+      "Save the `.ndir` in a disposable folder. Build Path is set to `example-data` plus `reports`.",
+      "No input files are needed. Leave `example-data/reports` absent to see it created."
+    ],
+    "output": [
+      "Run creates `example-data/reports` if needed. `Reports Folder` reports its absolute path as a String."
+    ],
+    "walkthrough": [
+      {
+        "node": "Build Path",
+        "text": "Sends the absolute path of `example-data/reports` to Create Folder → Folder Path."
+      },
+      {
+        "node": "Create Folder",
+        "text": "On Run, ensures the directory exists and sends its path to Reports Folder."
+      },
+      {
+        "node": "Output: Reports Folder",
+        "text": "Exposes the full folder path as text."
+      }
+    ],
+    "notes": []
+  },
+  "default-attribute": {
+    "overview": "Fill missing attribute values without replacing values already on the rows.",
+    "details": [
+      "Zero, `false` and empty text count as existing values.",
+      "An existing value of an incompatible type causes an error, not a conversion. The fallback changes only in-memory attributes."
+    ],
+    "input": [
+      "Beside the `.ndir`, create `example-data/note.txt` and `example-data/second.txt`. Their contents do not matter.",
+      "The graph sets Number `Priority` to `0` on the first file, appends the second file, and has `5` saved as the fallback."
+    ],
+    "output": [
+      "`Priorities` reports `0` for `example-data/note.txt` and `5` for `example-data/second.txt`, in that order. File contents stay unchanged."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Sends `note.txt` to Set Attribute."
+      },
+      {
+        "node": "Set Attribute",
+        "text": "Attaches Number `Priority = 0` and sends Files to File Set Operations → Files A."
+      },
+      {
+        "node": "Select Files",
+        "text": "Sends `second.txt` without a Priority to File Set Operations → Files B."
+      },
+      {
+        "node": "File Set Operations",
+        "text": "Appends B after A and sends both rows to Default Attribute."
+      },
+      {
+        "node": "Default Attribute",
+        "text": "Fills `Priority` with `5` only on `second.txt` and sends Files to Read Attribute."
+      },
+      {
+        "node": "Read Attribute",
+        "text": "Sends the Number `Priority` series to Priorities."
+      },
+      {
+        "node": "Output: Priorities",
+        "text": "Exposes `0`, then `5`, on their respective file rows."
+      }
+    ],
+    "notes": []
+  },
+  "distinct-files": {
+    "overview": "Keep the first row for each file entry in a selection.",
+    "details": [
+      "Identity is based on the file entry, not the content hash or basename.",
+      "Later occurrences are dropped. The first row keeps its position and attributes; later attributes are not merged."
+    ],
+    "input": [
+      "Beside the `.ndir`, create `example-data/note.txt` and `example-data/second.txt`. Their contents do not matter.",
+      "Select Files already lists `note.txt`, `second.txt`, then `note.txt` again."
+    ],
+    "output": [
+      "`Unique Files` reports `example-data/note.txt` followed by `example-data/second.txt`. Neither file is removed or changed."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Sends all three rows, including the repeat, to Distinct Files."
+      },
+      {
+        "node": "Distinct Files",
+        "text": "Drops the second occurrence of `note.txt` and sends the first two rows to Unique Files."
+      },
+      {
+        "node": "Output: Unique Files",
+        "text": "Exposes `note.txt` followed by `second.txt`."
+      }
+    ],
+    "notes": []
+  },
+  "divide": {
+    "overview": "Divide two Numbers and keep the fractional result.",
+    "details": [
+      "Right is the divisor. Division by `0` is an error.",
+      "A scalar applies to every series row. Two series need equal real-row counts and pair by position. Missing operands leave missing results."
+    ],
+    "input": [
+      "`Operand` defaults to `15`. Right is saved as `4`.",
+      "No files or folders are needed."
+    ],
+    "output": [
+      "`Result` is the Number `3.75`."
+    ],
+    "walkthrough": [
+      {
+        "node": "Input: Operand",
+        "text": "Sends `15` to Divide → Left."
+      },
+      {
+        "node": "Divide",
+        "text": "Divides by the saved Right value `4` and sends `3.75` to Result."
+      },
+      {
+        "node": "Output: Result",
+        "text": "Exposes the quotient `3.75`."
+      }
+    ],
+    "notes": []
+  },
+  "edit-json": {
+    "overview": "Replace an existing JSON value and pass the edited document on as text.",
+    "details": [
+      "Use a **case-sensitive** root key or JSON Pointer. The replacement must be a JSON literal; quote strings. Missing or ambiguous targets and invalid JSON are diagnosed on the affected rows.",
+      "A named String Source Attribute can supply the JSON instead of the file. The node returns changed JSON in compact form and does not save it back to disk."
+    ],
+    "input": [
+      "Create `example-data/settings.json` beside the `.ndir` with `{\"scope\":{\"enabled\":false}}`.",
+      "Edit JSON is set to `/scope/enabled`, the JSON Boolean `true` and the attribute name `Edited`. Source Attribute is blank, so it reads the file."
+    ],
+    "output": [
+      "`Edited JSON` contains `{\"scope\":{\"enabled\":true}}` as the String for `settings.json`. The original file still contains `false`."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Sends `settings.json` to Edit JSON’s Files input."
+      },
+      {
+        "node": "Edit JSON",
+        "text": "Replaces `/scope/enabled` in memory and sends Text to Edited JSON."
+      },
+      {
+        "node": "Output: Edited JSON",
+        "text": "Exposes the compact JSON String for the selected file."
+      }
+    ],
+    "notes": [
+      "The unwired Files output also carries the text in the `Edited` attribute.",
+      "A supported expression authored in the replacement field can render separately for each file. To insert a Number, render a valid JSON number without quotes; to insert a String, render a quoted JSON literal. Ordinary wired text is parsed as replacement JSON, not re-evaluated as a NodeDir expression."
+    ]
+  },
+  "ends-with": {
+    "overview": "Test whether a string ends with a literal suffix.",
+    "details": [
+      "Matching ignores case and treats punctuation literally, not as a regular expression. A String series produces Boolean rows and preserves missing values."
+    ],
+    "input": [
+      "`Name` defaults to the String `report.txt`. Suffix is saved as `.txt`. You do not need a file named `report.txt`."
+    ],
+    "output": [
+      "`Result` is the Boolean `true`."
+    ],
+    "walkthrough": [
+      {
+        "node": "Input: Name",
+        "text": "Sends the text `report.txt` to Ends With → Text."
+      },
+      {
+        "node": "Ends With",
+        "text": "Checks for the saved suffix `.txt` and sends `true` to Result."
+      },
+      {
+        "node": "Output: Result",
+        "text": "Exposes the Boolean `true`."
+      }
+    ],
+    "notes": []
+  },
+  "extract-json-field": {
+    "overview": "Read a JSON value from each file and attach it as a typed attribute.",
+    "details": [
+      "Field takes a **case-sensitive** root key or JSON Pointer. The node reads the file unless a String Source Attribute supplies the JSON.",
+      "Number requires an exactly representable decimal; Boolean requires a JSON Boolean. String accepts JSON strings and compact JSON objects or arrays.",
+      "JSON `null` leaves the attribute unset. Invalid rows are diagnosed without rewriting the source."
+    ],
+    "input": [
+      "Create `example-data/settings.json` beside the `.ndir` with `{\"items\":[{\"quantity\":3}]}`.",
+      "Extract JSON Field is set to `/items/0/quantity`, attribute `Qty`, type Number."
+    ],
+    "output": [
+      "`Quantity` is a per-file Number series with `3` on the row for `example-data/settings.json`. The file is unchanged."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Sends `settings.json` to Extract JSON Field."
+      },
+      {
+        "node": "Extract JSON Field",
+        "text": "Reads `/items/0/quantity` and sends Number `Qty` through Attribute to Quantity."
+      },
+      {
+        "node": "Output: Quantity",
+        "text": "Exposes `3` on the row for `settings.json`."
+      }
+    ],
+    "notes": []
+  },
+  "file-set-operations": {
+    "overview": "Combine or compare two ordered selections by file-entry path, not by content.",
+    "details": [
+      "Append keeps all A rows, then all B rows, and marks the second occurrence of each repeated entry with `Duplicate`. Union keeps the first occurrence.",
+      "Intersection keeps shared entries in A order. Each difference keeps unique entries from its own side in that side’s order.",
+      "In Union and Intersection, A’s attributes take precedence; B can fill values A lacks."
+    ],
+    "input": [
+      "Beside the `.ndir`, create `example-data/note.txt`, `example-data/second.txt` and `example-data/extra.txt`. Their contents do not matter.",
+      "The first Select Files lists `note.txt` then `second.txt`. The second lists `second.txt` then `extra.txt`. Intersection is already selected."
+    ],
+    "output": [
+      "`Shared Files` contains only `example-data/second.txt`. No files change."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Sends `note.txt` and `second.txt` to File Set Operations → Files A."
+      },
+      {
+        "node": "Select Files",
+        "text": "Sends `second.txt` and `extra.txt` to File Set Operations → Files B."
+      },
+      {
+        "node": "File Set Operations",
+        "text": "Keeps the one path present on both inputs and sends it to Shared Files."
+      },
+      {
+        "node": "Output: Shared Files",
+        "text": "Exposes the selection containing only `second.txt`."
+      }
+    ],
+    "notes": []
+  },
+  "filter-by-extension": {
+    "overview": "Keep files by their final extension without opening them.",
+    "details": [
+      "Use one extension with its leading dot. Matching ignores case and is not a glob or compound suffix check. Retained rows stay in order.",
+      "An unwired Files input uses the workflow’s default folder selection."
+    ],
+    "input": [
+      "Beside the `.ndir`, create `example-data/note.txt` and `example-data/photo.jpg`. Their contents do not matter.",
+      "Select Files already lists both paths; Extension is set to `.txt`."
+    ],
+    "output": [
+      "`Text Files` reports only `example-data/note.txt`. Neither file is changed or removed."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Sends `note.txt` and `photo.jpg` to Filter by Extension."
+      },
+      {
+        "node": "Filter by Extension",
+        "text": "Keeps the `.txt` row and sends it to Text Files."
+      },
+      {
+        "node": "Output: Text Files",
+        "text": "Exposes the selection containing only `note.txt`."
+      }
+    ],
+    "notes": [
+      "Filtering keeps the surviving occurrences and their workflow attributes and source roots. It does not rebuild the selection from the displayed path strings."
+    ]
+  },
+  "flatten-groups": {
+    "overview": "Return group members as one ordered file selection.",
+    "details": [
+      "The node follows group order and then member order within each group. Repeated rows and their attributes stay; group labels do not.",
+      "Stale members are omitted with a warning. The result remains marked incomplete, which matters for a Zip manifest."
+    ],
+    "input": [
+      "Beside the `.ndir`, create `example-data/note.txt` and `example-data/second.txt`. Their contents do not matter.",
+      "Group is already set to `Packet`."
+    ],
+    "output": [
+      "`Packet Files` reports `example-data/note.txt` then `example-data/second.txt`, without a group wrapper. Nothing is written."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Sends both files, in line order, to Group."
+      },
+      {
+        "node": "Group",
+        "text": "Bundles the two file rows as `Packet` and sends the group to Flatten Groups → File Groups."
+      },
+      {
+        "node": "Flatten Groups",
+        "text": "Sends the members to Packet Files without the group wrapper."
+      },
+      {
+        "node": "Output: Packet Files",
+        "text": "Exposes the two Files rows in their original order."
+      }
+    ],
+    "notes": []
+  },
+  "floor": {
+    "overview": "Round a Number down to a whole number.",
+    "details": [
+      "Floor rounds toward negative infinity, not toward zero. Whole values remain unchanged. A Number series keeps its file associations and missing rows."
+    ],
+    "input": [
+      "`Operand` defaults to `-2.7`.",
+      "No files or folders are needed."
+    ],
+    "output": [
+      "`Result` is the Number `-3`, not `-2`."
+    ],
+    "walkthrough": [
+      {
+        "node": "Input: Operand",
+        "text": "Sends `-2.7` to Floor → Value."
+      },
+      {
+        "node": "Floor",
+        "text": "Rounds down and sends `-3` to Result."
+      },
+      {
+        "node": "Output: Result",
+        "text": "Exposes the whole Number `-3`."
+      }
+    ],
+    "notes": []
+  },
+  "for-each-group": {
+    "overview": "Process one named file group at a time.",
+    "details": [
+      "Each trip receives one group. The `Files` output on For Each In can expose its members when a body needs individual paths."
+    ],
+    "input": [
+      "Create `example-data/note.txt` and `example-data/second.txt`. The saved project puts both in one group named `Packet`."
+    ],
+    "output": [
+      "`Packets` contains one group, `Packet`, with `note.txt` followed by `second.txt`. The CLI reports one successful iteration. Neither file is modified."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Sends the two files to Group in the order listed in the saved field."
+      },
+      {
+        "node": "Group",
+        "text": "Puts both files in `Packet` and sends that group to For Each In."
+      },
+      {
+        "node": "For Each In",
+        "text": "Starts one trip. `Item` sends the entire `Packet` group to For Each Out."
+      },
+      {
+        "node": "For Each Metadata",
+        "text": "Can report index `0`, total `1`, and name `Packet`. This example leaves its ports unwired."
+      },
+      {
+        "node": "For Each Out",
+        "text": "Collects the one group and sends it to the project output."
+      },
+      {
+        "node": "Output: Packets",
+        "text": "Reports `Packet` with both files still in their original order."
+      }
+    ],
+    "notes": [
+      "The number of trips follows the number of **groups**, not the number of files inside them."
+    ]
+  },
+  "for-each-in": {
+    "overview": "Feed one file or file group at a time into a For Each body.",
+    "details": [
+      "In and Out must use the same selection type; In, Metadata and Out share a `loopId`. Group mode can also expose the current group’s members as Files.",
+      "Previous starts empty. In Feedback mode it carries the last successful selection.",
+      "Wires from In or Metadata define the body, not card placement. For Each loops cannot nest or overlap."
+    ],
+    "input": [
+      "Beside the `.ndir`, create `example-data/note.txt` and `example-data/second.txt`. Their contents do not matter.",
+      "The three For Each cards share one saved `loopId`. The loop is in Files mode and Out is set to Collect."
+    ],
+    "output": [
+      "`Collected Item Names` reports `note.txt` and `second.txt` as String rows tied to their files, in selection order. Neither file changes."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Sends both saved file paths in line order to For Each In → Items."
+      },
+      {
+        "node": "For Each In",
+        "text": "Feeds one file per iteration from Item to Set Attribute’s Files input."
+      },
+      {
+        "node": "For Each Metadata",
+        "text": "Sends the current basename from Name to Set Attribute → Value."
+      },
+      {
+        "node": "Set Attribute",
+        "text": "Attaches String `ItemName` to the current file and sends Files to For Each Out → Result."
+      },
+      {
+        "node": "For Each Out",
+        "text": "Collects the successful file rows in iteration order and sends Result to Read Attribute."
+      },
+      {
+        "node": "Read Attribute",
+        "text": "Reads `ItemName` and sends the String series to Collected Item Names."
+      },
+      {
+        "node": "Output: Collected Item Names",
+        "text": "Exposes `note.txt`, then `second.txt`, on their respective file rows."
+      }
+    ],
+    "notes": [
+      "Read For Each In and Metadata together: they supply separate wires to the body on each iteration. Read Attribute and Output are outside the loop.",
+      "Nodes in the body evaluate in a fresh scope on every trip. To use a body result outside the loop, pass it through For Each Out rather than connecting a body node directly to a project or subnet Output."
+    ]
+  },
+  "for-each-metadata": {
+    "overview": "Expose the name and position of the current item in a For Each body.",
+    "details": [
+      "Index is **zero-based**. Total is the number of scheduled items. Name is the file basename including its extension, or the group label.",
+      "Metadata belongs to the loop that shares its `loopId`; it is not a standalone counter."
+    ],
+    "input": [
+      "Beside the `.ndir`, create `example-data/note.txt` and `example-data/second.txt`. Their contents do not matter.",
+      "The three For Each cards share one saved `loopId`. The loop is in Files mode and Out is set to Collect.",
+      "Only Name is wired in this example. Index and Total are not connected."
+    ],
+    "output": [
+      "`Collected Item Names` reports `note.txt` and `second.txt` as String rows tied to their files, in selection order. Neither file changes."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Sends both saved file paths in line order to For Each In → Items."
+      },
+      {
+        "node": "For Each In",
+        "text": "Feeds one file per iteration from Item to Set Attribute’s Files input."
+      },
+      {
+        "node": "For Each Metadata",
+        "text": "Sends the current basename from Name to Set Attribute → Value."
+      },
+      {
+        "node": "Set Attribute",
+        "text": "Attaches String `ItemName` to the current file and sends Files to For Each Out → Result."
+      },
+      {
+        "node": "For Each Out",
+        "text": "Collects the successful file rows in iteration order and sends Result to Read Attribute."
+      },
+      {
+        "node": "Read Attribute",
+        "text": "Reads `ItemName` and sends the String series to Collected Item Names."
+      },
+      {
+        "node": "Output: Collected Item Names",
+        "text": "Exposes `note.txt`, then `second.txt`, on their respective file rows."
+      }
+    ],
+    "notes": [
+      "Read For Each In and Metadata together: they supply separate wires to the body on each iteration. Read Attribute and Output are outside the loop."
+    ]
+  },
+  "for-each-out": {
+    "overview": "Return the results of a file or group loop to the surrounding graph.",
+    "details": [
+      "Pair In and Out by `loopId` and use the same selection type on both.",
+      "**Collect** is the default. It appends successful, active results in iteration order and keeps repeated members and group labels. Later file changes can invalidate collected members.",
+      "**Feedback** returns only the last successful selection. Later trips can read it on Previous. Failed trips are reported separately on Failures."
+    ],
+    "input": [
+      "Create `example-data/note.txt` and `example-data/second.txt` relative to the project. Their contents do not matter.",
+      "The graph saves Files mode, Collect, and the String attribute name `ItemName`."
+    ],
+    "output": [
+      "Collected Item Names reports `note.txt`, then `second.txt`, each associated with its original path."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Send the two saved paths to Items in the listed order."
+      },
+      {
+        "node": "For Each In",
+        "text": "Send one file at a time from Item to Set Attribute."
+      },
+      {
+        "node": "For Each Metadata",
+        "text": "Send the current file name from Name to Value."
+      },
+      {
+        "node": "Set Attribute",
+        "text": "Attach Name as `ItemName` on the current Files row."
+      },
+      {
+        "node": "For Each Out",
+        "text": "Collect the annotated selections from Result in trip order."
+      },
+      {
+        "node": "Read Attribute",
+        "text": "Read `ItemName` from the collected Files as a String series."
+      },
+      {
+        "node": "Output: Collected Item Names",
+        "text": "Publish the two names from Attribute."
+      }
+    ],
+    "notes": [
+      "The attribute lives in the workflow. Neither file is rewritten."
+    ]
+  },
+  "for-loop-in": {
+    "overview": "Start a counted loop without a file selection.",
+    "details": [
+      "Iterations takes a **scalar whole Number** from `0` through `2147483647`. It defaults to `1` when unwired and unset; `0` skips the body.",
+      "In, Out, and Metadata must share a `loopId`.",
+      "Optional Value supplies the same Item on every trip. Its wire sets the type; unwired Value is a String.",
+      "Previous is separate feedback. It starts as an empty String, `0`, `false`, or an empty selection, depending on type."
+    ],
+    "input": [
+      "No files are needed. The exported Counted Loop exposes Repeat Count (`repeat-count`) with a saved value of `3`.",
+      "Repeat Count is wired to Iterations. The saved Iterations field is `2` and only applies if the wire is disconnected."
+    ],
+    "output": [
+      "The exported Index Trace is the String `012` with the saved count of `3`."
+    ],
+    "walkthrough": [
+      {
+        "node": "Counted Loop (Subnet)",
+        "text": "Open the wrapper to follow Repeat Count and the Index Trace it exposes."
+      },
+      {
+        "node": "Input: Repeat Count",
+        "text": "Send the promoted Number `3` from the input port to Iterations."
+      },
+      {
+        "node": "For Loop In",
+        "text": "Use the wired Iterations count of `3`. Previous supplies an empty String for the first trip."
+      },
+      {
+        "node": "For Loop Metadata",
+        "text": "Follow the Index wire next: it supplies `0`, `1`, and `2` to Input B."
+      },
+      {
+        "node": "Build String",
+        "text": "Append Input B to Previous from Input A with `{InputA}{InputB}`."
+      },
+      {
+        "node": "For Loop Out",
+        "text": "Read the built String on Result and feed it back for the next trip."
+      },
+      {
+        "node": "Output: Index Trace",
+        "text": "Publish the final Result, `012`."
+      }
+    ],
+    "notes": [
+      "CLI `--param repeat-count=5` gives `01234`; `--param repeat-count=0` skips the body.",
+      "At zero trips the loop does not request its Value supplier for the body. That supplier can still run if other work independently needs it. Draw feedback through the Previous port rather than wiring Out back to In."
+    ]
+  },
+  "for-loop-metadata": {
+    "overview": "Read the current index and trip count inside a counted loop.",
+    "details": [
+      "Index starts at `0`. Total is the effective scalar Iterations count, and Name is always an empty String.",
+      "Metadata must share a `loopId` with In and Out. If the loop skips the body, it produces no metadata values."
+    ],
+    "input": [
+      "Iterations is set to `3`. Value is unwired, and Build String takes Previous as a String and Index as a Number.",
+      "No files or parameters are needed."
+    ],
+    "output": [
+      "Index feeds `0`, `1`, and `2` into the body. Index Trace reports `012`; Total and Name are not wired."
+    ],
+    "walkthrough": [
+      {
+        "node": "For Loop In",
+        "text": "Start three trips. Previous supplies an empty String for the first trip."
+      },
+      {
+        "node": "For Loop Metadata",
+        "text": "Follow the Index wire next: it supplies `0`, `1`, and `2` to Input B."
+      },
+      {
+        "node": "Build String",
+        "text": "Append Input B to Previous from Input A with `{InputA}{InputB}`."
+      },
+      {
+        "node": "For Loop Out",
+        "text": "Read the built String on Result and feed it back for the next trip."
+      },
+      {
+        "node": "Output: Index Trace",
+        "text": "Publish the final Result, `012`."
+      }
+    ],
+    "notes": []
+  },
+  "for-loop-out": {
+    "overview": "Return the last successful value from a counted loop and feed it back to the body.",
+    "details": [
+      "Out shares the `loopId` and inferred type of its paired In.",
+      "An active, successful Result replaces Previous. Failed or inactive trips leave the last successful value alone. Failures has its own port.",
+      "Leave Result unwired if the body only needs to perform effects."
+    ],
+    "input": [
+      "Iterations is set to `3`. Value is unwired, and Build String takes Previous as a String and Index as a Number.",
+      "No files or parameters are needed."
+    ],
+    "output": [
+      "Index Trace reports one String, `012`. The intermediate values are `0` and `01`; neither is published as a separate result."
+    ],
+    "walkthrough": [
+      {
+        "node": "For Loop In",
+        "text": "Start three trips. Previous supplies an empty String for the first trip."
+      },
+      {
+        "node": "For Loop Metadata",
+        "text": "Follow the Index wire next: it supplies `0`, `1`, and `2` to Input B."
+      },
+      {
+        "node": "Build String",
+        "text": "Append Input B to Previous from Input A with `{InputA}{InputB}`."
+      },
+      {
+        "node": "For Loop Out",
+        "text": "Read the built String on Result and feed it back for the next trip."
+      },
+      {
+        "node": "Output: Index Trace",
+        "text": "Publish the final Result, `012`."
+      }
+    ],
+    "notes": []
+  },
+  "format-string": {
+    "overview": "Apply a built-in formatting rule to text.",
+    "details": [
+      "To Lowercase is the default. Both case operations use culture-invariant rules.",
+      "Normalize Whitespace removes leading and trailing whitespace and replaces internal whitespace runs with one space.",
+      "Extract Numbers returns a String. It joins ASCII digit runs with spaces, keeps leading zeros, and treats signs and decimal points as separators."
+    ],
+    "input": [
+      "Text is a String Input with default `lot-007 / 3.14`. Format String is set to Extract Numbers. No files are needed."
+    ],
+    "output": [
+      "Result is the String `007 3 14`."
+    ],
+    "walkthrough": [
+      {
+        "node": "Input: Text",
+        "text": "Send `lot-007 / 3.14` to Value."
+      },
+      {
+        "node": "Format String",
+        "text": "Extract the digit runs and join them with spaces on Value."
+      },
+      {
+        "node": "Output: Result",
+        "text": "Publish `007 3 14` as a String."
+      }
+    ],
+    "notes": []
+  },
+  "goto": {
+    "overview": "List the files directly inside a folder and record that folder as their source root.",
+    "details": [
+      "Go To does not scan subfolders. It returns files in ordinal path order.",
+      "A blank path uses the workflow default folder. Relative paths use the project path base.",
+      "Copy and Zip can use the recorded root to preserve relative paths."
+    ],
+    "input": [
+      "Create `example-data/inbox` relative to the project. Put one file directly in it and another in a subfolder; their names and contents are up to you.",
+      "Inbox Folder defaults to `example-data/inbox` and supplies the wired Folder Path."
+    ],
+    "output": [
+      "Inbox Files contains just the path of the file directly under `example-data/inbox`. The subfolder and its file are not listed."
+    ],
+    "walkthrough": [
+      {
+        "node": "Input: Inbox Folder",
+        "text": "Send `example-data/inbox` to Folder Path."
+      },
+      {
+        "node": "Go To",
+        "text": "Read the immediate files and send them on Files with the folder root."
+      },
+      {
+        "node": "Output: Inbox Files",
+        "text": "Publish the top-level file selection."
+      }
+    ],
+    "notes": [
+      "Go To does not create the folder or change its contents."
+    ]
+  },
+  "group": {
+    "overview": "Give one file selection a name so later nodes can treat it as a group.",
+    "details": [
+      "Group trims the name and rejects a blank label. It preserves member order, repeated occurrences, and attributes.",
+      "This is an in-memory group, not a directory. To split a selection by attribute value, use Group By Attribute."
+    ],
+    "input": [
+      "Create `example-data/note.txt` and `example-data/second.txt` relative to the project. Their contents do not matter.",
+      "Group Name is set to `Packet`."
+    ],
+    "output": [
+      "Packets contains one File Group, `Packet`, with `example-data/note.txt` followed by `example-data/second.txt`."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Send both saved paths on Files in the listed order."
+      },
+      {
+        "node": "Group",
+        "text": "Bundle Files as `Packet` and send it on Groups."
+      },
+      {
+        "node": "Output: Packets",
+        "text": "Publish the one File Group."
+      }
+    ],
+    "notes": []
+  },
+  "group-by-attribute": {
+    "overview": "Split a file selection into groups by the value of an attached attribute.",
+    "details": [
+      "Key is the attribute name, not an expression. Values must match in both type and value; String matching is case-sensitive.",
+      "Groups are named in first-seen order, such as `Qty_0` and `Qty_1`, rather than after the values themselves.",
+      "Rows without a value go into `Missing`. If the attribute is entirely unknown, the node reports an error."
+    ],
+    "input": [
+      "Create `example-data/low.json` with `{\"quantity\":3}` and `example-data/high.json` with `{\"quantity\":7}`.",
+      "The graph extracts `/quantity` as Number `Qty` and uses `Qty` as the grouping Key."
+    ],
+    "output": [
+      "Quantity Groups contains `Qty_0` with `example-data/low.json` and `Qty_1` with `example-data/high.json`, in that order."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Send `low.json` first and `high.json` second on Files."
+      },
+      {
+        "node": "Extract JSON Field",
+        "text": "Read `/quantity` and attach the Number `Qty` to each file."
+      },
+      {
+        "node": "Group By Attribute",
+        "text": "Read `Qty` on the incoming Files and emit the two group buckets."
+      },
+      {
+        "node": "Output: Quantity Groups",
+        "text": "Publish both groups from Groups."
+      }
+    ],
+    "notes": [
+      "The source JSON files are unchanged."
+    ]
+  },
+  "group-set-operations": {
+    "overview": "Combine or compare two group selections by name, not by their file members.",
+    "details": [
+      "Names match case-insensitively. Append merges matching groups and keeps the first spelling and member order.",
+      "Union keeps the first group per name. Intersection keeps A’s matching groups without merging members.",
+      "Each difference keeps unique nonmatching names on the chosen side."
+    ],
+    "input": [
+      "Create `example-data/note.txt` and `example-data/second.txt` relative to the project. Their contents do not matter.",
+      "The saved labels are `Packet` and `packet`. The operation is Append."
+    ],
+    "output": [
+      "Merged Packet contains one group named `Packet`, with `example-data/note.txt` followed by `example-data/second.txt`."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files (A)",
+        "text": "Read the A branch first: send `note.txt` to its Group card."
+      },
+      {
+        "node": "Group (A)",
+        "text": "Send the group `Packet` to Groups A."
+      },
+      {
+        "node": "Select Files (B)",
+        "text": "Read the B branch next: send `second.txt` to its Group card."
+      },
+      {
+        "node": "Group (B)",
+        "text": "Send the group `packet` to Groups B."
+      },
+      {
+        "node": "Group Set Operations",
+        "text": "Append the two groups under the first spelling, `Packet`."
+      },
+      {
+        "node": "Output: Merged Packet",
+        "text": "Publish the merged group and its two members."
+      }
+    ],
+    "notes": []
+  },
+  "has-attribute": {
+    "overview": "Check whether a file occurrence carries a named attribute.",
+    "details": [
+      "A stored `false`, `0`, or empty String still counts as present.",
+      "The check uses incoming attributes, not the filesystem. Files passes through unfiltered; wire the Boolean Present series to Split to route rows."
+    ],
+    "input": [
+      "Create `example-data/note.txt` and `example-data/second.txt` relative to the project. Their contents do not matter.",
+      "The first branch attaches Boolean `Reviewed=false` to `note.txt` only. File Set Operations is set to Append, and Has Attribute checks `Reviewed`."
+    ],
+    "output": [
+      "Reviewed Attribute Present reports `true` for `example-data/note.txt` and `false` for `example-data/second.txt`, in that order."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files (A)",
+        "text": "Read the A branch first: send `note.txt` to Set Attribute."
+      },
+      {
+        "node": "Set Attribute",
+        "text": "Attach Boolean `Reviewed=false` and send the annotated selection to Files A."
+      },
+      {
+        "node": "Select Files (B)",
+        "text": "Read the B branch next: send `second.txt` directly to Files B."
+      },
+      {
+        "node": "File Set Operations",
+        "text": "Append Files B after Files A."
+      },
+      {
+        "node": "Has Attribute",
+        "text": "Check each Files row for `Reviewed` and send the Booleans on Present."
+      },
+      {
+        "node": "Output: Reviewed Attribute Present",
+        "text": "Publish the presence series, not the stored Boolean values."
+      }
+    ],
+    "notes": []
+  },
+  "hash-files": {
+    "overview": "Attach a SHA-256 digest of each readable file’s contents.",
+    "details": [
+      "The outgoing Files carry an uppercase hexadecimal String named `Hash`. It replaces any previous `Hash`.",
+      "Unreadable real files are omitted with diagnostics. Watch **Preview** samples have no contents to hash.",
+      "Hash Files reads bytes without changing or deduplicating files."
+    ],
+    "input": [
+      "Create `example-data/abc.txt` with exactly the three ASCII bytes `abc`. Do not add a newline or BOM.",
+      "The saved Read Attribute card reads `Hash` as a String."
+    ],
+    "output": [
+      "Sha256 Digest reports `BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD` for `example-data/abc.txt`."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Send `example-data/abc.txt` on Files."
+      },
+      {
+        "node": "Hash Files",
+        "text": "Hash the file bytes and attach `Hash` to the outgoing Files row."
+      },
+      {
+        "node": "Read Attribute",
+        "text": "Send the String `Hash` on Attribute."
+      },
+      {
+        "node": "Output: Sha256 Digest",
+        "text": "Publish the digest for `abc.txt`."
+      }
+    ],
+    "notes": []
+  },
+  "input": {
+    "overview": "Declare a typed value a caller can supply to a project or subnet.",
+    "details": [
+      "The saved port has a stable ID, display label, and type. Its internal output socket is `port`.",
+      "CLI bindings and enclosing wires take precedence. With Set Default enabled, a wire or a typed literal can supply the default. Otherwise, an enclosing promoted field can supply it.",
+      "A root Input without a default is required. A file-selection literal can expand a local folder to its immediate files. File Groups wraps the selection with the port label."
+    ],
+    "input": [
+      "Count is a Number Input with ID `count`. Set Default is enabled and Default Value is `42`. No files or external values are needed."
+    ],
+    "output": [
+      "Result publishes the Number `42` with the saved settings."
+    ],
+    "walkthrough": [
+      {
+        "node": "Input: Count",
+        "text": "Send the Number `42` from Count’s port."
+      },
+      {
+        "node": "Output: Result",
+        "text": "Publish the Number supplied by Count."
+      }
+    ],
+    "notes": [
+      "CLI `--param count=17` overrides the default without editing the project."
+    ]
+  },
+  "is-bool": {
+    "overview": "Check for the Boolean type regardless of whether the value is true or false.",
+    "details": [
+      "Both `true` and `false` count as Boolean. An unwired literal is a String, even if it spells `false`.",
+      "Missing per-file values stay missing."
+    ],
+    "input": [
+      "Operand is a Boolean Input with its default enabled and set to `false`. No files are needed."
+    ],
+    "output": [
+      "Result publishes Boolean `true`."
+    ],
+    "walkthrough": [
+      {
+        "node": "Input: Operand",
+        "text": "Send Boolean `false` to Value."
+      },
+      {
+        "node": "Is Bool",
+        "text": "The wire carries a Boolean, so the type test returns `true`."
+      },
+      {
+        "node": "Output: Result",
+        "text": "Publish Boolean `true` from the type check."
+      }
+    ],
+    "notes": []
+  },
+  "is-number": {
+    "overview": "Check whether a value already has the Number type.",
+    "details": [
+      "Is Number does not parse text. An unwired literal is a String, even if it contains only digits.",
+      "A series gives one Boolean for each present row. Missing values stay missing."
+    ],
+    "input": [
+      "Operand is a Number Input with its default enabled and set to `17`. No files are needed."
+    ],
+    "output": [
+      "Result publishes Boolean `true`."
+    ],
+    "walkthrough": [
+      {
+        "node": "Input: Operand",
+        "text": "Send Number `17` to Value."
+      },
+      {
+        "node": "Is Number",
+        "text": "The wire carries a Number, so the type test returns `true`."
+      },
+      {
+        "node": "Output: Result",
+        "text": "Publish Boolean `true` from the type check."
+      }
+    ],
+    "notes": []
+  },
+  "is-string": {
+    "overview": "Check whether an operand has the String type.",
+    "details": [
+      "The test uses the wire type, so numeric-looking or Boolean-looking text still passes. An unwired literal is a String.",
+      "A missing series row stays missing rather than becoming `false`."
+    ],
+    "input": [
+      "Operand is a String Input with its default enabled and set to `003`. No files are needed."
+    ],
+    "output": [
+      "Result publishes Boolean `true`."
+    ],
+    "walkthrough": [
+      {
+        "node": "Input: Operand",
+        "text": "Send String `003` to Value."
+      },
+      {
+        "node": "Is String",
+        "text": "The wire carries a String, so `003` passes without number conversion."
+      },
+      {
+        "node": "Output: Result",
+        "text": "Publish Boolean `true` from the type check."
+      }
+    ],
+    "notes": []
+  },
+  "join-by-attribute": {
+    "overview": "Match each left-side file to right-side occurrences by a shared typed key.",
+    "details": [
+      "String matching is **case-sensitive**. Exactly one right occurrence is a match. Its path is attached to the left row under `MatchedPath` by default.",
+      "An absent or unusable left key, or no right match, goes to Unmatched. Multiple right occurrences go to Ambiguous, even if they point to the same path.",
+      "Each output keeps the order of the left selection."
+    ],
+    "input": [
+      "In `example-data`, create `left-match.json` with `{\"code\":\"X\"}`, `left-missing.json` with `{\"code\":\"Y\"}`, and `left-many.json` with `{\"code\":\"Z\"}`.",
+      "In the same folder, create `right-match.json` with `{\"code\":\"X\"}`, and `right-many-a.json` and `right-many-b.json` each with `{\"code\":\"Z\"}`.",
+      "Both extractors read `/code` as String `Code`. The join uses `Code` on both sides and writes the right-side path to the in-memory attribute `MatchedPath`."
+    ],
+    "output": [
+      "Matched Files contains `example-data/left-match.json`. Matched Right Path reports the resolved path to `example-data/right-match.json`, associated with that left file.",
+      "Unmatched Files contains `example-data/left-missing.json`. Ambiguous Files contains `example-data/left-many.json`."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files (Left)",
+        "text": "Read the left branch first: send the three left files to the left extractor."
+      },
+      {
+        "node": "Extract JSON Field (Left)",
+        "text": "Attach String `Code` from `/code` and send the selection to Files Left."
+      },
+      {
+        "node": "Select Files (Right)",
+        "text": "Read the right branch next: send the three right files to the right extractor."
+      },
+      {
+        "node": "Extract JSON Field (Right)",
+        "text": "Attach String `Code` from `/code` and send the selection to Files Right."
+      },
+      {
+        "node": "Join by Attribute",
+        "text": "Compare `Code` and split the left selection across Matched, Unmatched, and Ambiguous."
+      },
+      {
+        "node": "Output: Matched Files",
+        "text": "Follow Matched first to see `left-match.json`."
+      },
+      {
+        "node": "Output: Unmatched Files",
+        "text": "Read Unmatched next to see `left-missing.json`."
+      },
+      {
+        "node": "Output: Ambiguous Files",
+        "text": "Read Ambiguous to see `left-many.json`."
+      },
+      {
+        "node": "Read Attribute",
+        "text": "Return to Matched and read its String `MatchedPath`."
+      },
+      {
+        "node": "Output: Matched Right Path",
+        "text": "Publish the resolved right-hand path from Attribute."
+      }
+    ],
+    "notes": [
+      "The join does not change any JSON file."
+    ]
+  },
+  "max": {
+    "overview": "Choose the greater of two Numbers at each position.",
+    "details": [
+      "Use Aggregate with Max to find one maximum across an entire series.",
+      "A scalar can repeat across a series. Two series pair by position, require equal real-row counts, and keep the left series’ associations."
+    ],
+    "input": [
+      "The Number Variable supplies `-3.5` to Left. Right is saved as `-8`. No files are needed."
+    ],
+    "output": [
+      "Result publishes the Number `-3.5`."
+    ],
+    "walkthrough": [
+      {
+        "node": "Variable",
+        "text": "Send Number `-3.5` to Left."
+      },
+      {
+        "node": "Max",
+        "text": "Compare Left `-3.5` and Right `-8`; send the greater value."
+      },
+      {
+        "node": "Output: Result",
+        "text": "Publish the Number `-3.5`."
+      }
+    ],
+    "notes": []
+  },
+  "min": {
+    "overview": "Choose the lesser of two Numbers at each position.",
+    "details": [
+      "Use Aggregate with Min to find one minimum across an entire series.",
+      "A scalar can repeat across a series. Two series pair by position and require equal real-row counts."
+    ],
+    "input": [
+      "The Number Variable supplies `80` to Left. Right is saved as `50`. No files are needed."
+    ],
+    "output": [
+      "Result publishes the Number `50`."
+    ],
+    "walkthrough": [
+      {
+        "node": "Variable",
+        "text": "Send Number `80` to Left."
+      },
+      {
+        "node": "Min",
+        "text": "Compare Left `80` and Right `50`; send the lesser value."
+      },
+      {
+        "node": "Output: Result",
+        "text": "Publish the Number `50`."
+      }
+    ],
+    "notes": []
+  },
+  "modulo": {
+    "overview": "Find the decimal remainder after dividing one Number by another.",
+    "details": [
+      "A nonzero remainder has Left’s sign. Right cannot be `0`.",
+      "A scalar can repeat across a Number series."
+    ],
+    "input": [
+      "The Number Variable supplies `-7` to Left. Right is saved as `3`. No files are needed."
+    ],
+    "output": [
+      "Result publishes the Number `-1`."
+    ],
+    "walkthrough": [
+      {
+        "node": "Variable",
+        "text": "Send Number `-7` to Left."
+      },
+      {
+        "node": "Modulo",
+        "text": "Divide Left `-7` by Right `3` and send the remainder, `-1`."
+      },
+      {
+        "node": "Output: Result",
+        "text": "Publish the Number `-1`."
+      }
+    ],
+    "notes": []
+  },
+  "multiply": {
+    "overview": "Multiply two Numbers or scale each present value in a Number series.",
+    "details": [
+      "A scalar repeats across the series. Two series pair by position and need equal real-row counts.",
+      "Missing factors leave a row missing. A product outside the decimal range is an error."
+    ],
+    "input": [
+      "The Number Variable supplies `2.5` to Left. Right is saved as `4`. No files are needed."
+    ],
+    "output": [
+      "Result publishes the Number `10`."
+    ],
+    "walkthrough": [
+      {
+        "node": "Variable",
+        "text": "Send Number `2.5` to Left."
+      },
+      {
+        "node": "Multiply",
+        "text": "Multiply Left `2.5` by Right `4` and send `10`."
+      },
+      {
+        "node": "Output: Result",
+        "text": "Publish the Number `10`."
+      }
+    ],
+    "notes": []
+  },
+  "not": {
+    "overview": "Reverse a Boolean value.",
+    "details": [
+      "Not maps `true` to `false` and `false` to `true`. In a series it keeps row order and leaves missing values alone.",
+      "Not produces a value. It does not route files or choose which branch runs."
+    ],
+    "input": [
+      "The Boolean Variable is set to `true` and wired to Value. No files are needed."
+    ],
+    "output": [
+      "Result publishes Boolean `false`."
+    ],
+    "walkthrough": [
+      {
+        "node": "Variable",
+        "text": "Send Boolean `true` to Value."
+      },
+      {
+        "node": "Not",
+        "text": "Negate the wired value and send `false`."
+      },
+      {
+        "node": "Output: Result",
+        "text": "Publish Boolean `false`."
+      }
+    ],
+    "notes": []
+  },
+  "null": {
+    "overview": "Pass a connected value or selection through unchanged.",
+    "details": [
+      "Null requires an Input wire. It keeps the inferred type of a scalar, series, or selection; it does not create a missing value.",
+      "The pass-through does not reissue upstream effects or notices."
+    ],
+    "input": [
+      "The Number Variable supplies `12` to Null. Max takes its Left operand from Null and has Right set to `10`. No files are needed."
+    ],
+    "output": [
+      "Null forwards the Number `12`. Max publishes `12` on the named Output, Result."
+    ],
+    "walkthrough": [
+      {
+        "node": "Variable",
+        "text": "Send Number `12` to Null’s Input."
+      },
+      {
+        "node": "Null",
+        "text": "Forward `12` on Result to Max’s Left."
+      },
+      {
+        "node": "Max",
+        "text": "Compare the wired `12` with the saved Right value `10`."
+      },
+      {
+        "node": "Output: Result",
+        "text": "Publish the greater Number, `12`."
+      }
+    ],
+    "notes": []
+  },
+  "on-failure": {
+    "overview": "Inspect failed loop trips and recover their original items when still available.",
+    "details": [
+      "Connect Failures from For Each Out or For Loop Out. Count and Details describe failures even when their original items are no longer available.",
+      "On Failure omits stale files. It omits a group as a whole if any member is stale.",
+      "With no failures, the outputs are inactive, not an active Count of `0`. If **Preview** defers a loop, the final count may be unknown."
+    ],
+    "input": [
+      "Create disposable `bad.txt` and `good.txt` beside the project. Their contents do not matter.",
+      "The file loop is set to Collect. Divide has Left set to `12`; Metadata Index overrides the saved Right value `1`. Set Attribute uses the quotient as Number `Score`."
+    ],
+    "output": [
+      "Successful contains `good.txt` with `Score=12` in memory. Failed contains `bad.txt`. Failure Count reports the Number `1`.",
+      "The first trip deliberately divides by zero. CLI **Run** exits nonzero for that failure; neither file is changed."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Send `bad.txt`, then `good.txt`, to Items."
+      },
+      {
+        "node": "For Each In",
+        "text": "Send each current Item to the Files input on Set Attribute."
+      },
+      {
+        "node": "For Each Metadata",
+        "text": "Send Index `0` or `1` to Divide’s Right input."
+      },
+      {
+        "node": "Divide",
+        "text": "Divide `12` by Index. Index `0` fails; for Index `1`, send the Value `12` to Set Attribute."
+      },
+      {
+        "node": "Set Attribute",
+        "text": "Attach the successful quotient as `Score` on the current Files row."
+      },
+      {
+        "node": "For Each Out",
+        "text": "Collect successful annotated rows on Result and report failed trips on Failures."
+      },
+      {
+        "node": "Output: Successful",
+        "text": "Read the Result branch first to see `good.txt`."
+      },
+      {
+        "node": "On Failure",
+        "text": "Follow the Failures branch next. Recover `bad.txt` on Files and report `1` on Count."
+      },
+      {
+        "node": "Output: Failed",
+        "text": "Publish the original failed file from Files."
+      },
+      {
+        "node": "Output: Failure Count",
+        "text": "Publish the Number `1` from Count."
+      }
+    ],
+    "notes": []
+  },
+  "open-with": {
+    "overview": "Send an eligible document to an approved Windows viewer or editor.",
+    "details": [
+      "Use a trusted absolute `.exe` path. The node passes one document argument without a shell.",
+      "Command and script hosts are blocked, as are executable, script, and shortcut documents.",
+      "**Preview** and Debug do not launch programs. A real Run needs explicit approval in Desktop or the CLI `--allow-open-with` option after review."
+    ],
+    "input": [
+      "Create a disposable `hello.txt` beside the project.",
+      "The saved Application is `C:\\Windows\\System32\\notepad.exe`. Check it against your trusted local Notepad installation and update it if Windows is installed elsewhere."
+    ],
+    "output": [
+      "**Preview** shows the planned handoff for `hello.txt` without launching Notepad.",
+      "If an approved Run successfully hands off the file, Opened contains the resolved path to `hello.txt`. It does not report Notepad’s exit status."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Send the project-relative `hello.txt` on Files."
+      },
+      {
+        "node": "Open With",
+        "text": "Read Files and the saved Application. Preview plans the Notepad handoff only."
+      },
+      {
+        "node": "Output: Opened",
+        "text": "Expose the Files selection from Open With, planned in Preview or handed off after an approved Run."
+      }
+    ],
+    "notes": []
+  },
+  "or": {
+    "overview": "Combine two Boolean tests so either one can make the result true.",
+    "details": [
+      "Or evaluates both inputs. It does not choose a control-flow branch.",
+      "A scalar repeats across a series. Two series pair in row order and require equal real-row counts.",
+      "A missing operand leaves the row missing even if the other operand is `true`."
+    ],
+    "input": [
+      "The two Boolean Variables supply `false` to Left and `true` to Right. The wires override both saved `false` fields. No files are needed."
+    ],
+    "output": [
+      "Result publishes Boolean `true`."
+    ],
+    "walkthrough": [
+      {
+        "node": "Variable (Left)",
+        "text": "Read the Left wire first: it supplies Boolean `false`."
+      },
+      {
+        "node": "Variable (Right)",
+        "text": "Read the Right wire next: it supplies Boolean `true`."
+      },
+      {
+        "node": "Or",
+        "text": "Combine Left and Right; the true operand makes the result `true`."
+      },
+      {
+        "node": "Output: Result",
+        "text": "Publish Boolean `true`."
+      }
+    ],
+    "notes": []
+  },
+  "output": {
+    "overview": "Publish a named result at a project or subnet boundary.",
+    "details": [
+      "Connect a matching typed source to the internal `port` socket. The card itself has no local output.",
+      "An enclosing graph connects to the child Output’s stable port ID on the wrapper, not its label or the name `port`.",
+      "An unwired Output supplies no value."
+    ],
+    "input": [
+      "A Number Variable is set to `42`. The root Output has ID `total`, label Total, and type Number. No files are needed."
+    ],
+    "output": [
+      "Total reports the Number `42`. The Output does not write a report file."
+    ],
+    "walkthrough": [
+      {
+        "node": "Variable",
+        "text": "Send Number `42` on Value."
+      },
+      {
+        "node": "Output: Total",
+        "text": "Receive Value at the boundary port and publish it as Total."
+      }
+    ],
+    "notes": []
+  },
+  "placeholder-visibility": {
+    "overview": "Hide or show Watch Folder sample rows in the Preview display.",
+    "details": [
+      "Visible set to `false` changes the display, not the selection. Downstream nodes still receive the sample rows.",
+      "This setting has no effect on a live **Run**."
+    ],
+    "input": [
+      "Create an empty `inbox` folder beside the project. In Desktop Watch **Preview**, enable one sample name such as `TEXT.txt`. You do not need to create that file.",
+      "Watch Folder uses `inbox`. New Files Only is on; Process Existing Files on Start and Watch File Changes are off. Visible is saved as `false`."
+    ],
+    "output": [
+      "The sample `inbox/TEXT.txt` is hidden in Preview but still contributes to Count. With an empty folder and just that one sample, Count reports `1`.",
+      "A live Watch waits for new arrivals; the Preview setting creates no files."
+    ],
+    "walkthrough": [
+      {
+        "node": "Watch Folder",
+        "text": "In Preview, send the sample and any real folder rows on Files."
+      },
+      {
+        "node": "Placeholder Visibility",
+        "text": "Mark the sample rows hidden and pass the same selection on Files."
+      },
+      {
+        "node": "Count Files",
+        "text": "Count the incoming Files rows, including the hidden sample."
+      },
+      {
+        "node": "Output: Count",
+        "text": "Publish the Number from Count Files."
+      }
+    ],
+    "notes": [
+      "In Watch Preview, an uncached wired Visible value is inspected in a private copy of the current plan. If its supplier plans a destination just to compute visibility, that inspection does not claim the destination in the simulated arrival. The visibility-only supplier does not execute as part of a real arrival."
+    ]
+  },
+  "read-attribute": {
+    "overview": "Read an attribute already attached to a file selection as a typed series.",
+    "details": [
+      "Choose the attribute’s name and its actual type: String, Number, or Boolean. Missing values stay missing.",
+      "The node passes Files through. It does not read disk metadata or convert values. Use Read Property for filesystem metadata or Convert to change the type."
+    ],
+    "input": [
+      "Create a disposable `notes.txt` beside the project. Its contents do not matter.",
+      "Set Attribute saves Number `Score=12`; Read Attribute is set to read `Score` as Number."
+    ],
+    "output": [
+      "Score reports `12` for `notes.txt`. The attribute stays in memory and does not change the file."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Send `notes.txt` on Files."
+      },
+      {
+        "node": "Set Attribute",
+        "text": "Attach Number `Score=12` to the Files row."
+      },
+      {
+        "node": "Read Attribute",
+        "text": "Send the per-file Number `Score` on Attribute."
+      },
+      {
+        "node": "Output: Score",
+        "text": "Publish the series with `12` associated with `notes.txt`."
+      }
+    ],
+    "notes": []
+  },
+  "read-property": {
+    "overview": "Read a Windows file property or a supported path alias into an attribute.",
+    "details": [
+      "Auto infers a type from the saved property. If you wire a property of a different type, choose an explicit type.",
+      "`RelativePath` needs a recorded source root. Preserve path alias spelling prevents alias normalization.",
+      "**Preview** can defer reads for planned or overwritten files. Properties such as `System.Size` need Windows support."
+    ],
+    "input": [
+      "On Windows, create a disposable `report.txt` beside the project with exactly the three ASCII bytes `abc`. Do not add a newline or BOM.",
+      "Read Property uses `System.Size`, with attribute name `Bytes` and type Number."
+    ],
+    "output": [
+      "Bytes reports the Number `3` for `report.txt`. Reading the property does not change the file."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Send `report.txt` on Files."
+      },
+      {
+        "node": "Read Property",
+        "text": "Read `System.Size` as Number `Bytes` and send it on Attribute."
+      },
+      {
+        "node": "Output: Bytes",
+        "text": "Publish the per-file size from Attribute."
+      }
+    ],
+    "notes": []
+  },
+  "read-text": {
+    "overview": "Read a file’s full text without editing the source.",
+    "details": [
+      "Read Text attaches the decoded String to Files under `Text` by default. The Text port exposes a separate per-file series.",
+      "It supports UTF-8 and BOM-tagged UTF-16 and UTF-32. Invalid UTF-8 without a BOM can fall back to Windows-1252.",
+      "Unreadable files and Watch sample rows have no text value. Files still passes them through."
+    ],
+    "input": [
+      "Create UTF-8 `notes.txt` beside the project containing exactly `Status: Ready` with no trailing newline.",
+      "The saved attribute name is `Text`."
+    ],
+    "output": [
+      "Contents reports String `Status: Ready` for `notes.txt`. The file’s bytes remain unchanged."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Send `notes.txt` on Files."
+      },
+      {
+        "node": "Read Text",
+        "text": "Decode the file, attach `Text`, and send the String on the Text port."
+      },
+      {
+        "node": "Output: Contents",
+        "text": "Publish the Text series for `notes.txt`."
+      }
+    ],
+    "notes": [
+      "If Preview supplies a path for a file that has only been planned, Read Text defers instead of inventing the new file's contents. Run can read the actual bytes once the upstream write succeeds."
+    ]
+  },
+  "regex": {
+    "overview": "Extract one capture from the first match of a .NET regular expression.",
+    "details": [
+      "Choose a defined group by number or name. Group `0` returns the entire match.",
+      "Matching is **case-sensitive** by default. A nonmatch or an unmatched optional group leaves a series row missing and gives an error for a scalar.",
+      "Invalid patterns, invalid groups, and match timeouts produce errors."
+    ],
+    "input": [
+      "No files to prepare. The String Variable supplies `ticket-042.txt` to Text.",
+      "The saved Pattern is `ticket-(?<digits>[0-9]+)` and Capture Group is `digits`."
+    ],
+    "output": [
+      "Result is the String `042`, including the leading zero."
+    ],
+    "walkthrough": [
+      {
+        "node": "String Variable",
+        "text": "Sends `ticket-042.txt` to Text."
+      },
+      {
+        "node": "Regex",
+        "text": "Takes the `digits` capture from the first match."
+      },
+      {
+        "node": "Output (Result)",
+        "text": "Reports `042` as a String."
+      }
+    ],
+    "notes": []
+  },
+  "regex-match": {
+    "overview": "Test whether a String contains a .NET regex match.",
+    "details": [
+      "Use start and end anchors for a whole-input test. Matching is **case-sensitive** by default.",
+      "A text series gets a Boolean per present row. Missing rows stay missing.",
+      "Invalid patterns and timeouts are errors, not `false`."
+    ],
+    "input": [
+      "No files to prepare. The String Variable supplies `AB123` to Text.",
+      "The saved Pattern is `^[A-Z][A-Z][0-9][0-9][0-9]$`."
+    ],
+    "output": [
+      "Result is Boolean `true`."
+    ],
+    "walkthrough": [
+      {
+        "node": "String Variable",
+        "text": "Sends `AB123` to Text."
+      },
+      {
+        "node": "Regex Match",
+        "text": "Tests the anchored pattern and sends `true`."
+      },
+      {
+        "node": "Output (Result)",
+        "text": "Reports the Boolean result."
+      }
+    ],
+    "notes": []
+  },
+  "regex-replace": {
+    "overview": "Replace every .NET regex match in a String.",
+    "details": [
+      "Use `$1` or `${name}` to insert a capture and `$$` to insert a literal dollar sign.",
+      "Saved replacements can also use supported row templates. Unmatched text stays as it was.",
+      "The result is text data, not a file edit."
+    ],
+    "input": [
+      "No files to prepare. The String Variable supplies `cat-12 dog-34` to Text.",
+      "The saved Pattern is `([a-z]+)-([0-9]+)` and Replacement is `$2:$1`."
+    ],
+    "output": [
+      "Result is the String `12:cat 34:dog`. The space between matches stays in place."
+    ],
+    "walkthrough": [
+      {
+        "node": "String Variable",
+        "text": "Sends `cat-12 dog-34` to Text."
+      },
+      {
+        "node": "Regex Replace",
+        "text": "Puts the number before the word in each match."
+      },
+      {
+        "node": "Output (Result)",
+        "text": "Reports `12:cat 34:dog`."
+      }
+    ],
+    "notes": []
+  },
+  "remove": {
+    "overview": "Permanently delete selected ordinary files on Run.",
+    "details": [
+      "**Preview** plans the removal. **Run** bypasses the recycle bin.",
+      "Remove refuses stale or read-only rows and does not delete the same resolved target twice.",
+      "Related Copies returns verified copies of successfully removed sources, not the deleted paths."
+    ],
+    "input": [
+      "Create a disposable, writable `throwaway.txt` beside the `.ndir`. Select Files already names that one path."
+    ],
+    "output": [
+      "Preview leaves `throwaway.txt` in place. Run permanently deletes it if the file is still eligible.",
+      "Related Copies is empty because no Copy node supplies a related path."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Sends `throwaway.txt` to Remove."
+      },
+      {
+        "node": "Remove",
+        "text": "Plans deletion in Preview and applies it on Run."
+      },
+      {
+        "node": "Output (Related Copies)",
+        "text": "Receives no copy paths."
+      }
+    ],
+    "important": [
+      "Run permanently deletes eligible files; use a disposable file for this example. For a Copy-to-Remove move, enable Require Writable Source and connect Copied Sources so Remove can check that the source and its related copy have not changed."
+    ]
+  },
+  "remove-attribute": {
+    "overview": "Remove one attached workflow attribute without dropping the selected files.",
+    "details": [
+      "A fixed name removes both path-level and per-occurrence values for that attribute.",
+      "A supported attribute reference can choose the name per row. Other attributes stay in place.",
+      "This changes in-memory annotations, not metadata on disk."
+    ],
+    "input": [
+      "Place an ordinary `notes.txt` beside the `.ndir`. Its contents do not matter.",
+      "Set Attribute saves Number `Score` as `12`. Remove Attribute and Read Attribute both target `Score`."
+    ],
+    "output": [
+      "Kept contains `notes.txt`; its bytes are unchanged.",
+      "Score is a Number series with a missing value for `notes.txt`, not `0`."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Sends `notes.txt` to Files."
+      },
+      {
+        "node": "Set Attribute",
+        "text": "Attaches Number `Score = 12` to the file row."
+      },
+      {
+        "node": "Remove Attribute",
+        "text": "Removes `Score` and forwards the file row."
+      },
+      {
+        "node": "Read Attribute",
+        "text": "Forwards Files and exposes the missing Number on Attribute."
+      },
+      {
+        "node": "Output (Kept)",
+        "text": "Receives `notes.txt` from Files."
+      },
+      {
+        "node": "Output (Score)",
+        "text": "Receives the series from Attribute."
+      }
+    ],
+    "notes": [
+      "The two output steps follow separate wires from Read Attribute; their listing order is not a schedule."
+    ]
+  },
+  "rename": {
+    "overview": "Rename selected files in place by applying a regex to each filename stem.",
+    "details": [
+      "The parent folder and extension stay the same. A single-dot file such as `.env` counts as a stem.",
+      "Replacements support captures and supported row templates. Nonmatches and no-ops pass through.",
+      "Rename does not overwrite occupied destinations. It leaves collided rows out of Files and reports a diagnostic."
+    ],
+    "input": [
+      "Place disposable `draft-01.txt` and `notes.txt` beside the `.ndir`. Leave `final-01.txt` absent.",
+      "The saved pattern is `^draft-(.+)$` and the replacement is `final-$1`."
+    ],
+    "output": [
+      "Preview plans `draft-01.txt` → `final-01.txt` without renaming it.",
+      "On a successful Run, Result lists `final-01.txt` then `notes.txt`. Only `draft-01.txt` changes name."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Sends `draft-01.txt` and `notes.txt` in that order."
+      },
+      {
+        "node": "Rename",
+        "text": "Maps `draft-01.txt` to `final-01.txt` and passes `notes.txt` through."
+      },
+      {
+        "node": "Output (Result)",
+        "text": "Receives both resulting paths on Files."
+      }
+    ],
+    "notes": [
+      "Connect later operations to Rename's Files output when they need the new paths. A sibling holding the old selection does not acquire the renamed files, even if another file later takes an old name."
+    ]
+  },
+  "rename-attribute": {
+    "overview": "Change the label on a typed value or per-file attribute series.",
+    "details": [
+      "The connected String, Number, or Boolean keeps its type and data. A series also keeps its row associations.",
+      "This does not rename an entry in a Files attribute map. Use Set Attribute to attach the returned series."
+    ],
+    "input": [
+      "On Windows, place `report.txt` beside the `.ndir`. Its byte length determines the result.",
+      "Read Property saves `System.Size` as Number `Size`. Rename Attribute saves the new name `Bytes`."
+    ],
+    "output": [
+      "Bytes reports one Number for `report.txt`: the file's byte length. The fixture does not fix the file contents or the numeric result.",
+      "The returned series is named `Bytes`; the file is unchanged."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Sends `report.txt` to Read Property."
+      },
+      {
+        "node": "Read Property",
+        "text": "Reads `System.Size` and sends the Number series `Size` from Attribute."
+      },
+      {
+        "node": "Rename Attribute",
+        "text": "Takes the series on Value and sends it as `Bytes` on Attribute."
+      },
+      {
+        "node": "Output (Bytes)",
+        "text": "Reports the same size under the new label."
+      }
+    ],
+    "notes": []
+  },
+  "rename-group": {
+    "overview": "Change the label of matching File Groups without changing their members or order.",
+    "details": [
+      "The old name matches case-insensitively. Blank or unknown names fail.",
+      "A different existing name is not a valid destination. Use Append in Group Set Operations to combine groups."
+    ],
+    "input": [
+      "Place `a.txt` beside the `.ndir`. Group saves `Drafts`; Rename Group saves `Drafts` as the old name and `Review` as the new name."
+    ],
+    "output": [
+      "Result contains the File Group `Review` with one member, `a.txt`. The file keeps its path."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Sends `a.txt` to Group."
+      },
+      {
+        "node": "Group",
+        "text": "Bundles the file under `Drafts` and sends File Groups."
+      },
+      {
+        "node": "Rename Group",
+        "text": "Changes `Drafts` to `Review` without moving `a.txt`."
+      },
+      {
+        "node": "Output (Result)",
+        "text": "Receives the renamed group."
+      }
+    ],
+    "notes": []
+  },
+  "replace-match": {
+    "overview": "Replace every occurrence of literal text without using regex.",
+    "details": [
+      "Find must be nonempty and is **case-sensitive**. An empty Replacement removes the matches.",
+      "A series keeps its row order. The node returns Strings and does not write to disk."
+    ],
+    "input": [
+      "No files to prepare. The String Variable supplies `Draft draft draft`. Find is `draft` and Replacement is `ready`."
+    ],
+    "output": [
+      "Result is the String `Draft ready ready`. The uppercase `Draft` stays unchanged."
+    ],
+    "walkthrough": [
+      {
+        "node": "String Variable",
+        "text": "Sends `Draft draft draft` to Text."
+      },
+      {
+        "node": "Replace Match",
+        "text": "Replaces the two lowercase matches with `ready`."
+      },
+      {
+        "node": "Output (Result)",
+        "text": "Reports `Draft ready ready`."
+      }
+    ],
+    "notes": []
+  },
+  "replace-text": {
+    "overview": "Overwrite each eligible file with the full String from a named attribute.",
+    "details": [
+      "Compute and attach the replacement upstream. Replace Text does not search the file for matches.",
+      "The attribute defaults to `Text`. Missing or non-String values are skipped with diagnostics; Files pass through.",
+      "Run preserves supported UTF-8 and BOM-tagged UTF-16 or UTF-32. It rejects malformed text and NULs without the legacy fallback of Read Text.",
+      "Skip Unchanged avoids an identical rewrite. Preview does not write."
+    ],
+    "input": [
+      "Create a disposable UTF-8 `notes.txt` beside the `.ndir` with exactly `Draft` and no trailing newline.",
+      "The graph replaces `Draft` with `Final`, attaches it as String `Text`, and has Skip Unchanged on."
+    ],
+    "output": [
+      "Updated contains `notes.txt`. Preview leaves its contents as `Draft`; a successful Run writes exactly `Final` to the same path.",
+      "A second Run on the unchanged result skips the rewrite."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Sends `notes.txt` to Read Text."
+      },
+      {
+        "node": "Read Text",
+        "text": "Sends `Draft` on Text and the file row on Files."
+      },
+      {
+        "node": "Replace Match",
+        "text": "Sends `Final` from the Text branch to Set Attribute's Value."
+      },
+      {
+        "node": "Set Attribute",
+        "text": "Joins the Files and Value wires and attaches `Final` as `Text`."
+      },
+      {
+        "node": "Replace Text",
+        "text": "Uses `Text` as the whole file contents on Run."
+      },
+      {
+        "node": "Output (Updated)",
+        "text": "Receives the original `notes.txt` path on Files."
+      }
+    ],
+    "notes": [
+      "The walkthrough follows both Read Text wires to their join; it does not prescribe a branch schedule."
+    ]
+  },
+  "run-queue": {
+    "overview": "Set execution priority for a file branch.",
+    "details": [
+      "Queue Order is a saved signed 32-bit integer, not an input wire. Lower orders go first; marked terminals precede unmarked ones. Ties follow saved terminal order.",
+      "Put the marker before the effect it should order. An active branch cannot have conflicting orders.",
+      "Subnets and loop bodies schedule their own markers locally.",
+      "The marker passes Files through. It affects which work is requested first, not whether work is triggered or how many workers run. A supplier still has to finish before its consumer can use its value.",
+      "Priority can follow a split in the wires or carry through a value derived from Files. This does not swap operands or activate an inactive branch. In a loop body or Watch batch, an early value supplier can run without pulling a later Files supplier or their shared consumer forward."
+    ],
+    "input": [
+      "Create disposable `early/report.txt` and `late/report.txt` with different contents, plus an empty `out` folder beside the `.ndir`.",
+      "The early branch has order `0`; the late branch has order `10`. Both Copy cards target `out` with Rename on Collision off."
+    ],
+    "output": [
+      "On Run, Early Result reports `out/report.txt` with the contents of `early/report.txt`. The lower order wins even though this branch is saved second.",
+      "Late Result is empty because the late Copy reports a destination collision. Both sources stay in place."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files (early)",
+        "text": "Supplies `early/report.txt` to the order-0 branch."
+      },
+      {
+        "node": "Run Queue (early)",
+        "text": "Forwards Files with Queue Order `0`."
+      },
+      {
+        "node": "Copy (early)",
+        "text": "Targets `out/report.txt` on the higher-priority branch."
+      },
+      {
+        "node": "Output (Early Result)",
+        "text": "Receives the early Copy's Files output."
+      },
+      {
+        "node": "Select Files (late)",
+        "text": "Supplies `late/report.txt` to the order-10 branch."
+      },
+      {
+        "node": "Run Queue (late)",
+        "text": "Forwards Files with Queue Order `10`."
+      },
+      {
+        "node": "Copy (late)",
+        "text": "Targets the same path and skips the occupied destination."
+      },
+      {
+        "node": "Output (Late Result)",
+        "text": "Receives the late Copy's empty Files output."
+      }
+    ],
+    "notes": [
+      "The steps follow branch priority, not saved card order or a trace of individual card execution.",
+      "A file-set join that merges conditional routes can end the inherited priority. Put another marker after the join if the merged work needs a specific order. Moving cards on the canvas does not change the order."
+    ]
+  },
+  "run-tool": {
+    "overview": "Run an explicitly approved external command on selected files.",
+    "details": [
+      "Direct mode normally runs once per eligible file. A standalone `{FilesIn}` supplies its path. Direct Batch expands it into separate arguments in selection order.",
+      "Typed dynamic operands use placeholders such as `{A}` or `{InputA}`. In Batch, other operands use a scalar or the first eligible row. Attached-attribute references require one eligible row.",
+      "Original returns successful inputs that still exist. Direct File and Folder modes use `{StagedOutput}` or `{StagedOutputFolder}` to publish to a fresh path after success. Staging is **not a sandbox**.",
+      "Windows PowerShell mode needs separate approval and cannot use Batch or new outputs. Preview never launches the command, and Debug refuses it."
+    ],
+    "input": [
+      "On Windows, put the ASCII line `Hello` in a disposable `hello.txt` beside the `.ndir`. Verify that `findstr.exe` resolves to the trusted Windows utility.",
+      "The saved command is `findstr.exe /L /C:Hello {FilesIn}`. Use Shell and Batch are off, and Output Kind is `original`.",
+      "Review the resolved executable and command before approving a Run. The CLI approval flag is `--allow-run-tool`."
+    ],
+    "output": [
+      "After a successful approved Run, Matched Files contains the original `hello.txt`. The direct search does not write to it."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Passes `hello.txt` to Files In."
+      },
+      {
+        "node": "Run Tool",
+        "text": "Supplies the path to `findstr.exe` and keeps the original row on success."
+      },
+      {
+        "node": "Output (Matched Files)",
+        "text": "Receives `hello.txt` from Files, not the utility's text output."
+      }
+    ],
+    "notes": [
+      "The saved graph does not use PowerShell. A PowerShell command would also require `--allow-run-tool-shell` in the CLI."
+    ]
+  },
+  "select-files": {
+    "overview": "Build an ordered file selection from explicit paths.",
+    "details": [
+      "Use one path per line in a single String. Blank lines are ignored, and relative paths resolve beside the project.",
+      "A directory, link, missing file, or malformed path fails the selection instead of producing a partial list. A per-file series is not accepted."
+    ],
+    "input": [
+      "Place ordinary `a.txt` and `b.txt` beside the `.ndir`. The saved lines are `b.txt`, `a.txt`, and `b.txt` again."
+    ],
+    "output": [
+      "Selected contains three occurrences in order: `b.txt`, `a.txt`, `b.txt`. The node does not read or change their contents."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Resolves the three lines in order and keeps the duplicate."
+      },
+      {
+        "node": "Output (Selected)",
+        "text": "Receives all three occurrences on Files."
+      }
+    ],
+    "notes": []
+  },
+  "select-group": {
+    "overview": "Return the files in every group with the requested name.",
+    "details": [
+      "Names match case-insensitively. Matching groups and their members keep their order.",
+      "An unknown name is an error. Stale members are omitted, and the selection stays marked incomplete for consumers such as manifest Zip."
+    ],
+    "input": [
+      "Place `a.txt` and `b.txt` beside the `.ndir`. Select Files lists them in that order, Group saves `Review`, and Select Group looks up `review`."
+    ],
+    "output": [
+      "Selected lists `a.txt` then `b.txt`. Neither file changes."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Sends `a.txt` and `b.txt` in order."
+      },
+      {
+        "node": "Group",
+        "text": "Sends File Groups with both files under `Review`."
+      },
+      {
+        "node": "Select Group",
+        "text": "Matches `review` to `Review` and sends its members as Files."
+      },
+      {
+        "node": "Output (Selected)",
+        "text": "Receives `a.txt` followed by `b.txt`."
+      }
+    ],
+    "notes": []
+  },
+  "select-range": {
+    "overview": "Take an ordered slice of selected files, with an optional step between rows.",
+    "details": [
+      "Start and End are **zero-based** and inclusive. They default to `0` and `2`. Interval is a positive whole number and defaults to `1`.",
+      "End clips to the available rows. Starting past the end gives an empty selection; End below Start is invalid.",
+      "Watch Preview samples are indexed separately from real files."
+    ],
+    "input": [
+      "Place `a.txt` through `e.txt` beside the `.ndir`. The saved selection lists them alphabetically.",
+      "Start Index is `1`, End Index is `4`, and Interval is `2`."
+    ],
+    "output": [
+      "Selected contains `b.txt` then `d.txt`, from positions `1` and `3`. No files change."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Sends the five paths in alphabetical order."
+      },
+      {
+        "node": "Select Range",
+        "text": "Starts at row `1` and takes every second row through index `4`."
+      },
+      {
+        "node": "Output (Selected)",
+        "text": "Receives `b.txt` and `d.txt` on Files."
+      }
+    ],
+    "notes": []
+  },
+  "set-attribute": {
+    "overview": "Attach a typed workflow attribute to selected rows or replace one with the same name.",
+    "details": [
+      "The type is String, Number, or Boolean. A scalar applies to all rows.",
+      "A series must match the current file occurrences, including samples where relevant. Equal lengths are not enough. Missing associations or conflicting values cause errors.",
+      "Supported saved Value templates can render per row. The annotations live in memory, not on disk."
+    ],
+    "input": [
+      "Place `a.txt` and `b.txt` beside the `.ndir`. The saved settings are Attribute `Stage`, Type String, and Value `review`."
+    ],
+    "output": [
+      "Stage is a String series: `review` for `a.txt` and `review` for `b.txt`, in that order. Neither file changes."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Sends `a.txt` and `b.txt` to Files."
+      },
+      {
+        "node": "Set Attribute",
+        "text": "Attaches String `Stage = review` to both rows."
+      },
+      {
+        "node": "Read Attribute",
+        "text": "Reads String `Stage` from Files and sends it on Attribute."
+      },
+      {
+        "node": "Output (Stage)",
+        "text": "Reports the two `review` values."
+      }
+    ],
+    "notes": [
+      "Reordering the target files does not swap directly wired series values: real values follow their source paths. If a different file now occupies one of those paths, read the series again from the current selection."
+    ]
+  },
+  "set-placeholder-attribute": {
+    "overview": "Assign typed attributes to Watch Folder sample rows in Preview.",
+    "details": [
+      "Only sample occurrences get the override. A series must match those sample occurrences.",
+      "Real files retain their values. Run forwards the real selection without applying the placeholder setting."
+    ],
+    "input": [
+      "Create `inbox` beside the `.ndir`. Enable Watch sample names in Desktop Preview, for example `TEXT.txt`. To see a real row beside the sample, place a disposable file in `inbox`.",
+      "Watch Folder saves New Files Only on, with the startup scan and change tracking off. The two attribute cards save Number `Score` at `12` and `99`, respectively."
+    ],
+    "output": [
+      "In Desktop Preview, Score reports `99` for each sample and `12` for any real files shown. No sample file is created.",
+      "On Run, Score reports `12` for new real arrivals. The saved watcher skips preexisting files at startup."
+    ],
+    "walkthrough": [
+      {
+        "node": "Watch Folder",
+        "text": "Supplies Preview rows from `inbox`, including enabled samples."
+      },
+      {
+        "node": "Set Attribute",
+        "text": "Sets Number `Score = 12` on the incoming Files rows."
+      },
+      {
+        "node": "Set Placeholder Attribute",
+        "text": "Changes `Score` to `99` on sample rows only."
+      },
+      {
+        "node": "Read Attribute",
+        "text": "Sends the Number `Score` series on Attribute."
+      },
+      {
+        "node": "Output (Score)",
+        "text": "Reports the scores for the rows Watch Folder supplied."
+      }
+    ],
+    "notes": []
+  },
+  "sort": {
+    "overview": "Reorder file rows using a file property or an attached attribute.",
+    "details": [
+      "The default is ascending `System.FileName`. On Windows, an attached attribute of the requested name takes precedence over the property.",
+      "Ties keep their input order. Missing keys stay last even in descending order. A computed key name must agree across rows.",
+      "Preview may defer sorting if the needed metadata belongs to a file that has yet to be created or updated."
+    ],
+    "input": [
+      "On Windows, place `a.txt`, `b.txt`, and `c.txt` beside the `.ndir`. The saved selection lists `c.txt`, `a.txt`, then `b.txt`.",
+      "Sort uses `System.FileName` with Descending off."
+    ],
+    "output": [
+      "Sorted contains `a.txt`, `b.txt`, and `c.txt` in that order. No file changes name or contents."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Sends `c.txt`, `a.txt`, then `b.txt`."
+      },
+      {
+        "node": "Sort",
+        "text": "Orders the rows by `System.FileName`, ascending."
+      },
+      {
+        "node": "Output (Sorted)",
+        "text": "Receives `a.txt`, `b.txt`, then `c.txt`."
+      }
+    ],
+    "notes": []
+  },
+  "split": {
+    "overview": "Partition selected files into Matched and Unmatched without changing their order within either result.",
+    "details": [
+      "A connected Boolean takes precedence over the saved NCalc condition. A scalar routes all rows; a series must match current file occurrences unambiguously. Missing values go to Unmatched.",
+      "In a saved expression, reference upstream attributes in brackets. An unknown name is an error for a real row, not an ordinary nonmatch."
+    ],
+    "input": [
+      "On Windows, place `notes.txt` and `cover.png` beside the `.ndir`. Their contents do not matter.",
+      "Read Property saves `System.FileExtension` as String `Ext`. Split saves `[Ext] = '.txt'` and has no Boolean wire."
+    ],
+    "output": [
+      "Matched contains `notes.txt`. Unmatched contains `cover.png`. Neither file changes."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Sends `notes.txt` and `cover.png` to Read Property."
+      },
+      {
+        "node": "Read Property",
+        "text": "Attaches `.txt` and `.png` as `Ext` and sends Files."
+      },
+      {
+        "node": "Split",
+        "text": "Tests `[Ext] = '.txt'` and routes each file to its port."
+      },
+      {
+        "node": "Output (Matched)",
+        "text": "Receives `notes.txt` from Matched."
+      },
+      {
+        "node": "Output (Unmatched)",
+        "text": "Receives `cover.png` from Unmatched."
+      }
+    ],
+    "notes": [
+      "The output steps follow separate result wires, not an execution schedule."
+    ]
+  },
+  "starts-with": {
+    "overview": "Test whether a String begins with a literal prefix.",
+    "details": [
+      "Comparison is ordinal and case-insensitive. It does not trim the prefix or interpret it as a regex.",
+      "An empty prefix matches any present String. Missing series rows stay missing."
+    ],
+    "input": [
+      "No files to prepare. The String Variable supplies `inv-042`, and the saved prefix is `INV-`."
+    ],
+    "output": [
+      "Result is Boolean `true`."
+    ],
+    "walkthrough": [
+      {
+        "node": "String Variable",
+        "text": "Sends `inv-042` to the text input."
+      },
+      {
+        "node": "Starts With",
+        "text": "Matches `INV-` at the start without regard to case."
+      },
+      {
+        "node": "Output (Result)",
+        "text": "Reports `true`."
+      }
+    ],
+    "notes": []
+  },
+  "subnet": {
+    "overview": "Put a child graph behind named inputs, outputs, and promoted fields.",
+    "details": [
+      "The saved `subnet` kind is a named wrapper with a child network, not a registry node. Child Input and Output cards define typed wrapper ports by stable IDs. Nesting is limited to eight levels.",
+      "To promote a scalar field, give the child Input parameter metadata with the same ID and type as its port. Save the wrapper value under that ID.",
+      "An applicable CLI binding wins. Otherwise an enclosing wire takes precedence over an enabled child default, which takes precedence over the promoted wrapper literal.",
+      "A project with `subnetExport: true` uses a sole wrapper to expose the child interface to the CLI."
+    ],
+    "input": [
+      "No files to prepare. The Greeting wrapper saves the promoted String Prefix as `Hello, `, including the final space. No parent wire feeds it.",
+      "Inside Greeting, Concat saves Right as `Ada`. Its Left comes from the child Prefix input."
+    ],
+    "output": [
+      "The child Greeting output exposes `Hello, Ada` on the wrapper's `greeting` port. The parent Result reports the same String."
+    ],
+    "walkthrough": [
+      {
+        "node": "Greeting (Subnet)",
+        "text": "Supplies the saved Prefix and exposes the child `greeting` port."
+      },
+      {
+        "node": "Input (Prefix, inside Greeting)",
+        "text": "Sends `Hello, ` through the child port to Concat's Left."
+      },
+      {
+        "node": "Concat (inside Greeting)",
+        "text": "Appends the saved Right value `Ada`."
+      },
+      {
+        "node": "Output (Greeting, inside Greeting)",
+        "text": "Exposes `Hello, Ada` on the wrapper's `greeting` port."
+      },
+      {
+        "node": "Output (Result, parent)",
+        "text": "Reads the wrapper port and reports `Hello, Ada`."
+      }
+    ],
+    "notes": [
+      "This `.ndir` is an ordinary project, not a subnet export.",
+      "In a routed graph, requesting one export does not request the other exports, but independent child terminals can still run on the first value request. Gate effectful work with its own dependency when it should only run on a particular route."
+    ]
+  },
+  "subtract": {
+    "overview": "Return the signed difference between Left and Right as a decimal Number.",
+    "details": [
+      "Switching the inputs reverses the sign. A scalar broadcasts across a series.",
+      "Two series need the same count of real rows. They pair by position and use the first series' associations. A missing operand leaves the result missing."
+    ],
+    "input": [
+      "No files to prepare. The Number Variable supplies Left as `10`; Right is saved as `12`."
+    ],
+    "output": [
+      "Result is the Number `-2`."
+    ],
+    "walkthrough": [
+      {
+        "node": "Number Variable",
+        "text": "Sends `10` to Left."
+      },
+      {
+        "node": "Subtract",
+        "text": "Subtracts the saved Right value `12`."
+      },
+      {
+        "node": "Output (Result)",
+        "text": "Reports `-2`."
+      }
+    ],
+    "notes": []
+  },
+  "throw-message": {
+    "overview": "Emit a workflow notice and optionally forward a typed value.",
+    "details": [
+      "Severity is Message (`0`), Warning (`1`), or Error (`2`). The optional Input keeps its inferred type on Result.",
+      "An Error can fail a loop iteration. The node does not route Files like Branch or undo earlier effects."
+    ],
+    "input": [
+      "No files to prepare. The Number Variable supplies `3`. Severity is Warning (`1`) and Message is `Three files need review`."
+    ],
+    "output": [
+      "Run reports the warning `Three files need review`. Result is still the Number `3`."
+    ],
+    "walkthrough": [
+      {
+        "node": "Number Variable",
+        "text": "Sends `3` to Input."
+      },
+      {
+        "node": "Throw Message",
+        "text": "Reports the warning and forwards `3` on Result."
+      },
+      {
+        "node": "Output (Result)",
+        "text": "Reports the unchanged Number `3`."
+      }
+    ],
+    "notes": []
+  },
+  "trim-string": {
+    "overview": "Keep the part of a String between two inclusive positions.",
+    "details": [
+      "Both positions default to `0`. They are zero-based and count Unicode text elements, not UTF-16 code units.",
+      "Use nonnegative whole numbers with Start no greater than End. End must be inside the text; the node does not clip the range or trim whitespace.",
+      "For a text series, it slices each row separately."
+    ],
+    "input": [
+      "No files to prepare. The String Variable supplies `ABC-123.txt`. Start is `4` and End is `6`."
+    ],
+    "output": [
+      "Result is the String `123`."
+    ],
+    "walkthrough": [
+      {
+        "node": "String Variable",
+        "text": "Sends `ABC-123.txt` to Text."
+      },
+      {
+        "node": "Trim String",
+        "text": "Keeps positions `4` through `6`, inclusive."
+      },
+      {
+        "node": "Output (Result)",
+        "text": "Reports `123` as a String."
+      }
+    ],
+    "notes": []
+  },
+  "unzip": {
+    "overview": "Extract ZIP members to a local folder without overwriting existing files.",
+    "details": [
+      "Unzip does not extract non-ZIP inputs. It checks entry paths, types, sizes, CRCs, and conflicts, and stages extraction before publishing.",
+      "A late collision can still fail after earlier members have been published.",
+      "Files lists surviving inputs followed by extracted paths. Remove Archive defaults off; on Windows it can remove a verified archive after successful extraction.",
+      "Preview validates and plans without publishing."
+    ],
+    "input": [
+      "Place a trusted disposable `sample.zip` beside the `.ndir` with one file member, `docs/readme.txt`. Leave `unpacked` absent.",
+      "The saved Extraction Folder is `unpacked`, and Remove Archive is off."
+    ],
+    "output": [
+      "On a successful Run, Extracted lists `sample.zip` followed by `unpacked/docs/readme.txt`. The original archive stays in place.",
+      "Preview does not create the folder or the extracted file."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Sends `sample.zip` to Unzip."
+      },
+      {
+        "node": "Unzip",
+        "text": "Targets `unpacked` and keeps the original archive."
+      },
+      {
+        "node": "Output (Extracted)",
+        "text": "Receives the archive path and extracted file path from Files."
+      }
+    ],
+    "notes": []
+  },
+  "validate-json": {
+    "overview": "Separate JSON documents that satisfy a schema from those that do not.",
+    "details": [
+      "The inline schema uses Draft 2020-12 and allows only local fragment references. It does not fetch remote schemas.",
+      "Read JSON from disk or from a named String Source Attribute. Schema `true` accepts any well-formed JSON.",
+      "Malformed JSON and schema mismatches go to Invalid with a `Validation Error` attribute. Read failures are diagnosed separately, and an invalid schema is a node error."
+    ],
+    "input": [
+      "Beside the `.ndir`, create UTF-8 `ok.json` containing `{\"name\":\"Ada\"}` and `bad.json` containing `{}`.",
+      "The saved inline schema is `{\"type\":\"object\",\"required\":[\"name\"]}`. Source Attribute is unset, so the node reads the files."
+    ],
+    "output": [
+      "Valid contains `ok.json`. Invalid contains `bad.json`, with a `Validation Error` for the missing `name` property. The files are unchanged."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Sends `ok.json` then `bad.json` on Files."
+      },
+      {
+        "node": "Validate JSON",
+        "text": "Reads both documents and checks for an object with `name`."
+      },
+      {
+        "node": "Output (Valid)",
+        "text": "Receives `ok.json` from Valid."
+      },
+      {
+        "node": "Output (Invalid)",
+        "text": "Receives `bad.json` from Invalid."
+      }
+    ],
+    "notes": [
+      "The output steps follow separate result wires; the listing does not set their execution order."
+    ]
+  },
+  "variable": {
+    "overview": "Supply a fixed typed literal inside the graph.",
+    "details": [
+      "The Value field has no input wire. The saved `variableType` tells the node to parse its text as a String, Number, or Boolean.",
+      "Use Input when a caller or a parent graph should be able to supply the value."
+    ],
+    "input": [
+      "No files to prepare. Variable saves `2.5` with type Number. Multiply saves Right as `4`; the wire overrides its saved Left value `0`."
+    ],
+    "output": [
+      "Result is the Number `10`."
+    ],
+    "walkthrough": [
+      {
+        "node": "Number Variable",
+        "text": "Parses `2.5` as a Number and sends it to Left."
+      },
+      {
+        "node": "Multiply",
+        "text": "Multiplies the wired `2.5` by the saved `4`."
+      },
+      {
+        "node": "Output (Result)",
+        "text": "Reports `10`."
+      }
+    ],
+    "notes": []
+  },
+  "watch-folder": {
+    "overview": "Keep a workflow running and supply files as they arrive in one local folder.",
+    "details": [
+      "Watch Folder only works at the graph root and does not recurse. Its folder must exist, and startup settings must resolve without effects.",
+      "By default, Watch Folder scans at startup and emits settled folder contents on arrivals. New Files Only limits each batch to triggered files and lets you opt into the initial scan.",
+      "Watch File Changes also watches updates to existing files. Preview samples are not real files.",
+      "Use at most one watcher per physical folder, even if the folder can be spelled more than one way. Startup settings must resolve to complete scalar values without relying on an arrival. The watched folder stays fixed until you restart the watch.",
+      "The watcher waits for files to be ready before handing them to the graph. Each batch gets a fresh evaluation for the watcher that triggered it; an independent effect with no live dependency on that trigger is not run with the batch.",
+      "Moving a file into the folder can trigger a batch. Renaming a file already there does not by itself trigger one; renaming a pending arrival keeps that arrival pending. A separate edit trigger, if enabled, can still apply."
+    ],
+    "input": [
+      "Create disposable `inbox` and `out` folders beside the `.ndir`. Keep `out/new.txt` absent.",
+      "New Files Only is on. Process Existing Files on Start and Watch File Changes are off. Copy targets `out` with Rename on Collision off.",
+      "For a live test, wait until Run is watching, then add `new.txt` to `inbox`. Stop the active Run when finished."
+    ],
+    "output": [
+      "For that arrival, Copied reports `out/new.txt` with the contents of `inbox/new.txt`. The original stays in `inbox`; files already present at startup are not copied."
+    ],
+    "walkthrough": [
+      {
+        "node": "Watch Folder",
+        "text": "Sends the settled `inbox/new.txt` arrival on Files."
+      },
+      {
+        "node": "Copy",
+        "text": "Copies it to `out/new.txt`, outside the watched folder."
+      },
+      {
+        "node": "Output (Copied)",
+        "text": "Receives the destination path from Files."
+      }
+    ],
+    "important": [
+      "Write results outside the watched folder. A write inside it can be detected as a new event and trigger the workflow again."
+    ],
+    "notes": [
+      "Watch Preview simulates a batch and does not start a live Watch Run. Its planned outputs do not reserve names for the real batch.",
+      "During Watch, NodeDir's destination checks refuse writes directly into any monitored folder. An ordinary child folder is outside that exact-directory guard unless separately watched."
+    ]
+  },
+  "write-text-file": {
+    "overview": "Create one new UTF-8 file from a String.",
+    "details": [
+      "The node writes no BOM and adds no newline. The local parent folder must already exist or be planned by an earlier node in Preview.",
+      "Write Text File does not create parent folders or overwrite an existing file. It returns the new path on Files."
+    ],
+    "input": [
+      "Create a disposable `out` folder beside the `.ndir` and leave `out/greeting.txt` absent.",
+      "The String Variable supplies `Hello, Ada!` to Contents. The saved Destination Path is `out/greeting.txt`."
+    ],
+    "output": [
+      "Preview reserves `out/greeting.txt` without creating it. Run creates that file with exactly `Hello, Ada!`, without a BOM or trailing newline. Written reports its path."
+    ],
+    "walkthrough": [
+      {
+        "node": "String Variable",
+        "text": "Sends `Hello, Ada!` to Contents."
+      },
+      {
+        "node": "Write Text File",
+        "text": "Uses the supplied text at the saved path `out/greeting.txt`."
+      },
+      {
+        "node": "Output (Written)",
+        "text": "Receives the new path from Files."
+      }
+    ],
+    "notes": [
+      "Debug Mode refuses this node: its write is not supported by the rollback journal. Use Preview to inspect the planned destination without writing."
+    ]
+  },
+  "zip": {
+    "overview": "Pack selected current files into a new ZIP without overwriting a destination.",
+    "details": [
+      "Member names are basenames unless Preserve Relative Paths uses recorded source roots. Names must be safe and unique.",
+      "An optional manifest writes a JSON array of member names in archive order. It requires a complete selection, an existing working folder outside the source roots, and a destination outside those roots. On Windows the working folder and destination must be on the same drive.",
+      "Files includes surviving sources followed by the ZIP. Archive returns just the ZIP.",
+      "Remove Source Files defaults off. On Windows it can remove verified sources after publication. Preview only plans."
+    ],
+    "input": [
+      "Place disposable `a.txt` and `b.txt` beside the `.ndir`, with `handoff.zip` absent. The saved selection lists `a.txt` first.",
+      "Zip targets `handoff.zip`. Preserve Relative Paths and Remove Source Files are off, and no manifest is configured."
+    ],
+    "output": [
+      "Archive reports only `handoff.zip`. On Run, it contains `a.txt` then `b.txt`; both originals remain beside the project.",
+      "Preview does not create the archive."
+    ],
+    "walkthrough": [
+      {
+        "node": "Select Files",
+        "text": "Sends `a.txt` and `b.txt` in that order."
+      },
+      {
+        "node": "Zip",
+        "text": "Packs the files by basename and exposes `handoff.zip` on Archive."
+      },
+      {
+        "node": "Output (Archive)",
+        "text": "Receives only the ZIP path, not the source paths."
+      }
+    ],
+    "notes": []
+  }
+}

@@ -553,7 +553,7 @@
                           Tag="OpenAdministrator" Click="MenuAction" />
             </MenuItem>
             <MenuItem Header="_Help" Style="{StaticResource CompactMenuHeader}">
-                <MenuItem Header="_Documentation" />
+                <MenuItem Header="_Documentation" Tag="Documentation" Click="MenuAction" />
                 <MenuItem Header="_Property Reference" Tag="PropertyReference" Click="MenuAction" />
                 <MenuItem Header="_About" Tag="About" Click="MenuAction" />
             </MenuItem>

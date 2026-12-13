@@ -1,0 +1,21 @@
+{
+  "version": 4,
+  "subnetExport": false,
+  "options": {},
+  "graph": {
+    "nodes": [
+      { "kind": "select-files", "x": 0, "y": 0, "parameters": { "value": "example-data/note.txt\nexample-data/second.txt" } },
+      { "kind": "group", "x": 255, "y": 0, "parameters": { "value": "Packet" } },
+      { "kind": "for-each-in", "x": 510, "y": 0, "parameters": { "type": "File Groups" }, "loopId": "505b3a96-a493-4573-bcf5-2fb774556a80" },
+      { "kind": "for-each-metadata", "x": 510, "y": 180, "parameters": {}, "loopId": "505b3a96-a493-4573-bcf5-2fb774556a80" },
+      { "kind": "for-each-out", "x": 765, "y": 0, "parameters": { "type": "File Groups", "mode": "Collect" }, "loopId": "505b3a96-a493-4573-bcf5-2fb774556a80" },
+      { "kind": "output", "x": 1020, "y": 0, "parameters": {}, "port": { "id": "packets", "label": "Packets", "type": "FileGroups" } }
+    ],
+    "links": [
+      { "from": 0, "to": 1, "source": "files", "target": "files" },
+      { "from": 1, "to": 2, "source": "groups", "target": "items" },
+      { "from": 2, "to": 4, "source": "item", "target": "result" },
+      { "from": 4, "to": 5, "source": "result", "target": "port" }
+    ]
+  }
+}

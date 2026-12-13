@@ -366,7 +366,7 @@ public sealed class EditorTests
             var child = Assert.IsType<WorkflowGraph>(window.DataContext);
             var search = Assert.IsType<TextBox>(window.FindName("NodeSearch"));
             var matches = Assert.IsType<ListBox>(window.FindName("NodeMatches"));
-            window.OpenNodePalette(new Point(80, 100));
+            OpenPalette(window, new Point(80, 100));
             ClickPaletteRow(matches, "Subnet");
             Assert.Equal(new[] { "Back to folders", "Input", "Output" }, PaletteLabels(matches));
             search.Text = "containing graph";
@@ -1337,7 +1337,8 @@ public sealed class EditorTests
             var container = Assert.IsType<ItemContainer>(editor.ItemContainerGenerator.ContainerFromItem(source));
             editor.SelectedItem = source;
             Assert.True(container.Focus());
-            WithUnmodifiedInput(() => Assert.True(RaiseEditorKey(container, Key.Tab)));
+            EnsureCanvasMouseSource(editor, new Point(100, 100));
+            WithUnmodifiedInput(() => Assert.True(RaiseEditorKey(container, Key.Tab)), pressedButton: 0);
             var search = Assert.IsType<TextBox>(window.FindName("NodeSearch"));
             PumpUntil(window.Dispatcher, () => search.IsKeyboardFocused);
             Assert.True(RaisePaletteKey(search, PresentationSource.FromVisual(search)!, Key.Escape));
@@ -1406,11 +1407,11 @@ public sealed class EditorTests
             var pending = Assert.Single(VisualDescendants(editor).OfType<PendingConnection>());
 
             MoveMouseTo(output);
-            MouseButtonInput(output, MouseButton.Left, pressed: true);
-            Assert.Equal(MouseButtonState.Pressed, Mouse.LeftButton);
+            WithAmbientKeyDown(0x41 /* VK_A */, () => MouseButtonInput(output, MouseButton.Left, pressed: true,
+                verify: () => Assert.Equal(MouseButtonState.Pressed, Mouse.LeftButton)));
             Assert.True(output.IsPendingConnection);
             Assert.True(output.IsMouseCaptured);
-            MouseButtonInput(output, MouseButton.Left, pressed: false);
+            WithAmbientKeyDown(0x02 /* VK_RBUTTON */, () => MouseButtonInput(output, MouseButton.Left, pressed: false));
             Assert.True(output.IsPendingConnection);
             Assert.True(pending.IsVisible);
             Assert.False(editor.IsMouseCaptureWithin);
@@ -1461,8 +1462,8 @@ public sealed class EditorTests
             MoveMouseTo(output);
             MouseButtonInput(output, MouseButton.Left, pressed: true);
             Assert.True(output.IsMouseCaptured);
-            MoveMouseTo(input);
-            MouseButtonInput(output, MouseButton.Left, pressed: false);
+            MoveMouseTo(input, leftPressed: true);
+            WithAmbientKeyDown(0x02 /* VK_RBUTTON */, () => MouseButtonInput(output, MouseButton.Left, pressed: false));
 
             Assert.Same(b.Inputs[1], Assert.Single(graph.Links).To);
             Assert.False(output.IsPendingConnection);
@@ -1522,12 +1523,12 @@ public sealed class EditorTests
             tabs.SelectedItem = rootTab;
             output = BoundConnector(editor, source.Output);
             output.BeginConnecting();
-            window.OpenNodePalette(new Point(270, 200));
+            OpenPalette(window, new Point(270, 200));
             Assert.True(popup.IsOpen);
             tabs.SelectedItem = otherTab;
             Assert.False(popup.IsOpen);
             tabs.SelectedItem = rootTab;
-            window.OpenNodePalette(new Point(270, 200));
+            OpenPalette(window, new Point(270, 200));
             var search = Assert.IsType<TextBox>(window.FindName("NodeSearch"));
             PumpUntil(window.Dispatcher, () => search.IsKeyboardFocused);
             search.Text = "multiply";
@@ -1550,6 +1551,24 @@ public sealed class EditorTests
         editor.UpdateLayout();
     }
 
+    private static void OpenPalette(MainWindow window, Point point)
+    {
+        var editor = (NodifyEditor)window.FindName("Editor");
+        EnsureCanvasMouseSource(editor, point);
+        WithUnmodifiedInput(() => window.OpenNodePalette(point), pressedButton: 0);
+    }
+
+    private static void EnsureCanvasMouseSource(NodifyEditor editor, Point point)
+    {
+        // Without a WPF mouse source the palette falls back to physical button state.
+        // Seed the source with a local mouse move before simulating a button-free request.
+        if (Mouse.PrimaryDevice.ActiveSource is not null)
+            return;
+        MoveMouseTo(editor, point);
+        if (Mouse.Captured is null)
+            ReleaseCapture();
+    }
+
     private static void ClickCanvas(FrameworkElement target)
     {
         MoveMouseTo(target);
@@ -1557,9 +1576,10 @@ public sealed class EditorTests
         MouseButtonInput(target, MouseButton.Left, pressed: false);
     }
 
-    private static void MoveMouseTo(FrameworkElement target) => MoveMouseTo(target, new(target.ActualWidth / 2, target.ActualHeight / 2));
+    private static void MoveMouseTo(FrameworkElement target, bool leftPressed = false) =>
+        MoveMouseTo(target, new(target.ActualWidth / 2, target.ActualHeight / 2), leftPressed);
 
-    private static void MoveMouseTo(FrameworkElement target, Point point)
+    private static void MoveMouseTo(FrameworkElement target, Point point, bool leftPressed = false)
     {
         // Use an HWND mouse move so Nodify's real mouse device sees graph-space coordinates.
         // Temporary native capture activates WPF input without moving the desktop cursor.
@@ -1567,10 +1587,11 @@ public sealed class EditorTests
         if (Mouse.PrimaryDevice.ActiveSource != source)
             SetCapture(source.Handle);
         var device = source.CompositionTarget!.TransformToDevice.Transform(target.TranslatePoint(point, (UIElement)source.RootVisual));
-        SendMessage(source.Handle, 0x0200 /* WM_MOUSEMOVE */, 0, PackPoint(device));
+        WithUnmodifiedInput(() => SendMessage(source.Handle, 0x0200 /* WM_MOUSEMOVE */, leftPressed ? 1 /* MK_LBUTTON */ : 0, PackPoint(device)),
+            pressedButton: leftPressed ? 1 : 0);
     }
 
-    private static void MouseButtonInput(FrameworkElement target, MouseButton button, bool pressed)
+    private static void MouseButtonInput(FrameworkElement target, MouseButton button, bool pressed, Action? verify = null)
     {
         var key = button switch
         {
@@ -1589,7 +1610,8 @@ public sealed class EditorTests
                 args.RoutedEvent = pressed ? Mouse.MouseDownEvent : Mouse.MouseUpEvent;
                 target.RaiseEvent(args);
             }
-        }, key, pressed);
+            verify?.Invoke();
+        }, pressedButton: pressed ? key : 0);
         if (Mouse.Captured is null)
             ReleaseCapture();
     }
@@ -1598,19 +1620,40 @@ public sealed class EditorTests
     {
         SendMessage(hwnd, 0x0100 /* WM_KEYDOWN */, 0x09 /* VK_TAB */, 0x000F0001);
         SendMessage(hwnd, 0x0101 /* WM_KEYUP */, 0x09 /* VK_TAB */, unchecked((int)0xC00F0001));
-    });
+    }, pressedButton: 0);
 
-    private static void WithUnmodifiedInput(Action dispatch, int button = 0, bool pressed = false)
+    // Model interference in this STA only; never send physical input.
+    private static void WithAmbientKeyDown(int key, Action dispatch)
     {
         var original = new byte[256];
         Assert.True(GetKeyboardState(original));
-        // Keep the simulated button state between events, but never inherit physical modifiers.
-        if (button != 0)
-            original[button] = pressed ? (byte)0x80 : (byte)0;
         var input = (byte[])original.Clone();
-        Array.Clear(input, 0x10 /* VK_SHIFT */, 3); // Shift, Control, Alt
-        Array.Clear(input, 0x5B /* VK_LWIN */, 2);
-        Array.Clear(input, 0xA0 /* VK_LSHIFT */, 6); // Left/right Shift, Control, Alt
+        input[key] |= 0x80;
+        Assert.True(SetKeyboardState(input));
+        try { dispatch(); }
+        finally { Assert.True(SetKeyboardState(original)); }
+    }
+
+    private static void WithUnmodifiedInput(Action dispatch, int? pressedButton = null)
+    {
+        var original = new byte[256];
+        Assert.True(GetKeyboardState(original));
+        var input = (byte[])original.Clone();
+        if (pressedButton is { } button)
+        {
+            // Nodify matches plain clicks only when no keyboard key is down, and releases
+            // wire capture only when all mouse buttons are up. Keep toggle bits, not ambient presses.
+            for (var i = 0; i < input.Length; i++)
+                input[i] &= 0x7F;
+            if (button != 0)
+                input[button] |= 0x80;
+        }
+        else
+        {
+            Array.Clear(input, 0x10 /* VK_SHIFT */, 3); // Shift, Control, Alt
+            Array.Clear(input, 0x5B /* VK_LWIN */, 2);
+            Array.Clear(input, 0xA0 /* VK_LSHIFT */, 6); // Left/right Shift, Control, Alt
+        }
         Assert.True(SetKeyboardState(input));
         try { dispatch(); }
         finally { Assert.True(SetKeyboardState(original)); }
@@ -1704,7 +1747,7 @@ public sealed class EditorTests
             }
             var previous = graph.Nodes.ToArray();
             var label = input ? "Input" : "Output";
-            window.OpenNodePalette(new Point(80, 100));
+            OpenPalette(window, new Point(80, 100));
             Assert.IsType<TextBox>(window.FindName("NodeSearch")).Text = label;
             var inspect = window.Dispatcher.InvokeAsync(() =>
             {
@@ -2540,7 +2583,11 @@ public sealed class EditorTests
             Assert.True(editor.IsKeyboardFocusWithin);
             var delete = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(editor)!, 0, Key.Delete)
                 { RoutedEvent = Keyboard.PreviewKeyDownEvent };
-            editor.RaiseEvent(delete);
+            WithAmbientKeyDown(0xA2 /* VK_LCONTROL */, () =>
+            {
+                Assert.True(Keyboard.Modifiers.HasFlag(ModifierKeys.Control));
+                WithUnmodifiedInput(() => editor.RaiseEvent(delete));
+            });
             Assert.True(delete.Handled);
             Assert.Equal(keep.Where(link => !removedNodes.Contains(link.From.Node) && !removedNodes.Contains(link.To.Node)), graph.Links.ToArray());
             Assert.Equal(nodes.Except(removedNodes), graph.Nodes.ToArray());
@@ -3199,7 +3246,10 @@ public sealed class EditorTests
             var graph = Assert.IsType<WorkflowGraph>(window.DataContext);
             var editor = Assert.IsAssignableFrom<NodifyEditor>(window.FindName("Editor"));
             var matches = Assert.IsType<ListBox>(window.FindName("NodeMatches"));
-            window.OpenNodePalette(new Point(90, 100));
+            var point = new Point(90, 100);
+            EnsureCanvasMouseSource(editor, point);
+            Assert.Same(PresentationSource.FromVisual(editor), Mouse.PrimaryDevice.ActiveSource);
+            WithAmbientKeyDown(0x02 /* VK_RBUTTON */, () => OpenPalette(window, point));
             ClickPaletteRow(matches, "String");
             var entry = Assert.Single(matches.Items.Cast<object>().OfType<NodeDefinition>(), item => item.Name == "Build String");
             var palette = new ContentPresenter { Content = entry, ContentTemplate = matches.ItemTemplate };

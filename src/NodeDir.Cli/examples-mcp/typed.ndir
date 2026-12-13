@@ -1,0 +1,52 @@
+{
+  "version": 4,
+  "subnetExport": false,
+  "options": {},
+  "graph": {
+    "nodes": [
+      {
+        "kind": "input",
+        "parameters": {
+          "set-default": "true",
+          "default-value": "3"
+        },
+        "port": {
+          "id": "batch-count",
+          "label": "Batch Count",
+          "type": "Number"
+        }
+      },
+      {
+        "kind": "build-string",
+        "parameters": {
+          "value": "batch-{##}-$([InputA] * 2)",
+          "input-a": "0",
+          "input-a-type": "Number"
+        }
+      },
+      {
+        "kind": "output",
+        "parameters": {},
+        "port": {
+          "id": "result",
+          "label": "Result",
+          "type": "String"
+        }
+      }
+    ],
+    "links": [
+      {
+        "from": 0,
+        "to": 1,
+        "source": "port",
+        "target": "input-a"
+      },
+      {
+        "from": 1,
+        "to": 2,
+        "source": "value",
+        "target": "port"
+      }
+    ]
+  }
+}

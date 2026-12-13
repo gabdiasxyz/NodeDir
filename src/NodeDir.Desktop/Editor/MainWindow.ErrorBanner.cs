@@ -79,6 +79,7 @@ public partial class MainWindow
 
     protected override void OnClosed(EventArgs e)
     {
+        _documentationHost?.Dispose();
         _queuedNotices.Clear();
         ClearErrorBanner();
         base.OnClosed(e);

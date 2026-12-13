@@ -1,0 +1,1014 @@
+{
+  "cli": [
+    {
+      "id": "cli-getting-started",
+      "title": "Help",
+      "summary": "Find commands and valid argument forms.",
+      "sections": [
+        {
+          "title": "List commands",
+          "paragraphs": [
+            "Use `nodedir --help` or `nodedir -h` for the command list. The headings group execution, aliases, project authoring, MCP, and Windows startup."
+          ],
+          "code": "nodedir --help",
+          "sources": [
+            "src/NodeDir.Cli/Program.cs",
+            "src/NodeDir.Cli/StartupCommands.cs"
+          ]
+        },
+        {
+          "title": "Check a command’s syntax",
+          "paragraphs": [
+            "`run`, `debug`, `project`, and `mcp` have their own help. MCP also accepts help after a subcommand, such as `nodedir mcp status --help`. Use the top-level list for aliases and `startup-*` commands. In usage lines, brackets mark optional arguments and `...` marks repeatable arguments; do not type these markers."
+          ],
+          "code": "nodedir run --help\nnodedir debug --help\nnodedir project --help\nnodedir mcp --help",
+          "sources": [
+            "src/NodeDir.Cli/Program.cs",
+            "src/NodeDir.Cli/ProjectCommands.cs",
+            "src/NodeDir.Cli/McpCommands.cs"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "cli-aliases-and-startup",
+      "title": "Aliases",
+      "summary": "Give a saved project a short name for terminal commands.",
+      "sections": [
+        {
+          "title": "Register and use an alias",
+          "paragraphs": [
+            "Put a disposable copy of `typed.ndir` in a new folder and open a dedicated CMD window there. Set `NODEDIR_CLI_HOME` with `set \"NODEDIR_CLI_HOME=%CD%\\cli-state\"` so the example uses a separate alias index. Use the same window for registration and removal, then close it to discard the environment override.",
+            "`alias` takes a `.ndir` path and writes the name in the project as well as the local alias index. Names are 1–64 ASCII characters: start with a letter or digit, then use letters, digits, `-`, or `_`. Lookup ignores case.",
+            "`alias-list` prints a tab between the alias and its absolute path. `is-valid SAMPLE` should print `Project is valid.` after registering `sample`."
+          ],
+          "code": "nodedir alias typed.ndir sample\nnodedir alias-list\nnodedir is-valid SAMPLE",
+          "sources": [
+            "src/NodeDir.Cli/Program.cs",
+            "src/NodeDir.Cli/ProjectAliases.cs"
+          ],
+          "notes": [
+            "Copying a project does not register the copy. If you move the project, register its new path. The index is `aliases.json` in the CLI state directory."
+          ]
+        },
+        {
+          "title": "Remove an alias",
+          "paragraphs": [
+            "`alias-remove` accepts the project path or its alias. `alias-clear` removes all registered aliases in the selected CLI state directory and clears them from their project files; it does not remove startup schedules."
+          ],
+          "code": "nodedir alias-remove sample",
+          "important": [
+            "Use `alias-remove` for one project. `alias-clear` changes all registered project files in the selected CLI state directory."
+          ]
+        }
+      ],
+      "download": "typed"
+    },
+    {
+      "id": "cli-inputs-and-results",
+      "title": "Run command",
+      "summary": "Execute a saved graph and read the output and exit status.",
+      "sections": [
+        {
+          "title": "Execute the saved graph",
+          "paragraphs": [
+            "You can pass a path relative to the terminal, an absolute `.ndir` path, or an alias. The workflow resolves project-relative operands from the saved file’s directory. Run the example from the directory containing `typed.ndir`.",
+            "This example doubles the saved Number input and returns a named String. It does not read or write workflow files."
+          ],
+          "code": "nodedir run typed.ndir",
+          "sources": [
+            "src/NodeDir.Cli/Program.cs",
+            "src/NodeDir.Cli/ProjectArguments.cs",
+            "src/NodeDir.Core/Projects/ProjectPaths.cs"
+          ],
+          "important": [
+            "Review a graph before running it. `run` performs real effects and does not undo earlier changes if a later step fails. The CLI has no Preview command; use **Project → Run Preview** in the normal Desktop editor."
+          ]
+        },
+        {
+          "title": "Read the result",
+          "paragraphs": [
+            "For `typed.ndir`, stdout shows the following lines. Use named Output nodes to identify workflow results. Stdout is a human-readable report, not JSON; warning, skip, and error diagnostics go to stderr. Authorized external tools can also write to these streams."
+          ],
+          "code": "Output: Result (node 3): batch-00-6\nRun finished.",
+          "sources": [
+            "src/NodeDir.Cli/Program.cs",
+            "src/NodeDir.Core/Execution/RunReport.cs"
+          ]
+        },
+        {
+          "title": "Check the exit status",
+          "paragraphs": [
+            "`0`: success or a cooperative stop without a reported failure. Warnings and skips alone do not make a run fail. `1`: load, binding, permission, or execution failure. `2`: invalid command syntax or arguments.",
+            "Read the status immediately (`$LASTEXITCODE` in PowerShell, `%ERRORLEVEL%` in CMD). If the report says `Run finished with errors.`, look for the first failing node or row and check which effects already ran before retrying."
+          ],
+          "notes": [
+            "With Watch Folder, `run` stays active after printing `Watching.` and reports results per batch. Press Ctrl+C to stop. A stopped session can exit `1` if a batch failed."
+          ]
+        }
+      ],
+      "download": "typed"
+    },
+    {
+      "id": "cli-run-permissions",
+      "title": "Run permissions",
+      "summary": "Know which flags authorize a project to launch external programs.",
+      "sections": [
+        {
+          "title": "Match the flag to the node",
+          "paragraphs": [
+            "`--allow-open-with` permits Open With to launch resolved applications. `--allow-run-tool` permits Run Tool to launch external executables. Run Tool in PowerShell mode requires both `--allow-run-tool` and `--allow-run-tool-shell`. Add only the flags needed for the reviewed graph.",
+            "`run`, `startup-schedule`, and `startup-run` accept these flags after the project reference. They check nested nodes too. `debug` rejects launch flags."
+          ],
+          "sources": [
+            "src/NodeDir.Cli/RunPermissions.cs",
+            "src/NodeDir.Cli/StartupCommands.cs",
+            "src/NodeDir.Cli/Program.cs"
+          ],
+          "important": [
+            "Review the whole graph, including subnets, resolved applications, executable paths, and PowerShell commands, before granting launch permission. A flag is consent, not a sandbox or an elevation request.",
+            "When a graph contains Run Tool and the flag is missing, the CLI exits `1` before executing it. Do not add a flag just to silence the diagnostic. If a tool instead fails because it needs elevation, check for earlier effects before retrying; the CLI does not prompt for elevation or roll back a normal run.",
+            "Diagnostic: `Run Tool requires --allow-run-tool to approve the executable paths in this project.`"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "cli-walkthrough-typed-inputs",
+      "title": "Using promoted parameters",
+      "summary": "Find exposed inputs and override their values for one invocation.",
+      "sections": [
+        {
+          "title": "Find the exact key",
+          "paragraphs": [
+            "`show-components` lists input keys under `Project parameters:`. Use the key exactly as printed; it is case-sensitive and derived from the Input label, not the port ID. A standalone subnet export exposes its child interface; internal node settings are not arbitrary CLI parameters. For the example, the line begins `batch-count (Input \"Batch Count\" from Build String)`."
+          ],
+          "code": "nodedir show-components typed.ndir --detailed",
+          "sources": [
+            "src/NodeDir.Cli/ProjectArguments.cs",
+            "src/NodeDir.Core/Projects/ProjectInputs.cs"
+          ]
+        },
+        {
+          "title": "Override the saved value",
+          "paragraphs": [
+            "Using `typed.ndir`, this command changes Batch Count from `3` to `5` for this run only. The named result becomes `batch-00-10`. Repeat `--param name=value` to set more than one input. Quote the whole `name=value` argument if it contains spaces."
+          ],
+          "code": "nodedir run typed.ndir --param batch-count=5",
+          "notes": [
+            "An applicable CLI override wins over a containing wire, then an enabled local default, then the promoted wrapper fallback. Within an enabled default, a Default Value wire wins over the saved literal."
+          ]
+        },
+        {
+          "title": "Pass the right type",
+          "paragraphs": [
+            "Use a decimal point for Numbers and `true` or `false` for Booleans. A String override is literal text, not a template. Files and FileGroups overrides use comma-separated paths; a directory supplies its immediate ordinary files in sorted order, without recursion.",
+            "If a path contains a comma, preserve literal double quotes around that path inside the value. The CMD example uses a separate project, not `typed.ndir`. Save a graph as `files.ndir` with a Files Input labeled **Files** wired to a Files Output. Create `report,final.txt` and `notes.txt` beside the project, then run the command from that folder. The Output lists both files."
+          ],
+          "code": "nodedir run files.ndir --param \"files=\\\"report,final.txt\\\",notes.txt\"",
+          "sources": [
+            "src/NodeDir.Cli/ProjectArguments.cs",
+            "src/NodeDir.Core/Projects/ProjectInputs.cs"
+          ],
+          "notes": [
+            "Saved file-list defaults use whitespace separators instead; double-quote paths that contain spaces. Shell quoting for literal quotes varies outside CMD.",
+            "An unknown key such as `Batch-Count` or a non-number such as `batch-count=no` fails binding (exit `1`). Repeating a key or omitting `=` is a usage error (exit `2`). If a value contains `=`, only the first one separates the key from the value."
+          ]
+        }
+      ],
+      "download": "typed"
+    },
+    {
+      "id": "cli-diagnostics-and-recovery",
+      "title": "Debug command",
+      "summary": "Run a project on Windows and revert supported filesystem changes.",
+      "sections": [
+        {
+          "title": "Run and stop Debug",
+          "paragraphs": [
+            "Use a non-administrator Windows terminal. `debug` accepts the same `--param` overrides as `run`, but no launch flags. Try the value-only `typed.ndir`. After a successful one-shot run the CLI waits for Ctrl+C; with Watch Folder it keeps watching until stopped. Ctrl+C requests a stop, then Debug reverts journaled changes after active work drains."
+          ],
+          "code": "nodedir debug typed.ndir",
+          "sources": [
+            "src/NodeDir.Cli/Program.cs",
+            "src/NodeDir.Cli/ConsoleShutdown.cs"
+          ],
+          "notes": [
+            "The value-only example has nothing to revert. After a successful rollback of journaled changes, look for `Debug changes reverted.` on stdout."
+          ]
+        },
+        {
+          "title": "Know what can be undone",
+          "paragraphs": [
+            "Debug journals supported changes from Copy, Remove, Rename, Create Folder, and Replace Text. It rejects unsupported effect nodes such as Open With, Run Tool, and Write Text File before running, including inside subnets. The CLI journal is limited to 256 MiB.",
+            "Rollback runs in reverse order and can stop on a conflict, such as a file changed by another process."
+          ],
+          "sources": [
+            "src/NodeDir.Core/Execution/DebugFileJournal.cs"
+          ],
+          "important": [
+            "Use disposable files. Debug makes real changes that other processes can see. Stop cooperatively rather than forcing the process to exit. If rollback fails, preserve any `.nodedir-debug-*` directories for manual recovery."
+          ]
+        }
+      ],
+      "download": "typed"
+    },
+    {
+      "id": "cli-project-authoring",
+      "title": "Project commands",
+      "summary": "Read, validate, and write complete `.ndir` JSON without running the graph.",
+      "sections": [
+        {
+          "title": "Validate, create, and read",
+          "paragraphs": [
+            "Copy the downloaded `typed.ndir` to `draft.json` in a disposable directory on fixed local Windows NTFS. Run these CMD commands from that directory. Use an unused name for the destination.",
+            "`validate` reads UTF-8 JSON on stdin and returns `{\"valid\":true}`. `write` also reads the complete document on stdin and returns a JSON object with `revision`. `read` returns `json` (the complete document as a string) and `revision`; extract the string before passing it to `validate` or `write`."
+          ],
+          "code": "nodedir project validate < draft.json\nnodedir project write new.ndir < draft.json\nnodedir project read new.ndir",
+          "sources": [
+            "src/NodeDir.Cli/ProjectCommands.cs",
+            "src/NodeDir.Cli/ProjectWorkspace.cs",
+            "src/NodeDir.Cli/WorkspaceDirectory.cs"
+          ]
+        },
+        {
+          "title": "Update with a revision",
+          "paragraphs": [
+            "Edit a copy of the returned `json` and save it as `edited.json`. Replace `REVISION_FROM_READ` with the exact revision returned by `project read`. Omitting the flag is create-only; providing it updates an existing file only. If the revision changed, reread and reconcile before retrying."
+          ],
+          "code": "nodedir project write new.ndir --expected-revision REVISION_FROM_READ < edited.json",
+          "sources": [
+            "src/NodeDir.Core/Projects/ProjectFile.cs"
+          ],
+          "notes": [
+            "A revision is an uppercase SHA-256 hash of the saved bytes. A UTF-8 BOM counts toward a read revision but is not part of the returned `json`. Changes to whitespace can change the revision.",
+            "Authoring cannot register or change an alias. If a revision-checked update omits the saved alias, NodeDir keeps it."
+          ],
+          "important": [
+            "Never redirect command stdout into the same file you are reading. The shell may truncate it before NodeDir opens it. Do not replace files whose custom NTFS audit rules must be kept; workspace writes do not preserve them."
+          ]
+        },
+        {
+          "title": "Understand workspace limits",
+          "paragraphs": [
+            "`read` and `write` take workspace-relative `.ndir` paths, not aliases, and require the parent directory to exist. Paths cannot traverse reparse points or use `.` or `..`, device names, or alternate streams. Reads and saves are limited to 16 MiB. `validate` does not require a workspace and does not check runtime operands."
+          ],
+          "sources": [
+            "src/NodeDir.Cli/ProjectWorkspace.cs",
+            "src/NodeDir.Cli/WorkspaceDirectory.cs"
+          ],
+          "notes": [
+            "Revision checks coordinate NodeDir writers, not unrelated editors. Authoring failures print a diagnostic on stderr and exit `1`."
+          ]
+        }
+      ],
+      "download": "typed"
+    },
+    {
+      "id": "cli-startup",
+      "title": "Startup",
+      "summary": "Manage Windows sign-in schedules and inspect background runs.",
+      "sections": [
+        {
+          "title": "See schedules and logs",
+          "paragraphs": [
+            "`startup-list` shows the registered projects, aliases, Watch intervals, and run status. `startup-log` prints a project’s latest background log. With an empty schedule list, the first command prints `No startup projects scheduled.`; the log command requires a previous background run."
+          ],
+          "code": "nodedir startup-list\nnodedir startup-log typed.ndir",
+          "sources": [
+            "src/NodeDir.Cli/StartupCommands.cs",
+            "src/NodeDir.Cli/StartupProjects.cs"
+          ]
+        },
+        {
+          "title": "Schedule a reviewed project",
+          "paragraphs": [
+            "`startup-schedule <project.ndir|alias>` registers a launcher for the current user’s Windows sign-in. Put any `--param name=value` overrides and launch flags after the project reference, as with `run`. The schedule saves those options for sign-in; registering does not run the graph immediately. Schedule again after the saved graph changes.",
+            "`startup-run <project.ndir|alias>` starts an already scheduled graph in the background now. Supply any overrides and required launch flags again: this command uses its own options, not the sign-in options. Success means the launch was requested; check `startup-log` for the actual result.",
+            "For a scheduled project that contains Watch Folder, `startup-watchdelay <project.ndir|alias> <seconds>` sets the interval for the next background run: a positive integer in seconds for polling, or `-1` for notifications (the default)."
+          ],
+          "notes": [
+            "These are Windows-only commands. Sign-in launch uses Windows Script Host."
+          ],
+          "important": [
+            "Review a graph and its launch flags before registering it. A scheduled graph can perform real effects at future sign-ins."
+          ]
+        },
+        {
+          "title": "Remove a schedule or stop a run",
+          "paragraphs": [
+            "`startup-remove <project.ndir|alias>` removes one project’s schedule; `startup-clear` removes all schedules in the current CLI state directory. Neither stops an active run. Use `kill` for that; it leaves the schedule in place."
+          ]
+        }
+      ],
+      "download": "typed"
+    },
+    {
+      "id": "cli-command-reference",
+      "title": "Auxiliary commands",
+      "summary": "Inspect a saved graph without running it, or request that a Windows CLI run stop.",
+      "sections": [
+        {
+          "title": "Validate and inspect",
+          "paragraphs": [
+            "`is-valid` checks saved structure and prints `Project is valid.` on success. It does not check workflow operands or execute nodes. `show-components` lists exposed keys and nodes in saved graph order, not execution order. Add `--detailed` to see settings, nested nodes, and which saved literals apply if a wire is disconnected."
+          ],
+          "code": "nodedir is-valid typed.ndir\nnodedir show-components typed.ndir --detailed",
+          "sources": [
+            "src/NodeDir.Cli/Program.cs",
+            "src/NodeDir.Cli/ProjectArguments.cs"
+          ]
+        },
+        {
+          "title": "Stop an active CLI run",
+          "paragraphs": [
+            "On Windows, pass the path or alias of the active project (for example, the waiting Debug example) to `kill` from another terminal. It prints `Stop requested.` when the request is sent, not when the process has finished. It does not remove a startup schedule or stop Desktop or MCP."
+          ],
+          "code": "nodedir kill typed.ndir",
+          "sources": [
+            "src/NodeDir.Cli/StartupCommands.cs"
+          ],
+          "notes": [
+            "If no CLI run is active for that project, `kill` prints `No CLI run is active for this project.` and exits `1`."
+          ]
+        }
+      ],
+      "download": "typed"
+    },
+    {
+      "id": "cli-mcp-stdio",
+      "title": "MCP",
+      "summary": "Serve discovery and project authoring tools over stdio; no tool executes a project.",
+      "sections": [
+        {
+          "title": "Start a workspace session",
+          "paragraphs": [
+            "Configure the MCP client with command `nodedir` and arguments `mcp`, `start`, `--workspace`, then the absolute path of a dedicated directory on fixed local Windows NTFS. With no `--workspace`, the server uses the current directory. The client starts the server in the foreground and exchanges MCP messages over stdin and stdout; no TCP port is needed.",
+            "From another terminal, use the same workspace path. `status` reports an active session and PID. `reload` revalidates the workspace without disconnecting. `stop` requests a clean exit."
+          ],
+          "code": "nodedir mcp status --workspace \"C:\\Workflows\"\nnodedir mcp reload --workspace \"C:\\Workflows\"\nnodedir mcp stop --workspace \"C:\\Workflows\"",
+          "sources": [
+            "src/NodeDir.Cli/McpCommands.cs",
+            "src/NodeDir.Cli/ProjectWorkspace.cs"
+          ],
+          "notes": [
+            "There is one session per local user and workspace. Project operations always read fresh disk state. If the authorized directory was replaced, restart the session; `reload` cannot authorize a different directory."
+          ]
+        },
+        {
+          "title": "Discover nodes and examples",
+          "paragraphs": [
+            "Use `list_nodes` for the catalog, `describe_node` for saved settings and ports of an exact kind, and `describe_project_format` for the `.ndir` document format. Use `list_examples` to browse node or template examples, then call `get_example` with an exact ID such as `node:build-string` to retrieve complete project JSON."
+          ],
+          "sources": [
+            "src/NodeDir.Cli/McpProjectTools.cs",
+            "src/NodeDir.Cli/McpAuthoringGuide.cs",
+            "src/NodeDir.Cli/McpProjectExamples.cs"
+          ]
+        },
+        {
+          "title": "Edit without executing",
+          "paragraphs": [
+            "Call `read_project` with a workspace-relative `path` to obtain `json` and `revision`. Pass the edited document string to `validate_project`, then send `path`, `json`, and `expectedRevision` to `write_project`. Omit `expectedRevision` or use `null` only for creation. On a conflict, reread before retrying. Workspace path and save limits match Project commands."
+          ],
+          "important": [
+            "Use a dedicated workspace that contains only files the client should be able to author. Creating or editing a project does not execute it; review it before a separate `nodedir run`."
+          ]
+        }
+      ]
+    }
+  ],
+  "syntax": [
+    {
+      "id": "syntax-ncalc",
+      "title": "NCalc",
+      "summary": "The expression language NodeDir uses to calculate values and make decisions.",
+      "sections": [
+        {
+          "title": "What NCalc does",
+          "paragraphs": [
+            "NCalc evaluates an expression made of values, references, operators, and functions. Use it when an authored field needs to calculate text or a condition needs to decide whether something is true. A field must explicitly support expressions; a regular path or String input is not an expression editor."
+          ]
+        },
+        {
+          "title": "Text templates and conditions",
+          "paragraphs": [
+            "In a supported text template, put the calculation inside `$(...)`. NodeDir evaluates the contents and inserts the resulting String, Number, or Boolean as text. Text outside the wrapper stays literal. You can use more than one expression in a template, and parentheses inside the expression control grouping. Write `$$(` to keep `$(` literal.",
+            "In a **Condition** field such as Compare or Split, write the NCalc expression directly, without `$(...)`. The whole field is the expression and must return a Boolean.",
+            "**Example:** In a text template, `total-$(2 + 3)` becomes `total-5`. In a Condition field, write `2 + 3 = 5` without the wrapper; the result is Boolean `true`."
+          ]
+        },
+        {
+          "title": "Common operators",
+          "paragraphs": [
+            "`+`, `-`, `*`, `/`, and `%` add, subtract, multiply, divide, and return the remainder. Multiplication and division bind more tightly than addition and subtraction. Use parentheses to make the intended order explicit.",
+            "`=` or `==` tests equality; `!=` tests inequality. `<`, `<=`, `>`, and `>=` compare order. `not` negates a Boolean; `and` requires both sides to be true; `or` requires at least one. `and` binds more tightly than `or`.",
+            "Use quotes for text, a decimal point for decimal Numbers, and unquoted `true` or `false` for Booleans. A quoted number is text, not a Number literal.",
+            "**Example:** `$(2 + 3 * 4)` inserts `14`; `$((2 + 3) * 4)` inserts `20`."
+          ],
+          "references": [
+            {
+              "label": "NCalc operators",
+              "url": "https://ncalc.gumbarros.com.br/articles/language/operators.html"
+            }
+          ],
+          "sources": [
+            "src/NodeDir.Core/Execution/NativeExpression.cs",
+            "src/NodeDir.Core/Execution/StringExpression.cs"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "syntax-ncalc-exercises",
+      "title": "NCalc Types and Functions",
+      "summary": "How types, references, and functions affect evaluation.",
+      "sections": [
+        {
+          "title": "Types and conversions",
+          "paragraphs": [
+            "The type of a value determines what an operator does. `+` can concatenate when a String is involved; do not assume numeric-looking text will add as a Number. When a graph needs arithmetic on text from a wire, convert it to a Number explicitly.",
+            "Template expressions compare text case-sensitively; Compare and Split ignore case. A bare condition can report a type mismatch when equality compares different types. A text template can insert one scalar per expression, not a list."
+          ]
+        },
+        {
+          "title": "Functions and membership",
+          "paragraphs": [
+            "Functions take arguments inside parentheses. `if(condition, whenTrue, whenFalse)` evaluates the selected branch only. `in` checks membership in a list of alternatives. `like` matches a wildcard pattern, not a regex: `%` can stand for any number of characters.",
+            "**Example:** `$(if(2 in (1, 2, 3), 'yes', 'no'))` inserts `yes` because `2` is in the list."
+          ]
+        },
+        {
+          "title": "Errors and limits",
+          "paragraphs": [
+            "An unknown reference, a malformed expression, or division by zero is an error. Check the reference name and type, then check grouping and operators. Expression limits bound both what can be parsed and how much text a calculation can produce."
+          ],
+          "references": [
+            {
+              "label": "NCalc functions",
+              "url": "https://ncalc.gumbarros.com.br/articles/language/functions.html"
+            }
+          ],
+          "sources": [
+            "src/NodeDir.Core/Execution/NativeExpression.cs",
+            "src/NodeDir.Core/Execution/ParameterReferences.cs",
+            "tests/NodeDir.Tests/SequenceTests.cs"
+          ],
+          "notes": [
+            "Each expression is limited to 4,096 source characters, 32 nesting levels, 256 syntax nodes, and 512 source fragments.",
+            "Expressions can create or return strings up to 65,536 characters. Some tests can read longer input, but still have a work limit. Templates and replacements that use expressions also have a combined output limit of 4,194,304 characters."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "syntax-references-and-numbering",
+      "title": "Parameters and Row Numbers",
+      "summary": "How templates read values and number incoming rows.",
+      "sections": [
+        {
+          "title": "Text references and typed references",
+          "paragraphs": [
+            "In supported templates, `{Name}` inserts the effective text of a parameter on the current node. Inside `$(...)`, `[Name]` reads its typed value so an expression can use it in a calculation. Use the exact reference name: for Build String's **Input A**, it is `InputA`. Brackets can also enclose names with spaces or dots. Use `{{` and `}}` for literal braces.",
+            "A connected input takes precedence over its saved setting. A matching node parameter also takes precedence over a file attribute of the same name. An expression can read an attached attribute only when there is one unambiguous file occurrence; ordinary `{Name}` does not look up attributes.",
+            "**Example:** If Input A is Number `5`, `qty-{InputA}` becomes `qty-5`, while `qty-$([InputA] + 3)` becomes `qty-8`."
+          ]
+        },
+        {
+          "title": "Row numbering",
+          "paragraphs": [
+            "`{#}`, `{##}`, and longer masks insert the zero-based row number, padded to the minimum width. A larger row number is not truncated. Numbering follows the incoming order after any filtering or sorting; a scalar uses row zero. Use `[Row Index]` inside an expression when you need to calculate with the index rather than pad it.",
+            "**Example:** On the first three rows, `file-{##}` produces `file-00`, `file-01`, and `file-02`."
+          ]
+        },
+        {
+          "title": "When syntax is evaluated",
+          "paragraphs": [
+            "Type syntax into a field that supports it, or use a supported saved default. Ordinary String wires and CLI overrides carry data; their contents do not run again as NodeDir template syntax."
+          ],
+          "sources": [
+            "src/NodeDir.Core/Execution/ParameterReferences.cs",
+            "src/NodeDir.Core/Execution/ExpressionReferences.cs",
+            "tests/NodeDir.Tests/SequenceTests.cs",
+            "tests/NodeDir.Tests/PromotedExpressionTests.cs"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "syntax-conditions",
+      "title": "Compare and Split",
+      "summary": "How Boolean conditions become values or route files.",
+      "sections": [
+        {
+          "title": "Compare: return a Boolean",
+          "paragraphs": [
+            "Compare evaluates its **Condition** against typed inputs such as `InputA` and `InputB`. Write a bare NCalc expression, not a template. The result must be Boolean: a Number, a String containing `true`, or any other non-Boolean result is not a decision.",
+            "**Example:** With Number inputs `7` and `10`, the condition `InputA < InputB` returns `true`."
+          ]
+        },
+        {
+          "title": "Split: route a file selection",
+          "paragraphs": [
+            "Split sends rows to **Matched** or **Unmatched** according to a Boolean decision. Its written condition can use attributes attached upstream to each file. A connected Boolean input takes precedence over the written condition; a Boolean series can supply a separate decision for each corresponding file.",
+            "A missing value for a declared attribute goes to Unmatched. An undeclared attribute on real files is an error, not a false result. Attach the attribute upstream before relying on it.",
+            "**Example:** If each file has an attached `Ext` attribute, `[Ext] in ('.jpg', '.png')` routes JPG and PNG files to Matched and a `.txt` file to Unmatched."
+          ],
+          "sources": [
+            "src/NodeDir.Core/Nodes/compare.cs",
+            "src/NodeDir.Core/Nodes/split.cs",
+            "tests/NodeDir.Tests/AttributeTests.cs",
+            "tests/NodeDir.Tests/ValueTests.cs"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "syntax-regex",
+      "title": "Regex",
+      "summary": "How to write a pattern that searches text and captures part of it.",
+      "sections": [
+        {
+          "title": "What a pattern describes",
+          "paragraphs": [
+            "A regular expression describes what text to look for. In NodeDir, enter the pattern in **Pattern**, without surrounding slashes or quotes. The same .NET pattern language is used by Regex, Regex Match, and Regex Replace. Use **Regex** when the result you need is text extracted from a match."
+          ]
+        },
+        {
+          "title": "Build the pattern",
+          "paragraphs": [
+            "Start with the parts that are fixed. Ordinary letters and digits match themselves. `.` matches any character except a line feed (`\\n`) by default; use `\\.` for a literal dot. A backslash escapes a special symbol or introduces a shorthand: `\\d` matches a digit and `\\s` matches whitespace.",
+            "Use `[abc]` for any one listed character, `[A-Z]` for a range, and `[^abc]` for any one character outside the set. Use `|` for alternatives and parentheses to group a sequence so a quantifier or alternative applies to the entire group.",
+            "A quantifier applies to the preceding character, class, or group: `?` allows zero or one, `*` zero or more, `+` one or more, and `{n}` requires exactly n. A pattern can match anywhere by default. Use `^` and `$` to constrain its position; for strict whole-string matching in .NET, use `\\A` and `\\z`."
+          ]
+        },
+        {
+          "title": "Choose what to extract",
+          "paragraphs": [
+            "**Capture Group** selects text from the first match. `0` is the whole match; `(…)` creates a numbered capture, `(?<name>…)` creates a named capture, and `(?:…)` groups without capturing. In .NET, unnamed captures are numbered before named captures. Regex returns a String even when the capture contains only digits.",
+            "No match or a capture that did not participate gives no value. A capture group that does not exist is a setting error. Patterns are case-sensitive by default; `(?i)` makes matching case-insensitive.",
+            "**Example:** `^(?<tag>[A-Z]{2})-(\\d+)$` matches `AB-27`. Capture Group `tag` returns `AB`; `0` returns `AB-27`."
+          ],
+          "references": [
+            {
+              "label": ".NET regular expression quick reference",
+              "url": "https://learn.microsoft.com/en-us/dotnet/standard/base-types/regular-expression-language-quick-reference"
+            }
+          ],
+          "sources": [
+            "src/NodeDir.Core/Nodes/regex.cs",
+            "tests/NodeDir.Tests/ValueTests.cs"
+          ],
+          "notes": [
+            "Type one backslash in the Desktop Pattern field. In raw `.ndir` JSON, escape that backslash with another backslash. NodeDir does not regex-escape inserted references.",
+            "NodeDir uses culture-invariant matching with a 200 ms timeout."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "syntax-regex-match",
+      "title": "Regex Match",
+      "summary": "How pattern testing differs from extracting a capture.",
+      "sections": [
+        {
+          "title": "Test instead of extract",
+          "paragraphs": [
+            "**Regex Match** asks whether the pattern can match the Text and returns a Boolean. **Regex** uses the same pattern grammar but returns text from a selected capture. Regex Match does not need a **Capture Group** setting: captures may still appear in the pattern, but their contents are not the output.",
+            "A partial match is enough unless the pattern constrains the start and end. No match returns `false`, whereas an invalid pattern or a match timeout is an error, not a negative result.",
+            "**Example:** With Text `AB-27`, the pattern `\\d+` returns `true`; `^\\d+$` returns `false` because the entire text is not digits. Neither returns the text `27`."
+          ]
+        },
+        {
+          "title": "Use the Boolean result",
+          "paragraphs": [
+            "For one value, the output is a single decision. For a String series, it can give a decision per input row. Use that Boolean series with Split when the decisions and Files come from the same selection. Regex Replace is different again: it returns the text after substitution, not a decision."
+          ],
+          "references": [
+            {
+              "label": ".NET regular expression quick reference",
+              "url": "https://learn.microsoft.com/en-us/dotnet/standard/base-types/regular-expression-language-quick-reference"
+            }
+          ],
+          "sources": [
+            "src/NodeDir.Core/Nodes/regex.cs",
+            "src/NodeDir.Core/Nodes/regex-match.cs",
+            "tests/NodeDir.Tests/ValueTests.cs"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "syntax-regex-walkthrough",
+      "title": "Regex Replace",
+      "summary": "How pattern matching and replacement work together.",
+      "sections": [
+        {
+          "title": "Transform instead of extract or test",
+          "paragraphs": [
+            "**Regex Replace** has three parts: **Text** is the original value, **Pattern** identifies the pieces to change, and **Replacement** tells NodeDir what to put in their place. Regex extracts from the first match; Regex Match reports whether any match exists; Regex Replace substitutes every match and returns the full text. With no match, it returns the original text. It does not edit a file."
+          ]
+        },
+        {
+          "title": "Refer to matched text",
+          "paragraphs": [
+            "Replacement syntax is not pattern syntax. `$0` inserts the whole match, `$1` inserts numbered capture 1, `${name}` inserts a named capture, and `$$` inserts a literal dollar sign. Unmatched portions of the input are preserved.",
+            "An authored replacement can also use supported NodeDir syntax such as `{##}` and `$(...)`. Its expressions run only when there is a match; their results and inserted references stay literal rather than becoming replacement tokens. A wired replacement still understands regex tokens, but does not evaluate NodeDir template syntax again.",
+            "**Example:** With Text `id=27, id=42`, Pattern `\\d+`, and Replacement `[$0]`, the result is `id=[27], id=[42]`."
+          ]
+        },
+        {
+          "title": "How Rename differs",
+          "paragraphs": [
+            "**Rename** applies the pattern and replacement to a filename stem, keeps the extension, and stays in the original folder. A nonmatch keeps the original name; an invalid or empty new stem is rejected, and an occupied destination is not overwritten. Preview the destination before running because Run changes the actual filename."
+          ],
+          "references": [
+            {
+              "label": ".NET replacement tokens",
+              "url": "https://learn.microsoft.com/en-us/dotnet/standard/base-types/substitutions-in-regular-expressions"
+            }
+          ],
+          "sources": [
+            "src/NodeDir.Core/Nodes/regex-replace.cs",
+            "src/NodeDir.Core/Nodes/rename.cs",
+            "tests/NodeDir.Tests/FileRenameTests.cs",
+            "tests/NodeDir.Tests/PromotedExpressionTests.cs"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "syntax-properties-attributes-and-paths",
+      "title": "File Properties and Attributes",
+      "summary": "How filesystem metadata differs from values attached to workflow rows.",
+      "sections": [
+        {
+          "title": "Properties come from the file or its path",
+          "paragraphs": [
+            "**Read Property** reads a path alias or a Windows property. Path aliases such as `Extension` do not require Windows Shell metadata; `System.Size` is a Windows property. **Auto** uses the declared type where supported. Choose an explicit type if a wired property name needs a different one."
+          ]
+        },
+        {
+          "title": "Attributes travel with the selection",
+          "paragraphs": [
+            "Read Property can attach the value under an **Attribute Name**. A downstream expression reads the attached name, not the original property automatically. If you attach `System.Size` as `Size`, use `[Size]`. The **Files** output carries the attributes with the files; the separate **Attribute** output exposes the values as a series.",
+            "**Set Attribute** adds workflow data without editing Windows metadata. Use **Has Attribute** to check presence and **Default Attribute** to fill a missing value. An empty String, Number `0`, and Boolean `false` are present values.",
+            "**Example:** If Read Property attaches `Extension` as `Ext`, the file `photo.png` carries `Ext = .png`. A downstream condition can test it with `[Ext] = '.png'`."
+          ]
+        },
+        {
+          "title": "Relative paths",
+          "paragraphs": [
+            "`RelativePath` needs a source root containing the file. It is relative to that root, not necessarily to the saved project. Use **Preserve path alias spelling** when retaining the original spelling matters."
+          ],
+          "sources": [
+            "src/NodeDir.Core/Nodes/read-property.cs",
+            "src/NodeDir.Core/Execution/PlaceholderFile.cs",
+            "tests/NodeDir.Tests/AttributeTests.cs"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "syntax-cardinality-and-errors",
+      "title": "Scalars and Series",
+      "summary": "How nodes use a single value or a value for each file occurrence.",
+      "sections": [
+        {
+          "title": "One value or many",
+          "paragraphs": [
+            "A scalar is one String, Number, or Boolean. A series has an ordered slot for each source file occurrence, including slots where the value is missing. The port's type describes the values in those slots, not how many there are. Missing is not `false`, zero, or empty text."
+          ]
+        },
+        {
+          "title": "How operations pair values",
+          "paragraphs": [
+            "Operations such as Add can apply one scalar to every row of a series. When both inputs are series, Add pairs by position and retains the first series' associations. Different real row counts are an error.",
+            "Nodes that apply a decision or value back to files, such as Split and Set Attribute, match file occurrences rather than just row positions. Equal counts are not enough. Derive the selection and the values from the same files; a replacement file at the same path does not inherit the old association.",
+            "**Example:** If two file rows carry the Numbers `10` and `20`, adding scalar `2` yields `12` and `22` on those same rows."
+          ]
+        },
+        {
+          "title": "Use one value when required",
+          "paragraphs": [
+            "Use **Aggregate** to summarize a series, or **Attribute to Value** to select one position. Index `0` selects the first value of the incoming series. A calculation that combines values from different files may not have one unambiguous occurrence for an attribute lookup."
+          ],
+          "sources": [
+            "src/NodeDir.Core/Execution/ValueOperation.cs",
+            "src/NodeDir.Core/Nodes/attribute-to-value.cs",
+            "src/NodeDir.Core/Nodes/set-attribute.cs",
+            "tests/NodeDir.Tests/AttributeTests.cs"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "syntax-paths",
+      "title": "Paths",
+      "summary": "How NodeDir builds and resolves path strings.",
+      "sections": [
+        {
+          "title": "Absolute paths, relative paths, and roots",
+          "paragraphs": [
+            "An absolute path names its location directly. A relative path only has meaning against a base. Project-relative operands resolve against the saved project directory; a file's `RelativePath` uses the file selection's source root. Neither one means the CLI/MCP authoring workspace."
+          ]
+        },
+        {
+          "title": "Build and use a path",
+          "paragraphs": [
+            "**Build Path** joins a **Base Folder** and a **Relative Path**. Its suffix cannot be absolute or escape the base with `..`. The result is text: the node does not open or create the destination, check whether it exists, or verify write access.",
+            "Ordinary file, folder, and executable fields are not general expression editors. Compute text in a supported field and pass it through a compatible wire when needed. Some nodes, such as Copy, support their own authored destination templates. A wire carries the resulting text as data; the receiver decides how to interpret the path.",
+            "**Example:** On Windows, base `C:\\Work\\out` plus relative path `reports/summary.txt` gives `C:\\Work\\out\\reports\\summary.txt`. The suffix `../summary.txt` is rejected because it leaves the base."
+          ],
+          "sources": [
+            "src/NodeDir.Core/Nodes/build-path.cs",
+            "src/NodeDir.Core/Projects/ProjectPaths.cs",
+            "tests/NodeDir.Tests/PromotedExpressionTests.cs"
+          ]
+        }
+      ]
+    }
+  ],
+  "internals": [
+    {
+      "id": "internals-node-definition-and-binding",
+      "title": "Node Design",
+      "summary": "A node definition says what can connect to the node and what it does with those inputs.",
+      "sections": [
+        {
+          "title": "Definitions and instances",
+          "sources": [
+            "src/NodeDir.Core/Nodes/NodeRegistry.cs",
+            "src/NodeDir.Core/Nodes/NodeDefinition.cs",
+            "src/NodeDir.Core/Projects/GraphPorts.cs"
+          ],
+          "paragraphs": [
+            "A saved card is an **instance of a node kind**: it records settings and connections, not the operation's implementation. Core looks up the kind in its registry. The definition describes the settings, the types of inputs and outputs, and the operation to evaluate. Some ports are specialized by the instance's settings or inferred types, so two cards of the same kind need not have identical ports.",
+            "Wires attach to **stable port IDs**, not the labels shown on the canvas. A label can change without breaking a saved connection; changing a kind or port ID can invalidate old projects. An ordinary new built-in supplies a definition and an evaluator and is registered in Core; it does not need its own scheduling logic."
+          ]
+        },
+        {
+          "title": "Settings and values",
+          "sources": [
+            "src/NodeDir.Core/Execution/WorkflowEvaluation.ParameterBinding.cs",
+            "src/NodeDir.Core/Execution/NodeContext.cs",
+            "src/NodeDir.Core/Execution/NodeResult.cs",
+            "src/NodeDir.Core/Execution/ValueOperation.cs"
+          ],
+          "paragraphs": [
+            "A connectable setting uses its saved value when unwired. A **connected value takes precedence** for that evaluation and does not edit the card. A wire that yields no usable value is not a request to try the saved value instead. Settings that support expressions can interpret authored text; ordinary wired text and CLI overrides are data, not new expression source. A supported authored template can keep its per-row behavior across a boundary.",
+            "**Port type** describes the kind of data, not necessarily how many values are on the wire. A Number can be a single value or a series of values associated with file rows. A **scalar-only receiver** rejects a series rather than choosing the first row. Value operators that support series can repeat a scalar across the rows or pair two series by position; this is not the same as matching file identities. A missing value is neither zero nor an empty string.",
+            "The evaluator gets the effective inputs and execution context and returns results for the declared outputs. A Files selection carries row information such as source roots and workflow attributes. Passing along a selection or adding an attribute in memory **does not edit the files**. Wires can carry those annotations on Files alongside a separate value output used for calculations.",
+            "**Example:** If a Number field stores `5` but its input wire supplies `7`, the evaluator receives `7`. Disconnecting the wire exposes the saved `5` again."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "internals-subnets-and-loops",
+      "title": "Interfaces and Scopes",
+      "summary": "Projects and subnets expose typed boundaries; child graphs and loop bodies have their own evaluation scopes.",
+      "sections": [
+        {
+          "title": "Project and subnet interfaces",
+          "sources": [
+            "src/NodeDir.Core/Projects/GraphPorts.cs",
+            "src/NodeDir.Core/Projects/ProjectInputs.cs",
+            "src/NodeDir.Core/Execution/WorkflowEvaluation.Conditional.cs"
+          ],
+          "paragraphs": [
+            "Input and Output cards describe what a caller can supply and what it can receive. At the project boundary this gives the CLI named inputs and results. Inside a subnet the same cards **define the wrapper's sockets**. The parent connects to the child card's stable ID on the wrapper; the child connects to the socket on the boundary card itself.",
+            "A subnet stores a child graph behind its wrapper. A promoted field lets a caller set a child input without editing that graph. When changing a subnet, keep its **public IDs and types** stable if existing callers should keep working. An exported subnet keeps the wrapper so the CLI can use its public interface.",
+            "**Example:** A subnet can expose a Number input called **Count**. The parent wires to that socket on the wrapper; it does not need to know which child nodes consume the number."
+          ]
+        },
+        {
+          "title": "Child graphs and loop bodies",
+          "sources": [
+            "src/NodeDir.Core/Projects/LoopScopes.cs",
+            "src/NodeDir.Core/Execution/WorkflowEvaluation.Conditional.cs",
+            "src/NodeDir.Core/Execution/WorkflowEvaluation.Loops.cs"
+          ],
+          "paragraphs": [
+            "A child graph has **its own schedule and cached results**. In routed evaluation a caller can request an individual export; independent child terminals can also run on the first value request. An inactive subnet is not entered. A wrapper is a data-flow boundary, not a guarantee that asking for one result makes every other operation in the child side-effect free.",
+            "Loop membership follows the wires, not a rectangle on the canvas. **Each trip gets a fresh body scope**, so a node can reuse its result within one trip without reusing it for the next. Data that leaves a loop goes through its Out card; feedback is passed by the engine, not by drawing a cycle. Nested and overlapping loop bodies are rejected."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "internals-evaluation-and-queue",
+      "title": "Execution Engine",
+      "summary": "The engine turns a validated graph into dependency requests, then keeps results separate from the current state of the filesystem.",
+      "sections": [
+        {
+          "title": "Validation and scheduling",
+          "sources": [
+            "src/NodeDir.Core/Projects/GraphData.cs",
+            "src/NodeDir.Core/Execution/WorkflowEvaluation.cs",
+            "src/NodeDir.Core/Execution/WorkflowEvaluation.Conditional.cs",
+            "src/NodeDir.Core/Execution/RunQueueSchedule.cs"
+          ],
+          "paragraphs": [
+            "Before evaluation, Core **checks the entire graph**, including child networks and inactive routes. It rejects unknown kinds, incompatible wires, competing wires to one input, and cycles. This is a **structural check**: it does not prove that a path exists, an expression will succeed, or the user has permission to write.",
+            "The engine prepares a plan of typed ports, dependencies, and scheduled roots. It requests eligible work in schedule order, but when a node needs an unfinished supplier, **the supplier goes first**. In routed evaluation it can decide whether a route is active before requesting its payload. An eligible terminal outside that route is not made conditional just because it is nearby.",
+            "Scheduling controls **when work is requested**, not which input gets which value. When several inputs meet at a node, an earlier supplier can be evaluated without completing the consumer or pulling every other supplier forward. The result still goes to its original destination port. Moving a card on the canvas does not change these dependencies.",
+            "**Example:** In `Input → Calculation → Output`, requesting Output first still requires Calculation to finish, and Calculation must first read Input. Moving the cards does not change that order."
+          ]
+        },
+        {
+          "title": "Cached results and current files",
+          "sources": [
+            "src/NodeDir.Core/Execution/WorkflowEvaluation.cs",
+            "src/NodeDir.Core/Execution/NodeContext.cs",
+            "src/NodeDir.Core/Execution/RunReport.cs"
+          ],
+          "paragraphs": [
+            "When two consumers request the same output in one scope, the engine can **reuse the completed result** instead of performing the operation twice. A new evaluation starts with fresh results. A record that an operation produced a file is not a promise that the same file still exists when another node uses it.",
+            "The engine tracks later changes to selected paths. If one branch moves a file and a different file takes its old name, another branch holding the old selection **cannot treat the replacement as the original**. To work on the result of a change, wire the next operation to the output that represents the new selection. Run also checks the current selections when reporting named file results.",
+            "**Example:** If two Outputs consume the same calculated value in one scope, the second can reuse the first evaluation instead of recalculating it."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "internals-preview-vs-run",
+      "title": "Preview",
+      "summary": "Preview evaluates a graph without publishing its planned effects. Run checks again and applies real changes.",
+      "sections": [
+        {
+          "title": "Plan without writing",
+          "sources": [
+            "src/NodeDir.Core/Execution/WorkflowRunner.cs",
+            "src/NodeDir.Core/Execution/PathReservations.cs",
+            "src/NodeDir.Core/Execution/PreviewFileEffects.cs",
+            "src/NodeDir.Core/Execution/FileContentReader.cs"
+          ],
+          "paragraphs": [
+            "Preview can read available inputs and calculate in-memory results. Effectful nodes can **simulate changes and reserve names** in a shared plan, letting later operations account for earlier claims without creating files or reaching out to launch programs. **A planned path is not a live file.** If a later operation needs bytes that do not exist yet, Preview can defer that result rather than inventing them.",
+            "**Run rechecks the real filesystem and permissions.** A destination can become occupied, a source can change, or a write can be refused after a successful Preview. Ordinary Run is **not transactional**: a failure does not undo work that already succeeded.",
+            "**Example:** A graph can plan a copy to `out/report.txt` and show that path in Preview. A later operation that reads the copied file may have to wait until Run, when the destination actually contains bytes."
+          ]
+        },
+        {
+          "title": "Read the display correctly",
+          "sources": [
+            "src/NodeDir.Core/Execution/WorkflowEvaluation.cs",
+            "src/NodeDir.Core/Execution/WorkflowEvaluation.Conditional.cs",
+            "src/NodeDir.Desktop/MainWindow.xaml.cs",
+            "src/NodeDir.Desktop/Preview/PreviewTree.cs"
+          ],
+          "paragraphs": [
+            "A read-only branch may show a value based on the file state carried down its own wires even when another branch has already planned a conflicting change. Such a value can be useful to inspect, but the engine **does not use it to justify a write or choose a conditional route**. If order matters, connect the reader to the operation whose result it should see.",
+            "In the normal Desktop editor, choose **Project → Run Preview** for a one-time evaluation or use **Toggle Auto Preview** next to **Run** to refresh after eligible edits. Opening a project does not itself authorize Preview, even if the project has the automatic option saved.",
+            "Desktop evaluates **a snapshot rather than the live canvas**. An edit makes the old result obsolete, and a late worker cannot replace a newer result."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "internals-watch-and-debug",
+      "title": "Debug Mode",
+      "summary": "Debug Mode applies supported filesystem changes and records how to undo them.",
+      "sections": [
+        {
+          "title": "Run with a journal",
+          "sources": [
+            "src/NodeDir.Core/Execution/DebugFileJournal.cs",
+            "src/NodeDir.Core/Execution/WorkflowRunner.cs",
+            "src/NodeDir.Core/Execution/WorkflowEvaluation.cs",
+            "src/NodeDir.Cli/Program.cs"
+          ],
+          "paragraphs": [
+            "Unlike Preview, Debug Mode **writes to ordinary local Windows paths**, so other programs can see temporary changes. Supported writers record the original state or a verified undo action before or as they publish changes. **Effects without journal support are refused.** Debug Mode is unavailable when NodeDir is running as administrator.",
+            "The journal has a cache limit: the CLI budgets 256 MiB, and Desktop uses its Max Debug Cache preference. If the next operation cannot fit, Debug Mode **refuses that operation** rather than making a change it cannot undo."
+          ]
+        },
+        {
+          "title": "Stop and revert",
+          "sources": [
+            "src/NodeDir.Core/Execution/DebugFileJournal.cs",
+            "src/NodeDir.Desktop/Preview/MainWindow.Debug.cs",
+            "src/NodeDir.Cli/Program.cs"
+          ],
+          "paragraphs": [
+            "In Desktop, turn Debug Mode off to revert its pending changes. For `nodedir debug`, the CLI leaves a successful one-shot result available for inspection until you press `Ctrl+C`; a watching graph keeps monitoring until stopped. Before rollback, active work must finish or stop recording changes. The journal then undoes entries from **newest to oldest**.",
+            "If an outside change conflicts with an undo or restoration fails, **rollback stops rather than overwriting the conflict**. Some entries may already have been undone. Ordinary Run has no journal.",
+            "**Example:** A supported rename from `draft.txt` to `ready.txt` changes the visible filename during Debug. If the file is left untouched, stopping Debug restores `draft.txt`."
+          ],
+          "important": [
+            "Use disposable files when testing a workflow in Debug Mode. If rollback fails, preserve any remaining `.nodedir-debug-*` folders: they may contain originals needed for manual recovery."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "internals-project-and-validation",
+      "title": "Project Saving",
+      "summary": "Saving publishes a project definition, not the results of running it.",
+      "sections": [
+        {
+          "title": "What the project keeps",
+          "sources": [
+            "src/NodeDir.Core/Projects/ProjectFile.cs",
+            "src/NodeDir.Core/Projects/ProjectPaths.cs",
+            "src/NodeDir.Desktop/Projects/MainWindow.Projects.cs"
+          ],
+          "paragraphs": [
+            "A `.ndir` stores the graph, its settings, layout, interface, and project options. It **does not package the selected files**, the Preview cache, or the results of a previous Run. Recognized path settings use the project directory as a base. Moving a project with Save Project As rebases paths where Core can preserve what they refer to; it does not run the graph to discover what computed strings will mean. It can refuse a move if the new base could change the meaning of a selection or a computed folder path.",
+            "Desktop captures and validates the graph, **writes a complete temporary file beside the target**, then publishes it with a replacement or move. This avoids streaming a partially written document into the existing project. It does not make Save a backup or an execution checkpoint."
+          ]
+        },
+        {
+          "title": "Autosave and external edits",
+          "sources": [
+            "src/NodeDir.Core/Projects/GraphData.cs",
+            "src/NodeDir.Desktop/Projects/MainWindow.Projects.cs",
+            "src/NodeDir.Desktop/Projects/WatchFolderPlaceholderPreferences.cs",
+            "src/NodeDir.Desktop/Editor/MainWindow.History.cs"
+          ],
+          "paragraphs": [
+            "Autosave is a Desktop project option and is **off by default**. For a project with a saved location, a committed edit restarts the delay (two seconds by default). After that pause, eligible dirty tabs use the same save path and validation as manual Save. Autosave **updates the actual** `.ndir`; it does not create a recovery copy or choose a file for an untitled tab. Undo and Redo do not themselves trigger an autosave.",
+            "Desktop remembers the saved bytes by fingerprint. A manual Save to the original path or an autosave **refuses to overwrite a version changed outside NodeDir**; it also refuses to silently recreate a missing original. An autosave error leaves the edits in the tab and surfaces an error there. Saving is blocked while Debug changes are pending.",
+            "Use Reload Project to adopt a changed disk version **when the tab is clean**. A reload with identical bytes leaves the current editor state alone; a changed version replaces the graph and clears its editing history. To preserve unsaved work alongside an externally changed version, use Save Project As to a different path instead.",
+            "**Example:** If another editor changes `job.ndir` after you open it, Autosave refuses to overwrite the disk version. Your edits stay in the tab; use **Save Project As** to keep them in a separate file."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "internals-entrypoints",
+      "title": "Desktop, CLI, and MCP",
+      "summary": "Different entry points share the project model but do not all execute it.",
+      "sections": [
+        {
+          "title": "Editing, authoring, and running",
+          "sources": [
+            "src/NodeDir.Desktop/WorkflowGraph.cs",
+            "src/NodeDir.Cli/Program.cs",
+            "src/NodeDir.Cli/ProjectArguments.cs",
+            "src/NodeDir.Core/Execution/WorkflowRunner.cs"
+          ],
+          "paragraphs": [
+            "Desktop maintains an editable graph and supplies a snapshot to Core for Preview or Run. The CLI loads a saved project, binds caller-supplied inputs, and calls the **same Core execution layer**. The graph's dependency rules remain the same; presentation, input handling, and the decision to start execution belong to the caller."
+          ]
+        },
+        {
+          "title": "Authoring is not execution",
+          "sources": [
+            "src/NodeDir.Cli/ProjectCommands.cs",
+            "src/NodeDir.Cli/McpProjectTools.cs",
+            "src/NodeDir.Cli/ProjectWorkspace.cs",
+            "src/NodeDir.Core/Projects/ProjectFile.cs"
+          ],
+          "paragraphs": [
+            "MCP and the CLI project-authoring commands use the project workspace and document validator. Reading, validating, or saving a graph through those tools **does not evaluate its nodes**. A client can author a project with effects without granting it permission to perform them. **Execution is a separate action.**",
+            "**Example:** An MCP client can save a graph that would copy files. Saving that graph writes the project definition; the copies do not happen until someone runs it."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "internals-trace-copy-read-text",
+      "title": "Follow a Project",
+      "summary": "The shipped Add example is a small project with no filesystem effects.",
+      "sections": [
+        {
+          "title": "Load, bind, evaluate, report",
+          "sources": [
+            "src/NodeDir.Cli/examples-mcp/nodes.json",
+            "src/NodeDir.Cli/ProjectArguments.cs",
+            "src/NodeDir.Core/Execution/WorkflowEvaluation.cs",
+            "src/NodeDir.Core/Execution/RunReport.cs"
+          ],
+          "paragraphs": [
+            "When NodeDir loads the example, it checks that the Number Input, the calculation, and the named Number Output agree on their wire types. The default input supplies `7`, so the engine uses that value on the wired operand and keeps `5` on the unwired one. The calculation returns `12`; the Output exposes that value as Result.",
+            "Download `add.ndir` from **Core Nodes → Add**. From the download folder, `nodedir run add.ndir --param operand=20` supplies `20` at the public interface. The same connections report `25`. The project file still contains its original settings. The example separates three jobs: **the saved project defines the connections**, **the caller supplies values**, and **the engine evaluates the graph**."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "internals-debugger-map",
+      "title": "Diagnose a Result",
+      "summary": "Start with the earliest stage where the observed behavior differs from what you expect.",
+      "sections": [
+        {
+          "title": "Validation, binding, or evaluation",
+          "sources": [
+            "src/NodeDir.Core/Projects/GraphData.cs",
+            "src/NodeDir.Core/Execution/WorkflowEvaluation.ParameterBinding.cs",
+            "src/NodeDir.Core/Execution/WorkflowEvaluation.Conditional.cs",
+            "src/NodeDir.Core/Execution/NodeResult.cs",
+            "src/NodeDir.Core/Execution/RunReport.cs"
+          ],
+          "paragraphs": [
+            "If a project will not load, check its saved graph and port types before investigating runtime values. If a field has the wrong value, follow the wire and its interface defaults before changing the saved literal; **the literal may not be in use**. If an operation did not run, check whether its route was active and what requested its output.",
+            "On an active route, an **empty selection** means the operation returned no rows; a **missing series value** belongs to a row that has no usable value. A **skipped effect**, a failed operation, and a **deferred Preview** are different outcomes. Check the node's diagnostic as well as the named result. If file rows disappear later in Run, check whether an earlier change invalidated the selection rather than assuming the first node never produced it.",
+            "**Example:** If a Preview result shows a destination path but the following read is deferred, check whether the file has only been planned. That is different from a read succeeding with empty contents."
+          ]
+        }
+      ]
+    }
+  ]
+}

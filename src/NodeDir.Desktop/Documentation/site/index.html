@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="referrer" content="no-referrer">
+  <title>NodeDir Documentation</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#content">Skip to content</a>
+  <header class="masthead">
+    <a class="brand" href="#home" aria-label="NodeDir documentation home">
+      <img class="brand-logo" src="nodedir.ico" width="24" height="24" alt="">
+      <strong>NodeDir</strong><span class="brand-separator" aria-hidden="true"></span><span>Documentation</span>
+    </a>
+    <button type="button" id="toggle-topics" class="control topic-toggle" aria-expanded="false" aria-controls="sidebar">Topics</button>
+    <span id="version" class="version" hidden></span>
+  </header>
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Documentation topics">
+      <div class="search-panel">
+        <label for="topic-search">Find a topic</label>
+        <div class="search-field">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true" focusable="false"><circle cx="10.5" cy="10.5" r="5.75"/><path d="m15 15 4.5 4.5"/></svg>
+          <input id="topic-search" type="search" placeholder="Search documentation…" autocomplete="off" spellcheck="false">
+        </div>
+        <p id="search-status" class="search-status" role="status" hidden></p>
+      </div>
+      <nav id="topic-nav" aria-label="Topics" aria-busy="true"></nav>
+    </aside>
+    <main id="content" tabindex="-1">
+      <article id="article" class="article-grid" aria-busy="true">
+        <div id="load-messages" class="load-messages" role="status"></div>
+        <header id="article-header"><h1>Documentation</h1><p class="lead" role="status">Loading documentation…</p></header>
+        <nav id="outline" class="outline" aria-label="On this page" hidden></nav>
+        <div id="article-body"></div>
+      </article>
+    </main>
+  </div>
+  <noscript><p class="noscript">Enable JavaScript to read the bundled NodeDir documentation.</p></noscript>
+</body>
+</html>
