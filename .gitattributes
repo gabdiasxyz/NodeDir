@@ -1,5 +1,27 @@
-* text=auto
+# .NET source, WPF markup, and project files
+*.cs text eol=lf
+*.xaml text eol=lf
+*.csproj text eol=lf
+*.slnx text eol=lf
+/NuGet.Config text eol=lf
+
+# NodeDir projects and documentation assets
+*.ndir text eol=lf
+*.json text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.js text eol=lf
+*.svg text eol=lf
+*.py text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+/.gitattributes text eol=lf
+/.gitignore text eol=lf
+
+# Binary icons and animations
+*.ico binary
+*.gif binary
 
 # Upstream CLI notices are vendored byte-for-byte (including CRLF).
-/src/NodeDir.Cli/licenses/*-LICENSE.txt -text
-/src/NodeDir.Cli/licenses/*-THIRD-PARTY-NOTICES.txt -text
+/src/NodeDir.Cli/licenses/*-LICENSE.txt -text !eol
+/src/NodeDir.Cli/licenses/*-THIRD-PARTY-NOTICES.txt -text !eol
