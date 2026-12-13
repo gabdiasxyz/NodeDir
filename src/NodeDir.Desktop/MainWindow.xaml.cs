@@ -280,13 +280,14 @@ public partial class MainWindow : Window
             tab.PreviewAuthorized = true;
 
         using var request = BeginEvaluation();
+        PreviewRunner.Output? output = null;
         ShowPreview();
         try
         {
             var evaluate = tab.Graph.Capture(_defaultFolder, request.Token, ProjectFolder(tab),
                 _watchFolderPlaceholderPreferences.WatchFolderPlaceholders);
-            var results = await _previewRunner.RunAsync(_ => evaluate(), request.Token);
-            TryPublishResults(request, results);
+            output = await _previewRunner.EvaluateAsync(evaluate, LastSelectedNode, request.Token);
+            TryPublishResults(request, output.Results);
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested)
         {
@@ -298,7 +299,7 @@ public partial class MainWindow : Window
         }
         finally
         {
-            FinishEvaluation(request);
+            FinishEvaluation(request, output);
         }
     }
 
@@ -323,12 +324,12 @@ public partial class MainWindow : Window
             _previewError = error.GetBaseException().Message;
     }
 
-    private void FinishEvaluation(CancellationTokenSource request)
+    private void FinishEvaluation(CancellationTokenSource request, PreviewRunner.Output? output = null)
     {
         if (_evaluationRequest != request)
             return;
         _evaluationRequest = null;
-        ShowPreview();
+        ShowPreview(output);
     }
 
     private void InvalidatePreview()
@@ -378,7 +379,7 @@ public partial class MainWindow : Window
         ProjectTabs.IsEnabled = !_running && !_closingDebug;
     }
 
-    private void ShowPreview()
+    private void ShowPreview(PreviewRunner.Output? output = null)
     {
         if (PreviewTitle is null)
             return;
@@ -430,7 +431,7 @@ public partial class MainWindow : Window
             PreviewFiles.ItemsSource = node is null || result is null ? null
                 : multipleExports || showPrimaryWithOtherOutputs ? MultiOutputPreviewRows(node, result, showPrimaryWithOtherOutputs).ToArray()
                 : result.Error is null || result.PreviewDeferred && result.Files.Count > 0
-                    ? PreviewRows(node, result).ToArray() : null;
+                    ? output?.RowsFor(node) ?? PreviewRows(node, result).ToArray() : null;
         }
         if (_previewError is not null)
         {

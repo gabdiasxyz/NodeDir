@@ -20,7 +20,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
     private const string LocalPreviewOnly = "A branch-local Preview value may differ on Run. Use Run to see this outcome.";
     internal const string AfterDeferred = "An earlier file operation could not be planned. Use Run to see the updated files.";
 
-    public IReadOnlyDictionary<int, NodeResult> Evaluate(GraphData graph)
+    public IReadOnlyDictionary<int, NodeResult> Evaluate(GraphData graph, ScalarPreviewCache? cache = null)
     {
         graph.Validate();
         int[] previewTriggers = !execute && !WatchWorkflow.ContainsNestedWatcher(graph)
@@ -44,7 +44,11 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             watchPaths: watchPaths, watchEvent: watch is not null || previewWatchEvents);
         if (previewWatchEvents)
             return PreviewWatchEvents(graph, plan, previewTriggers, hasRouting, watchPaths!);
-        var results = conditional || graph.HasLoops ? RunConditional(new(plan, watchNode: watch?.Node)) : Run(plan, new Dictionary<string, Signal>()).Results;
+        var reuse = !execute && !conditional && !graph.HasLoops && cache is not null
+            ? new ScalarPass(cache, graph.Nodes.Length) : null;
+        var results = conditional || graph.HasLoops ? RunConditional(new(plan, watchNode: watch?.Node))
+            : Run(plan, new Dictionary<string, Signal>(), reuse: reuse).Results;
+        reuse?.Publish();
         if (execute && _fileChanges.Count > 0)
             RunReport.ProjectNamedSelections(graph, results, IsCurrent);
         return results;
@@ -376,7 +380,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
     }
 
     private NetworkResult Run(Plan plan, IReadOnlyDictionary<string, Signal> external, Predicate<int>? includeRoot = null,
-        string reportPrefix = "", IReadOnlyDictionary<string, Signal>? incoming = null)
+        string reportPrefix = "", IReadOnlyDictionary<string, Signal>? incoming = null, ScalarPass? reuse = null)
     {
         var results = new Dictionary<int, NodeResult>();
         var values = new Dictionary<(int, string), Signal>();
@@ -471,7 +475,15 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                 return;
             }
 
+            var eligible = reuse?.Eligible(plan, frame, node) == true;
+            if (eligible && reuse!.Reuse(frame, node) is { } cached)
+            {
+                Complete(data, cached, _epoch);
+                return;
+            }
             var evaluated = EvaluateOperator(plan, frame.Node, frame.Inputs, reportPrefix);
+            if (eligible)
+                reuse!.Remember(frame, node, evaluated.Result);
             Complete(data, evaluated.Result, evaluated.Epoch, ancestry: evaluated.Ancestry, template: evaluated.Template);
         }
     }

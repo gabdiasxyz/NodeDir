@@ -17,7 +17,10 @@ public sealed class LoopOutlineLayer : FrameworkElement
     private WorkflowGraph? _graph;
     private LoopScope[]? _scopes;
     private Rect[] _bounds = [];
-    private readonly HashSet<ItemContainer> _containers = [];
+    private readonly HashSet<int> _dirty = [];
+    private readonly List<CardWatch> _containers = [];
+    private bool _containersChanged;
+    private ClipRegion[] _clips = [];
     internal IReadOnlyList<Geometry> Outlines { get; private set; } = [];
 
     public LoopOutlineLayer()
@@ -33,7 +36,11 @@ public sealed class LoopOutlineLayer : FrameworkElement
             _editor = editor;
             LayoutUpdated += (_, _) => Refresh();
             editor.ViewportUpdated += (_, _) => { Refresh(); InvalidateVisual(); };
-            editor.ItemContainerGenerator.StatusChanged += (_, _) => InvalidateVisual();
+            editor.ItemContainerGenerator.StatusChanged += (_, _) =>
+            {
+                _containersChanged = true;
+                InvalidateVisual();
+            };
         }
         if (_graph is not null)
         {
@@ -56,47 +63,139 @@ public sealed class LoopOutlineLayer : FrameworkElement
     {
         if (_editor is not { } editor || _graph is not { } graph)
             return;
-        var changed = _scopes is null;
-        if (!changed && _scopes!.Length == 0)
+        var rebuild = _scopes is null;
+        if (!rebuild && !_containersChanged && _dirty.Count == 0)
             return;
-        if (changed)
+        if (_scopes is null)
         {
             try { _scopes = graph.Nodes.Any(card => card.LoopId.HasValue) ? LoopScopes.Analyze(graph.CaptureData(), validateIterations: false) : []; }
             catch (InvalidDataException) { _scopes = []; } // A three-card insertion can be in progress.
+            _clips = _scopes.Select(_ => new ClipRegion()).ToArray();
         }
-        var views = _scopes!.Length == 0 ? [] : graph.Nodes.Select(card => editor.ItemContainerGenerator.ContainerFromItem(card) as ItemContainer).ToArray();
-        var realized = views.OfType<ItemContainer>().ToHashSet();
-        foreach (var old in _containers.Except(realized).ToArray())
+        if (rebuild || _containersChanged)
         {
-            old.PreviewLocationChanged -= PreviewLocationChanged;
-            _containers.Remove(old);
+            _containersChanged = false;
+            foreach (var watch in _containers)
+                watch.Detach();
+            _containers.Clear();
+            _dirty.Clear();
+            if (_scopes.Length == 0)
+            {
+                _bounds = [];
+                Outlines = [];
+                return;
+            }
+            if (rebuild)
+                _bounds = new Rect[graph.Nodes.Count];
+            for (var i = 0; i < _bounds.Length; i++)
+            {
+                var view = editor.ItemContainerGenerator.ContainerFromIndex(i) as ItemContainer;
+                var watch = new CardWatch(this, i, view);
+                watch.Attach();
+                _containers.Add(watch);
+                _dirty.Add(i);
+            }
         }
-        foreach (var view in realized)
-            if (_containers.Add(view))
-                view.PreviewLocationChanged += PreviewLocationChanged;
-        if (_scopes.Length == 0)
+        foreach (var index in _dirty)
         {
-            Outlines = [];
-            return;
+            var view = _containers[index].View;
+            var box = new Rect(graph.Nodes[index].Location, new Size(192, 90));
+            if (view is { ActualWidth: > 0, ActualHeight: > 0 })
+            {
+                // OnRender can precede the item's arrange after drag commit. Only a
+                // preview uses a temporary transform instead of the bound location.
+                var point = view.IsPreviewingLocation
+                    ? editor.ViewportLocation + (Vector)view.TranslatePoint(new Point(), editor) / editor.ViewportZoom
+                    : view.Location;
+                box = new Rect(new Point(Math.Round(point.X, 2), Math.Round(point.Y, 2)), view.RenderSize);
+            }
+            var previous = _bounds[index];
+            if (previous == box)
+                continue;
+            _bounds[index] = box;
+            if (!rebuild)
+                for (var i = 0; i < _scopes.Length; i++)
+                    _clips[i].Update(index, previous, box, _scopes[i].Members.Contains(index));
         }
-        var zoom = editor.ViewportZoom;
-        var bounds = graph.Nodes.Select((card, index) =>
+        _dirty.Clear();
+        Geometry[]? next = rebuild ? new Geometry[_scopes.Length] : null;
+        for (var i = 0; i < _scopes.Length; i++)
         {
-            if (views[index] is not { ActualWidth: > 0, ActualHeight: > 0 } view)
-                return new Rect(card.Location, new Size(192, 90));
-            var point = editor.ViewportLocation + (Vector)view.TranslatePoint(new Point(), editor) / zoom;
-            return new Rect(new Point(Math.Round(point.X, 2), Math.Round(point.Y, 2)), view.RenderSize);
-        }).ToArray();
-        if (!changed && _bounds.SequenceEqual(bounds))
-            return;
-        _bounds = bounds;
-        Outlines = _scopes.Select(scope => GeometryFor(scope, bounds)).ToArray();
-        InvalidateVisual();
+            if (!rebuild && !_clips[i].Changed)
+                continue;
+            next ??= Outlines.ToArray();
+            next[i] = GeometryFor(_scopes[i], _bounds, _clips[i]);
+        }
+        if (next is not null)
+        {
+            Outlines = next;
+            InvalidateVisual();
+        }
     }
 
-    private void PreviewLocationChanged(Point _) => InvalidateVisual();
+    private sealed class CardWatch(LoopOutlineLayer layer, int index, ItemContainer? view)
+    {
+        public ItemContainer? View { get; } = view;
 
-    private static Geometry GeometryFor(LoopScope scope, Rect[] bounds)
+        public void Attach()
+        {
+            if (View is null) return;
+            View.PreviewLocationChanged += Preview;
+            View.LocationChanged += Changed;
+            View.SizeChanged += Changed;
+        }
+
+        public void Detach()
+        {
+            if (View is null) return;
+            View.PreviewLocationChanged -= Preview;
+            View.LocationChanged -= Changed;
+            View.SizeChanged -= Changed;
+        }
+
+        private void Changed(object sender, RoutedEventArgs args) => MarkDirty();
+        private void Preview(Point _) => MarkDirty();
+        private void MarkDirty()
+        {
+            if (layer._dirty.Add(index))
+                layer.InvalidateVisual();
+        }
+    }
+
+    // Keep nearby nonmembers in graph order. A member can move within the guard
+    // band without searching the whole canvas for newly intersecting cards.
+    private sealed class ClipRegion
+    {
+        private Rect _region = Rect.Empty;
+        private Rect _hull;
+        private readonly SortedSet<int> _nearby = [];
+        public bool Changed { get; private set; }
+
+        public void Update(int index, Rect previous, Rect current, bool member)
+        {
+            Changed |= member || _hull.IntersectsWith(previous) || _hull.IntersectsWith(current);
+            if (member) return;
+            if (_region.IntersectsWith(current)) _nearby.Add(index);
+            else _nearby.Remove(index);
+        }
+
+        public SortedSet<int> Candidates(Rect hull, LoopScope scope, Rect[] bounds)
+        {
+            _hull = hull; // Before exclusions: moving a card away must restore the cutout.
+            Changed = false;
+            if (!_region.Contains(hull))
+            {
+                _region = Rect.Inflate(hull, 512, 512);
+                _nearby.Clear();
+                for (var i = 0; i < bounds.Length; i++)
+                    if (_region.IntersectsWith(bounds[i]) && !scope.Members.Contains(i))
+                        _nearby.Add(i);
+            }
+            return _nearby;
+        }
+    }
+
+    private static Geometry GeometryFor(LoopScope scope, Rect[] bounds, ClipRegion clip)
     {
         // Trace the outside of the padded cards, not the individual cards or wires.
         var corners = scope.Members.SelectMany(index =>
@@ -107,10 +206,10 @@ public sealed class LoopOutlineLayer : FrameworkElement
         }).Distinct().OrderBy(point => point.X).ThenBy(point => point.Y).ToArray();
         var hull = HullHalf(corners).Concat(HullHalf(corners.Reverse())).ToArray();
         Geometry outline = RoundHull(hull);
-        for (var index = 0; index < bounds.Length; index++)
+        foreach (var index in clip.Candidates(outline.Bounds, scope, bounds))
         {
             var outside = bounds[index];
-            if (scope.Members.Contains(index) || !outline.Bounds.IntersectsWith(outside))
+            if (!outline.Bounds.IntersectsWith(outside))
                 continue;
             outside.Inflate(4, 4);
             outline = Geometry.Combine(outline, new RectangleGeometry(outside, 4, 4), GeometryCombineMode.Exclude, null);

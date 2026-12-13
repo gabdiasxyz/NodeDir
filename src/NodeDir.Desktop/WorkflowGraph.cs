@@ -190,6 +190,8 @@ public sealed partial class WorkflowGraph
         return links.Length > 0;
     }
 
+    private readonly WorkflowEvaluation.ScalarPreviewCache _previewCache = new();
+
     // Capture editable settings on the UI thread; evaluation only uses that snapshot.
     public Func<IReadOnlyDictionary<NodeCard, NodeResult>> Capture(string defaultFolder, CancellationToken cancellationToken = default,
         string? pathBase = null, string watchPlaceholders = WorkflowRunner.DefaultWatchPlaceholders)
@@ -197,7 +199,8 @@ public sealed partial class WorkflowGraph
         var cards = _nodes.ToArray();
         var snapshot = this.CaptureData(cards);
         var baseFolder = pathBase ?? Environment.CurrentDirectory;
-        return () => WorkflowRunner.Preview(snapshot, defaultFolder, baseFolder, cancellationToken, watchPlaceholders)
+        return () => new WorkflowEvaluation(defaultFolder, baseFolder, execute: false, cancellationToken,
+                watchPlaceholders: watchPlaceholders).Evaluate(snapshot, _previewCache)
             .ToDictionary(pair => cards[pair.Key], pair => pair.Value);
     }
 

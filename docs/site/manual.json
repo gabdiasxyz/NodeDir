@@ -812,7 +812,7 @@
             "src/NodeDir.Core/Execution/RunReport.cs"
           ],
           "paragraphs": [
-            "When two consumers request the same output in one scope, the engine can **reuse the completed result** instead of performing the operation twice. A new evaluation starts with fresh results. A record that an operation produced a file is not a promise that the same file still exists when another node uses it.",
+            "When two consumers request the same output in one scope, the engine can **reuse the completed result** instead of performing the operation twice. Each Run starts fresh. Desktop Preview can reuse successful top-level scalar calculations across refreshes when their settings and inputs are unchanged. This applies to simple variables, arithmetic and Boolean operations outside conditional or loop schedules, never to file reads. A record that an operation produced a file is not a promise that the same file still exists when another node uses it.",
             "The engine tracks later changes to selected paths. If one branch moves a file and a different file takes its old name, another branch holding the old selection **cannot treat the replacement as the original**. To work on the result of a change, wire the next operation to the output that represents the new selection. Run also checks the current selections when reporting named file results.",
             "**Example:** If two Outputs consume the same calculated value in one scope, the second can reuse the first evaluation instead of recalculating it."
           ]

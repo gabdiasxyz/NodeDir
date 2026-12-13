@@ -24,27 +24,8 @@ internal static class PreviewTree
 
     public static IReadOnlyList<PreviewRow> Format(NodeResult result, IEnumerable<NodeResult>? displayedSelections = null)
     {
-        var display = result.PreviewDisplayRows;
-        var files = Enumerable.Range(0, display?.Count ?? result.Files.Count)
-            .Where(index => display?[index].IsVisible ?? result.IsFileVisibleAt(index)).ToArray();
         var removals = PreviewFileEffects.VisibleRemovals(result, displayedSelections ?? [result]);
-        return Format(
-            files.Select(index => display?[index].Path ?? result.Files[index]).ToArray(),
-            removals.Select(index => result.PlannedRemovals[index]).ToArray(), (path, index, removed, row) =>
-            {
-                var values = removed ? result.AttributesFor(path, removals[index])
-                    : display?[files[index]].Attributes ?? result.AttributesAt(files[index]);
-                if (!removed)
-                {
-                    var effect = display?[files[index]].Effect ?? result.PreviewEffectAt(files[index]);
-                    row = row with { IsChanged = effect == PreviewFileEffect.Changed, IsPlanned = effect == PreviewFileEffect.Destination,
-                        IsRemoved = effect == PreviewFileEffect.Removed };
-                }
-                return WithFileAttributes(row, values);
-            }, index => files[index] + 1,
-            (index, removed) => removed ? result.IsPlaceholderRemovalAt(removals[index])
-                : display?[files[index]].IsPlaceholder ?? result.IsPlaceholderAt(files[index]),
-            display is null ? "Output order" : "Preview order");
+        return Format(result.Files, result, removals);
     }
 
     private static string Display(string value) => value.Length == 0 ? "\"\"" : value;
@@ -130,87 +111,149 @@ internal static class PreviewTree
     }
 
     // Paths may include planned outputs that do not exist yet.
-    public static IReadOnlyList<PreviewRow> Format(IReadOnlyList<string> paths) => Format(paths, null, null, null, null);
+    public static IReadOnlyList<PreviewRow> Format(IReadOnlyList<string> paths) => Format(paths, null, []);
 
-    private static IReadOnlyList<PreviewRow> Format(IReadOnlyList<string> paths,
-        IReadOnlyList<string>? removals, Func<string, int, bool, PreviewRow, PreviewRow>? decorate,
-        Func<int, int>? displayPosition, Func<int, bool, bool>? placeholderAt, string orderLabel = "Output order")
+    private static IReadOnlyList<PreviewRow> Format(IReadOnlyList<string> paths, NodeResult? result, int[] removals)
     {
-        var outputCount = paths.Count;
-        if (removals is { Count: > 0 })
-            paths = [.. paths, .. removals];
+        var display = result?.PreviewDisplayRows;
         var roots = new Folder("");
-        var indices = Enumerable.Range(0, paths.Count);
-        bool IsPlaceholder(int index) => index < outputCount
-            ? placeholderAt?.Invoke(index, false) == true
-            : placeholderAt?.Invoke(index - outputCount, true) == true;
-        // Insert samples first, retaining original positions for output numbering and row metadata.
-        foreach (var index in placeholderAt is null ? indices : indices.Where(IsPlaceholder).Concat(indices.Where(index => !IsPlaceholder(index))))
+        Folder? previousFolder = null;
+        ReadOnlyMemory<char> previousDirectory = default;
+
+        // Insert samples first, retaining source indices even when hidden rows leave gaps.
+        var hasSamples = display is not null || result?.Placeholders is not null || result?.PlaceholderRemovals is not null;
+        if (hasSamples)
+            Insert(true);
+        Insert(false);
+
+        void Insert(bool sample)
         {
-            var path = paths[index];
-            var root = Path.GetPathRoot(path)!;
-            var folder = roots.GetFolder(root.Replace('\\', '/').TrimEnd('/'));
-            var parts = path[root.Length..].Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries);
-            foreach (var part in parts.AsSpan(0, parts.Length - 1))
-                folder = folder.GetFolder(part);
-            folder.Children.Add(new(parts[^1], Position: index + 1));
+            var count = display?.Count ?? paths.Count;
+            for (var i = 0; i < count; i++)
+            {
+                var row = display?[i];
+                if (hasSamples && ((row?.IsPlaceholder ?? result!.IsPlaceholderAt(i)) != sample ||
+                    !(row?.IsVisible ?? result!.IsFileVisibleAt(i))))
+                    continue;
+                Add(row?.Path ?? paths[i], i, false, sample);
+            }
+            foreach (var i in removals)
+                if (result!.IsPlaceholderRemovalAt(i) == sample)
+                    Add(result.PlannedRemovals[i], i, true, sample);
         }
 
-        var rows = new List<(string Prefix, string Name, int Position)>();
-        foreach (var root in roots.Folders.Values)
+        void Add(string path, int index, bool removal, bool sample)
         {
-            var common = root;
-            while (roots.Folders.Count == 1 && common.Children is [{ Subfolder: { } next }])
-                common = next;
-            rows.Add(("", common.Name + "/", 0));
-            AddChildren(common, "", rows);
+            var root = Path.GetPathRoot(path.AsSpan());
+            var relative = path.AsSpan(root.Length).TrimEnd(@"\/");
+            if (relative.IsEmpty)
+                throw new ArgumentOutOfRangeException(nameof(path));
+            var nameStart = relative.LastIndexOfAny('\\', '/') + 1;
+            var directory = path.AsMemory(0, root.Length + nameStart);
+            // Consecutive siblings can skip every dictionary lookup, including the root.
+            if (previousFolder is null || !directory.Span.SequenceEqual(previousDirectory.Span))
+            {
+                root = root.TrimEnd(@"\/");
+                var folder = roots.GetFolder(root.Contains('\\') ? root.ToString().Replace('\\', '/') : root);
+                var parents = relative[..nameStart];
+                foreach (var range in parents.SplitAny(@"\/"))
+                    if (!parents[range].IsEmpty)
+                        folder = folder.GetFolder(parents[range]);
+                previousFolder = folder;
+                previousDirectory = directory;
+            }
+            previousFolder.Children.Add(new(relative[nameStart..].ToString(), null, index, removal, sample));
         }
 
-        // A single branch per folder can group files that were interleaved in the node output.
-        var position = 0;
-        var reordered = rows.Any(row => row.Position > 0 && row.Position <= outputCount && row.Position != ++position);
-        var lines = new List<PreviewRow>(rows.Count + (reordered ? 1 : 0));
+        var first = roots;
+        while (first.Children is [{ Subfolder: { } next }])
+            first = next;
+
+        // Count final rows and detect interleaved output before writing any numbered prefixes.
+        var lastIndex = -1;
+        var reordered = false;
+        var rowCount = 0;
+        void Measure(Folder folder)
+        {
+            rowCount += folder.Children.Count;
+            foreach (var child in folder.Children)
+            {
+                if (child.Subfolder is { } subfolder)
+                    Measure(subfolder);
+                else if (!child.Removal)
+                {
+                    reordered |= child.Index < lastIndex;
+                    lastIndex = child.Index;
+                }
+            }
+        }
+
+        Measure(first);
+        var lines = new List<PreviewRow>(rowCount + (first == roots ? 0 : 1) + (reordered ? 1 : 0));
         if (reordered)
-            lines.Add(new("", $"{orderLabel} is numbered:"));
-        foreach (var row in rows)
+            lines.Add(new("", display is null ? "Output order is numbered:" : "Preview order is numbered:"));
+        if (first == roots)
         {
-            var isOutput = row.Position > 0 && row.Position <= outputCount;
-            var isRemoval = row.Position > outputCount;
-            var line = new PreviewRow(reordered && isOutput ? $"{row.Prefix}[{displayPosition?.Invoke(row.Position - 1) ?? row.Position}] " : row.Prefix, row.Name,
-                IsRemoved: isRemoval,
-                IsPlaceholder: row.Position != 0 && IsPlaceholder(row.Position - 1));
-            lines.Add(row.Position == 0 || decorate is null ? line
-                : decorate(paths[row.Position - 1], isRemoval ? row.Position - outputCount - 1 : row.Position - 1, isRemoval, line));
+            foreach (var root in roots.Children)
+                Render(root.Subfolder!);
         }
+        else
+            Render(first);
         return lines;
-    }
 
-    private static void AddChildren(Folder folder, string indent, List<(string Prefix, string Name, int Position)> rows)
-    {
-        var remaining = folder.Children.Count;
-        foreach (var child in folder.Children)
+        void Render(Folder root)
         {
-            var last = --remaining == 0;
-            rows.Add((indent + (last ? "└─ " : "├─ "), child.Name, child.Position));
-            if (child.Subfolder is { } subfolder)
-                AddChildren(subfolder, indent + (last ? "   " : "│  "), rows);
+            lines.Add(new("", root.Name + "/"));
+            AddChildren(root, "");
+        }
+
+        void AddChildren(Folder folder, string indent)
+        {
+            var branch = indent + "├─ ";
+            var remaining = folder.Children.Count;
+            foreach (var child in folder.Children)
+            {
+                var last = --remaining == 0;
+                var prefix = last ? indent + "└─ " : branch;
+                if (child.Subfolder is { } subfolder)
+                {
+                    lines.Add(new(prefix, child.Name));
+                    AddChildren(subfolder, indent + (last ? "   " : "│  "));
+                    continue;
+                }
+                var index = child.Index;
+                if (reordered && !child.Removal)
+                    prefix = $"{prefix}[{index + 1}] ";
+                var source = child.Removal ? null : display?[index];
+                var effect = child.Removal ? PreviewFileEffect.Removed : source?.Effect ?? result?.PreviewEffectAt(index);
+                var line = new PreviewRow(prefix, child.Name, effect == PreviewFileEffect.Destination,
+                    effect == PreviewFileEffect.Removed, IsPlaceholder: child.Sample) { IsChanged = effect == PreviewFileEffect.Changed };
+                if (child.Removal)
+                    line = WithFileAttributes(line, result!.AttributesFor(result.PlannedRemovals[index], index));
+                else if (source is not null)
+                    line = WithFileAttributes(line, source.Attributes);
+                else if (result?.Attributes is not null || result?.RowAttributes is not null)
+                    line = WithFileAttributes(line, result.AttributesAt(index));
+                lines.Add(line);
+            }
         }
     }
 
-    private readonly record struct Entry(string Name, Folder? Subfolder = null, int Position = 0);
+    private readonly record struct Entry(string Name, Folder? Subfolder, int Index = 0, bool Removal = false, bool Sample = false);
 
     private sealed class Folder(string name)
     {
         public string Name { get; } = name;
-        public Dictionary<string, Folder> Folders { get; } = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, Folder> folders = new(StringComparer.OrdinalIgnoreCase);
         public List<Entry> Children { get; } = [];
 
-        public Folder GetFolder(string name)
+        public Folder GetFolder(ReadOnlySpan<char> segment)
         {
-            if (!Folders.TryGetValue(name, out var folder))
+            if (!folders.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(segment, out var folder))
             {
-                Folders.Add(name, folder = new Folder(name));
-                Children.Add(new(name + "/", folder));
+                var key = segment.ToString();
+                folders.Add(key, folder = new Folder(key));
+                Children.Add(new(key + "/", folder));
             }
             return folder;
         }
