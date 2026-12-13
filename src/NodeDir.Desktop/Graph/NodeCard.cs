@@ -200,10 +200,30 @@ public sealed class NodeCard : INotifyPropertyChanged
             ? old : new(this, p.Id, p.Type, output, p.Label, acceptsAnyType: p.AcceptsAnyType, acceptsAnyValueType: p.AcceptsAnyValueType);
     }
 
-    internal SavedNode CaptureNode() => new(Definition.Id, Location.X, Location.Y, CaptureParameters(), VariableType, EncodedFolderPath,
-        Network is null ? null : Definition.Name, Network?.CaptureData(), Boundary, TemplateId, LoopId)
-        { Width = _committedWidth == DefaultWidth ? null : _committedWidth,
-            BuildStringInputOrder = HasDynamicInputs ? BuildStringNode.ExplicitOrder(BuildStringInputIndices().ToArray()) : null };
+    internal SavedNode CaptureNode(SavedNode? previous = null)
+    {
+        var parameters = previous is not null && Matches(previous.Parameters) ? previous.Parameters : CaptureParameters();
+        var snapshot = new SavedNode(Definition.Id, Location.X, Location.Y, parameters, VariableType, EncodedFolderPath,
+            Network is null ? null : Definition.Name, Network?.CaptureHistoryData(previous?.Network), Boundary, TemplateId, LoopId)
+        {
+            Width = _committedWidth == DefaultWidth ? null : _committedWidth,
+            BuildStringInputOrder = HasDynamicInputs ? BuildStringNode.ExplicitOrder(BuildStringInputIndices().ToArray()) : null
+        };
+        return snapshot == previous ? previous : snapshot;
+
+        bool Matches(Dictionary<string, string> values)
+        {
+            if (values.Count != Fields.Count) return false;
+            for (var i = 0; i < Fields.Count; i++)
+            {
+                var field = Fields[i];
+                if (!values.TryGetValue(field.Definition.Id, out var value) || value != field.Value)
+                    return false;
+            }
+            return true;
+        }
+    }
+
     internal Dictionary<string, string> CaptureParameters() => Fields.ToDictionary(field => field.Definition.Id, field => field.Value);
     internal void SetParameters(IReadOnlyDictionary<string, string> values)
     {

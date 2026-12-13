@@ -26,7 +26,8 @@ public partial class MainWindow
     private HistorySnapshot? CaptureEdit() => _undoDepth > 0 && _active is { } tab
         ? CaptureHistory(tab) : null;
 
-    private static HistorySnapshot CaptureHistory(ProjectTab tab) => new(tab.Graph.CaptureData(),
+    private static HistorySnapshot CaptureHistory(ProjectTab tab) => new(
+        tab.Graph.CaptureHistoryData(tab.Undo.LastOrDefault()?.Data ?? tab.Redo.LastOrDefault()?.Data),
         HistoryNodes(tab.Graph).Select(node => node.HistoryId).ToArray(), tab.Revision, tab.ImportContext);
 
     private static IEnumerable<NodeCard> HistoryNodes(WorkflowGraph graph)

@@ -35,13 +35,64 @@ internal static class GraphPresentation
         }
     }
 
+    // History owns these snapshots and treats them as immutable. Ordinary captures never share
+    // dictionaries with history: clipboard and dynamic-input editors can modify their copies.
+    internal static GraphData CaptureHistoryData(this WorkflowGraph graph, GraphData? previous)
+    {
+        if (previous is null)
+            return graph.CaptureData();
+
+        var cards = graph.Nodes;
+        var nodes = previous.Nodes.Length == cards.Count ? previous.Nodes : new SavedNode[cards.Count];
+        for (var i = 0; i < cards.Count; i++)
+        {
+            var prior = i < previous.Nodes.Length ? previous.Nodes[i] : null;
+            var current = cards[i].CaptureNode(prior);
+            if (ReferenceEquals(nodes, previous.Nodes))
+            {
+                if (ReferenceEquals(current, prior)) continue;
+                nodes = (SavedNode[])previous.Nodes.Clone();
+            }
+            nodes[i] = current;
+        }
+
+        if (SameLinks())
+            return ReferenceEquals(nodes, previous.Nodes) ? previous : new(nodes, previous.Links);
+        return new(nodes, CaptureLinks(graph, cards));
+
+        bool SameLinks()
+        {
+            if (previous.Links.Length != graph.Links.Count) return false;
+            for (var i = 0; i < previous.Links.Length; i++)
+            {
+                var old = previous.Links[i];
+                var link = graph.Links[i];
+                if ((uint)old.From >= cards.Count || (uint)old.To >= cards.Count ||
+                    cards[old.From] != link.From.Node || cards[old.To] != link.To.Node ||
+                    old.Source != link.From.Id || old.Target != link.To.Id)
+                    return false;
+            }
+            return true;
+        }
+    }
+
     public static GraphData CaptureData(this WorkflowGraph graph, IEnumerable<NodeCard>? selection = null)
     {
         var nodes = (selection ?? graph.Nodes).ToArray();
-        var indexes = nodes.Select((node, index) => (node, index)).ToDictionary(x => x.node, x => x.index);
-        return new(nodes.Select(n => n.CaptureNode()).ToArray(),
-            graph.Links.Where(l => indexes.ContainsKey(l.From.Node) && indexes.ContainsKey(l.To.Node))
-                .Select(l => new SavedLink(indexes[l.From.Node], indexes[l.To.Node], l.From.Id, l.To.Id)).ToArray());
+        return new(nodes.Select(n => n.CaptureNode()).ToArray(), CaptureLinks(graph, nodes));
+    }
+
+    private static SavedLink[] CaptureLinks(WorkflowGraph graph, IReadOnlyList<NodeCard> nodes)
+    {
+        if (graph.Links.Count == 0) return [];
+        var indexes = new Dictionary<NodeCard, int>(nodes.Count);
+        for (var i = 0; i < nodes.Count; i++)
+            indexes.Add(nodes[i], i);
+        var links = new List<SavedLink>();
+        foreach (var link in graph.Links)
+            if (indexes.TryGetValue(link.From.Node, out var from) && indexes.TryGetValue(link.To.Node, out var to))
+                links.Add(new(from, to, link.From.Id, link.To.Id));
+        return links.ToArray();
     }
 
     public static NodeCard[] Insert(this GraphData data, WorkflowGraph graph, Vector offset)

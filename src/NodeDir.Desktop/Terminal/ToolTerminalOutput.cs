@@ -25,6 +25,8 @@ internal sealed class ToolTerminalOutput
         public int Index { get; } = index;
         public List<Cell> Cells { get; } = [];
         public bool Terminated { get; set; }
+        // Preserve the same WPF symbol offsets when replaying a selection after a font change.
+        public bool RenderedOpen { get; set; }
         public string GetText() => string.Concat(Cells.Select(cell => cell.Text));
 
         public void Tab(int column, int next, Color? foreground)

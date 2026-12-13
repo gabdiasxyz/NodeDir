@@ -21,6 +21,7 @@ public partial class MainWindow
         ("Paste", "Paste Nodes", Key.V, ModifierKeys.Control), ("Delete", "Delete Selection", Key.Delete, ModifierKeys.None),
         ("Undo", "Undo", Key.Z, ModifierKeys.Control), ("Redo", "Redo", Key.Z, ModifierKeys.Control | ModifierKeys.Alt),
         ("Collapse", "Collapse into Subnet", Key.G, ModifierKeys.Control),
+        ("FindNode", "Find Node", Key.F, ModifierKeys.Control | ModifierKeys.Shift),
         ("Fit", "Fit Graph", Key.F, ModifierKeys.Control), ("Preview", "Run Preview", Key.F5, ModifierKeys.None),
         ("DebugMode", "Debug Mode", Key.D, ModifierKeys.Control | ModifierKeys.Shift),
         ("Preferences", "Preferences", Key.None, ModifierKeys.None), ("Hotkeys", "Hotkeys", Key.None, ModifierKeys.None),
@@ -70,6 +71,7 @@ public partial class MainWindow
             case "Delete": DeleteSelection(); break;
             case "Collapse": CollapseSelection(); break;
             case "AddNode": OpenNodePalette(Mouse.GetPosition(Editor)); break;
+            case "FindNode": ShowFindNode(); break;
             case "Fit": Editor.FitToScreen(); break;
             case "Preview":
                 CommitFocusedFieldEdit();
@@ -96,6 +98,8 @@ public partial class MainWindow
             e.Handled = true;
             return;
         }
+        if (FindNodeBar.IsVisible && HandleFindNodeKey(e))
+            return;
         if (key is { Key: Key.Escape, Modifiers: ModifierKeys.None } && !NodePalette.IsOpen && Editor.IsKeyboardFocusWithin &&
             e.OriginalSource is not (TextBoxBase or ComboBox) && !Editor.IsSelecting && !Editor.IsDragging &&
             _dragEdit is null && LeaveSubnet())
@@ -115,6 +119,7 @@ public partial class MainWindow
         if ((action == "AddNode" && (_active is null || NodePalette.IsOpen || editing ||
             PreviewListPane.IsKeyboardFocusWithin || PreviewAttributePane.IsKeyboardFocusWithin ||
             MainMenu.IsKeyboardFocusWithin || TitleBar.IsKeyboardFocusWithin || !(Editor.IsKeyboardFocusWithin || Editor.IsMouseOver))) ||
+            (action == "FindNode" && (editing || e.OriginalSource is ComboBox || !CanFindNode)) ||
             (graphAction && (editing || !Editor.IsKeyboardFocusWithin || Editor.IsDragging)) ||
             (historyAction && (editing || Editor.IsDragging || NodePalette.IsOpen)) ||
             (action == "DebugMode" && (_active is null || _active.DebugRestoring || editing ||
@@ -335,7 +340,7 @@ public partial class MainWindow
             if (!File.Exists(path) || JsonSerializer.Deserialize<Dictionary<string, Shortcut>>(File.ReadAllText(path)) is not { } saved)
                 return defaults;
             var applied = defaults.ToDictionary(p => p.Key, p => saved.TryGetValue(p.Key, out var value) && Enum.IsDefined(value.Key) ? value : p.Value);
-            foreach (var added in new[] { "Collapse", "Cut", "Undo", "Redo", "DebugMode" })
+            foreach (var added in new[] { "Collapse", "Cut", "Undo", "Redo", "DebugMode", "FindNode" })
                 if (!saved.ContainsKey(added) && applied.Any(p => p.Key != added && p.Value == applied[added]))
                     applied[added] = default;
             var assignments = applied.Values.Where(v => v.Key != Key.None).ToArray();

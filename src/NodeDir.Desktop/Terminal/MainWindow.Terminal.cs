@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Documents;
 using System.Windows.Media;
+using System.Windows.Threading;
 
 namespace NodeDir.Desktop;
 
@@ -32,6 +33,7 @@ public partial class MainWindow
         OutputDividerRow.Height = new(split ? 7 : 0);
         OutputDivider.Visibility = split ? Visibility.Visible : Visibility.Collapsed;
         OutputDivider.IsEnabled = split;
+        if (terminal && _scrollOnExpand) FollowTerminal();
     }
 
     private static string FormatRunReport(GraphData snapshot, IReadOnlyDictionary<int, NodeResult> results,
@@ -60,8 +62,13 @@ public partial class MainWindow
         tab.TerminalTranscript.Add(entry);
         if (_active != tab)
             return;
-        RenderTerminalEntry(entry);
-        TerminalOutput.ScrollToEnd();
+        _terminalFrame?.Stop();
+        using (TerminalOutput.DeclareChangeBlock())
+        {
+            _visibleTool?.Flush();
+            RenderTerminalEntry(entry);
+        }
+        FollowTerminal();
     }
 
     private void AppendTerminalLine(ProjectTab tab, string text) => AppendTerminal(tab, text + Environment.NewLine);
@@ -80,14 +87,46 @@ public partial class MainWindow
         var changedLine = group.Append(invocation, text, isError);
         if (_active == tab && _visibleTool?.Output == group)
         {
-            using (TerminalOutput.DeclareChangeBlock())
-                _visibleTool.Update(changedLine);
-            TerminalOutput.ScrollToEnd();
+            // The reader still waits for parsing and any full batch. Only painting is deferred;
+            // never queue chunks or capture a tab/invocation in a dispatcher callback.
+            if (_visibleTool.Accumulate(changedLine, text.Length))
+                using (TerminalOutput.DeclareChangeBlock())
+                    _visibleTool.Flush();
+            RequestTerminalFrame();
         }
     }
 
-    private void ShowTerminal()
+    private DispatcherTimer? _terminalFrame;
+    private bool _scrollOnExpand;
+
+    private void RequestTerminalFrame()
     {
+        if (_terminalFrame is null)
+        {
+            _terminalFrame = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(32) };
+            Closed += (_, _) => _terminalFrame.Stop();
+            _terminalFrame.Tick += (_, _) =>
+            {
+                _terminalFrame.Stop();
+                if (_watchWindowClosed) return;
+                using (TerminalOutput.DeclareChangeBlock())
+                    _visibleTool?.Flush();
+                FollowTerminal();
+            };
+        }
+        _terminalFrame.Start();
+    }
+
+    private void FollowTerminal()
+    {
+        _scrollOnExpand = TerminalOutput.Visibility != Visibility.Visible;
+        if (!_scrollOnExpand) TerminalOutput.ScrollToEnd();
+    }
+
+    private void ShowTerminal(bool follow = true)
+    {
+        // Switching tabs, clearing and rebuilding the final report replay the authoritative model.
+        _terminalFrame?.Stop();
         using (TerminalOutput.DeclareChangeBlock())
         {
             _visibleTool = null;
@@ -99,7 +138,7 @@ public partial class MainWindow
                 foreach (var entry in tab.TerminalTranscript)
                     RenderTerminalEntry(entry);
         }
-        TerminalOutput.ScrollToEnd();
+        if (follow) FollowTerminal();
     }
 
     private void RefreshTerminalTypography()
@@ -109,7 +148,7 @@ public partial class MainWindow
         var end = document.ContentStart.GetOffsetToPosition(TerminalOutput.Selection.End);
         var x = TerminalOutput.HorizontalOffset;
         var y = TerminalOutput.VerticalOffset;
-        ShowTerminal();
+        ShowTerminal(follow: false);
         if (document.ContentStart.GetPositionAtOffset(start) is { } from && document.ContentStart.GetPositionAtOffset(end) is { } to)
             TerminalOutput.Selection.Select(from, to);
         TerminalOutput.ScrollToHorizontalOffset(x);
@@ -161,40 +200,54 @@ public partial class MainWindow
             var surface = ((SolidColorBrush)FindResource("SurfaceRecessed")).Color;
             var text = ((SolidColorBrush)FindResource("UiText")).Color;
             _visibleTool = new(tool, span, muted.Color, surface, text, FitTerminalLine);
-            _visibleTool.Update();
+            _visibleTool.Flush();
         }
     }
 
     private sealed class VisibleToolOutput(ToolTerminalOutput output, Span span, Color muted, Color surface, Color textColor,
         Action<string> fitLine)
     {
-        private readonly List<Span> _rows = [];
+        private readonly List<Span?> _rows = [];
         private LineBreak? _trailingBreak;
         public ToolTerminalOutput Output => output;
 
-        public void Update(int? changedLine = null)
+        // At most one previously rendered row per pipe can change. New rows render once,
+        // from their final state for this batch, even after multiple progress redraws.
+        private readonly HashSet<int> _dirtyRows = [];
+        private int _pendingCharacters;
+
+        public bool Accumulate(int? changedLine, int characters)
         {
-            if (changedLine is { } index)
+            if (changedLine is { } index && index < _rows.Count) _dirtyRows.Add(index);
+            _pendingCharacters += characters;
+            return _pendingCharacters >= 16 * 1024 || output.Lines.Count - _rows.Count >= 128;
+        }
+
+        public void Flush()
+        {
+            _pendingCharacters = 0;
+            if (_dirtyRows.Count == 0 && _rows.Count == output.Lines.Count) return;
+            foreach (var index in _dirtyRows)
             {
-                var inlines = _rows[index].Inlines;
+                var inlines = _rows[index]!.Inlines;
                 inlines.Clear();
                 Render(inlines, output.Lines[index]);
             }
-            if (_trailingBreak is not null)
-            {
-                span.Inlines.Remove(_trailingBreak);
-                _trailingBreak = null;
-            }
+            _dirtyRows.Clear();
             for (; _rows.Count < output.Lines.Count;)
             {
-                if (_rows.Count > 0)
+                if (_rows.Count > 0 && _trailingBreak is null)
                     span.Inlines.Add(new LineBreak());
-                var row = new Span();
-                Render(row.Inlines, output.Lines[_rows.Count]);
+                _trailingBreak = null;
+                // Completed lines are immutable; only live rows need a replaceable container.
+                var line = output.Lines[_rows.Count];
+                if (!line.Terminated) line.RenderedOpen = true;
+                var row = line.RenderedOpen ? new Span() : null;
+                Render(row?.Inlines ?? span.Inlines, line);
                 _rows.Add(row);
-                span.Inlines.Add(row);
+                if (row is not null) span.Inlines.Add(row);
             }
-            if (output.Lines.Count > 0 && output.Lines[^1].Terminated)
+            if (_trailingBreak is null && output.Lines.Count > 0 && output.Lines[^1].Terminated)
                 span.Inlines.Add(_trailingBreak = new LineBreak());
         }
 
