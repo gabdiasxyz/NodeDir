@@ -11,8 +11,11 @@ internal static class RunQueueSchedule
     internal static bool CanSplitSuppliers(SavedNode node, NodeDefinition definition) => node.Network is null &&
         node.Kind is not (BranchNode.Id or GraphPorts.Input) && !definition.MergeInactiveSelections;
 
+    internal static bool CanForwardPrefix(SavedNode node, NodeDefinition definition, bool allowLiteralBranch) =>
+        node.Kind == BranchNode.Id ? allowLiteralBranch : CanSplitSuppliers(node, definition) && !definition.GatesOutputsByResult;
+
     public static Schedule? Plan(GraphData graph, CancellationToken token, bool conditional, bool watchEvent, LoopScope[] loops,
-        IReadOnlySet<string>? enclosingWires, HashSet<SavedLink> switchedLinks)
+        IReadOnlySet<string>? enclosingWires, HashSet<SavedLink> switchedLinks, HashSet<int> demandOnly, HashSet<int> producers)
     {
         if (!graph.Nodes.Any(node => node.Kind == RunQueueNode.Id))
             return null;
@@ -63,10 +66,33 @@ internal static class RunQueueSchedule
         if (!active)
             return null;
 
-        // Only Watch events and loop bodies schedule supplier-only visits.
-        // Ordinary routed demand must still carry scalar order to its terminals.
+        // Watch arrivals, loop bodies and reachable routed prefixes can visit a
+        // scalar supplier without lending its slot to an unqueued Files chain.
         var loopMembers = loops.SelectMany(loop => loop.Members).ToHashSet();
-        var separateFileOrder = incoming.Select((links, index) => links != 0 && (watchEvent || loopMembers.Contains(index)) &&
+        var routed = new HashSet<int>();
+        if (conditional && !watchEvent && demandOnly.Count > 0)
+        {
+            // Every consumer path must forward partial demand. A single capable
+            // arm may be inactive while a wired condition demands the shared input.
+            var remainingConsumers = new int[count];
+            foreach (var link in priorityGraph.Links)
+                remainingConsumers[link.From]++;
+            var sources = priorityGraph.Links.ToLookup(link => link.To, link => link.From);
+            var pending = new Queue<int>(demandOnly.Where(node => !producers.Contains(node)));
+            while (pending.TryDequeue(out var node))
+            {
+                token.ThrowIfCancellationRequested();
+                if (loopMembers.Contains(node) || !demandOnly.Contains(node) ||
+                    !CanForwardPrefix(graph.Nodes[node], GraphPorts.Describe(graph.Nodes[node]),
+                        !targets.Contains((node, BranchNode.Condition))))
+                    continue;
+                routed.Add(node);
+                foreach (var source in sources[node])
+                    if (--remainingConsumers[source] == 0)
+                        pending.Enqueue(source);
+            }
+        }
+        var separateFileOrder = incoming.Select((links, index) => links != 0 && (watchEvent || loopMembers.Contains(index) || routed.Contains(index)) &&
             CanSplitSuppliers(graph.Nodes[index], GraphPorts.Describe(graph.Nodes[index]))).ToArray();
         var joins = conditional ? ConditionalJoins(priorityGraph, incoming, token) : null;
         var ready = new Queue<int>(Enumerable.Range(0, count).Where(i => incoming[i] == 0));

@@ -378,6 +378,21 @@ internal sealed partial class WorkflowEvaluation
         else if (output != NodeGate)
         {
             var nodeGate = new Request(scope, index, NodeGate, kind);
+            // A wired choice can rule out this arm before the payload gate asks
+            // for an effectful inner condition. Never run effects to make that probe.
+            if (!probeOnly && data.Node.Kind == BranchNode.Id && scope.Source(index, data.Definition.InputId) is not null &&
+                scope.Source(index, BranchNode.Condition) is { } choice && GateMayExecuteEffect(nodeGate) && !MayExecuteEffect(choice))
+            {
+                yield return choice;
+                if (choice.Signal.Result is { Error: null, Series: null, IsInactive: false, HasLocalPreviewValues: false,
+                        PreviewDeferred: false, Scalar: { } value } && bool.TryParse(value, out var selected) &&
+                    selected != (output == BranchNode.True))
+                {
+                    dependencies?.Add(choice.Signal.Ancestry);
+                    Complete(false);
+                    yield break;
+                }
+            }
             yield return nodeGate;
             dependencies?.Add(nodeGate.ObservedGate);
             active = nodeGate.Activation;
@@ -898,7 +913,7 @@ internal sealed partial class WorkflowEvaluation
         }
         var gate = new Request(scope, index, NodeGate, RequestKind.Gate);
         // Do not run a gate's effects speculatively just to find earlier work.
-        if (request.ArrivalPrefix is not null && (request.TemplatePrefix || scope.Iteration is not null) &&
+        if (request.ArrivalPrefix is not null && (request.TemplatePrefix || scope.Iteration is not null || scope.EventNodes is null) &&
             MayExecuteEffect(gate, unresolvedOnly: true))
             yield break;
         yield return gate;
@@ -1061,7 +1076,7 @@ internal sealed partial class WorkflowEvaluation
             }
             if (request.ArrivalPrefix is { } cutoff)
             {
-                if (source.Scope == scope && scope.LoopSupplierOrders(source.Node)?.Contains(cutoff) == true)
+                if (source.Scope == scope && scope.SupplierOrders(source.Node)?.Contains(cutoff) == true)
                 {
                     // Visit the earlier suppliers behind this input without resolving its value.
                     yield return source with { ArrivalPrefix = cutoff };
@@ -1069,7 +1084,7 @@ internal sealed partial class WorkflowEvaluation
                 }
                 if (source.Priority is not { } priority || priority > cutoff)
                 {
-                    if (scope.Iteration is not null)
+                    if (scope.Iteration is not null || scope.EventNodes is null)
                         continue; // A later input can still carry an earlier partial visit.
                     yield break;
                 }
@@ -1346,20 +1361,26 @@ internal sealed partial class WorkflowEvaluation
         public Dictionary<string, int> OutputNodes => Plan.OutputNodes;
         public int[] Terminals => Plan.Terminals(Iteration);
 
-        private Dictionary<int, HashSet<int>>? _loopSupplierPrefixes;
-        public HashSet<int>? LoopSupplierOrders(int node) => _loopSupplierPrefixes?.GetValueOrDefault(node);
+        private Dictionary<int, HashSet<int>>? _supplierPrefixes;
+        public HashSet<int>? SupplierOrders(int node) => _supplierPrefixes?.GetValueOrDefault(node);
 
         public IEnumerable<Request> ScheduleTerminals(IEnumerable<int> terminals, CancellationToken token)
         {
-            if (QueuePriorities is null || EventNodes is null && Iteration is null && Plan.Queue?.TemplatePrefixes.Count is not > 0)
+            if (QueuePriorities is null)
                 return terminals.Select(index => new Request(this, index));
-            if (Iteration is { } loop)
-                _loopSupplierPrefixes = Plan.LoopSupplierPrefixes(loop, token);
+            if (Iteration is not null || EventNodes is null)
+                _supplierPrefixes = Plan.SupplierPrefixes(Iteration, token);
+            if (Iteration is null && EventNodes is null && _supplierPrefixes?.Count == 0 && Plan.Queue?.TemplatePrefixes.Count is not > 0)
+                return terminals.Select(index => new Request(this, index));
 
             return terminals.SelectMany(Steps).OrderBy(request =>
             {
                 var priority = request.ArrivalPrefix ?? request.Priority;
-                return (!priority.HasValue, priority);
+                // OuterRoots was sorted by each terminal's full priority, not by
+                // its supplier slots. Break queued ties by saved terminal index.
+                var savedOrder = priority.HasValue && Iteration is null && EventNodes is null && _supplierPrefixes?.Count > 0
+                    ? request.Node : 0;
+                return (!priority.HasValue, priority, savedOrder);
             });
 
             IEnumerable<Request> Steps(int index)
@@ -1370,8 +1391,8 @@ internal sealed partial class WorkflowEvaluation
                     foreach (var order in templateOrders)
                         if (!(request.Priority <= order))
                             yield return request with { ArrivalPrefix = order, TemplatePrefix = true };
-                if (LoopSupplierOrders(index) is { } loopOrders)
-                    foreach (var order in loopOrders)
+                if (SupplierOrders(index) is { } supplierOrders)
+                    foreach (var order in supplierOrders)
                         yield return request with { ArrivalPrefix = order };
                 // In Watch, an early scalar supplier may not be visited as a root.
                 if (Iteration is null && EventNodes is not null && RunQueueSchedule.CanSplitSuppliers(data.Node, data.Definition) &&

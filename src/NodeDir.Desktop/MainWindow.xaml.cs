@@ -466,7 +466,7 @@ public partial class MainWindow : Window
                 1 => "1 failed iteration",
                 var count => $"{count:N0} failed iterations"
             }
-            : branch ? (result.IsInactive ? "False arm active" : "True arm active")
+            : branch ? BranchStatus(result, result.Ports[BranchNode.False], showsGroups)
             : result.IsInactive ? "Inactive"
             : node.Definition.Id == ReplaceTextNode.Id && result.Effect is { Succeeded: > 0 } overwrite
             ? $"{overwrite.Succeeded:N0} {(overwrite.Succeeded == 1 ? "file" : "files")} {(_runSummary is null ? "to overwrite on Run" : overwrite.Verb)}"
@@ -503,6 +503,17 @@ public partial class MainWindow : Window
 
         static int PlannedFileCount(NodeResult output) => Enumerable.Range(0, output.Files.Count)
             .Count(row => output.PreviewEffectAt(row) is PreviewFileEffect.Changed or PreviewFileEffect.Destination);
+    }
+
+    private static string BranchStatus(NodeResult whenTrue, NodeResult whenFalse, bool showsGroups)
+    {
+        // Independent Watch arrivals can activate both arms in the same preview.
+        if (whenTrue.IsInactive) return whenFalse.IsInactive ? "Inactive" : "False arm active";
+        if (whenFalse.IsInactive) return "True arm active";
+        return whenTrue.PreviewDeferred || whenFalse.PreviewDeferred || whenTrue.Error is not null || whenFalse.Error is not null
+            ? "Both arms (incomplete)" : $"True: {Count(whenTrue):N0} · False: {Count(whenFalse):N0}";
+
+        int Count(NodeResult arm) => showsGroups ? arm.Groups.Count : arm.Files.Count;
     }
 
     private static string SubnetPreviewStatus(NodeResult result)

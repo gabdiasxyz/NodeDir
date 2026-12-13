@@ -33,7 +33,8 @@ public partial class MainWindow
         OutputDividerRow.Height = new(split ? 7 : 0);
         OutputDivider.Visibility = split ? Visibility.Visible : Visibility.Collapsed;
         OutputDivider.IsEnabled = split;
-        if (terminal && _scrollOnExpand) FollowTerminal();
+        if (terminal && _terminalReplayPending) ShowTerminal();
+        else if (!terminal && _terminalFrame?.IsEnabled == true) DeferTerminalIfHidden();
     }
 
     private static string FormatRunReport(GraphData snapshot, IReadOnlyDictionary<int, NodeResult> results,
@@ -60,7 +61,7 @@ public partial class MainWindow
         if (tab.TerminalTranscript.Count > 0 && tab.TerminalTranscript[^1].Tool?.NeedsBreak == true)
             entry = entry with { Text = Environment.NewLine + entry.Text };
         tab.TerminalTranscript.Add(entry);
-        if (_active != tab)
+        if (_active != tab || DeferTerminalIfHidden())
             return;
         _terminalFrame?.Stop();
         using (TerminalOutput.DeclareChangeBlock())
@@ -68,7 +69,7 @@ public partial class MainWindow
             _visibleTool?.Flush();
             RenderTerminalEntry(entry);
         }
-        FollowTerminal();
+        TerminalOutput.ScrollToEnd();
     }
 
     private void AppendTerminalLine(ProjectTab tab, string text) => AppendTerminal(tab, text + Environment.NewLine);
@@ -85,7 +86,7 @@ public partial class MainWindow
             AppendTerminal(tab, new TerminalEntry(ToolOutputHeader(execution), group));
         }
         var changedLine = group.Append(invocation, text, isError);
-        if (_active == tab && _visibleTool?.Output == group)
+        if (_active == tab && _visibleTool?.Output == group && !DeferTerminalIfHidden())
         {
             // The reader still waits for parsing and any full batch. Only painting is deferred;
             // never queue chunks or capture a tab/invocation in a dispatcher callback.
@@ -97,7 +98,7 @@ public partial class MainWindow
     }
 
     private DispatcherTimer? _terminalFrame;
-    private bool _scrollOnExpand;
+    private bool _terminalReplayPending;
 
     private void RequestTerminalFrame()
     {
@@ -108,23 +109,30 @@ public partial class MainWindow
             _terminalFrame.Tick += (_, _) =>
             {
                 _terminalFrame.Stop();
-                if (_watchWindowClosed) return;
+                if (_watchWindowClosed || DeferTerminalIfHidden()) return;
                 using (TerminalOutput.DeclareChangeBlock())
                     _visibleTool?.Flush();
-                FollowTerminal();
+                TerminalOutput.ScrollToEnd();
             };
         }
         _terminalFrame.Start();
     }
 
-    private void FollowTerminal()
+    // While collapsed only the transcript changes. Discard any pending frame and rebuild
+    // once on expansion, including rows that were still open when the pane collapsed.
+    private bool DeferTerminalIfHidden()
     {
-        _scrollOnExpand = TerminalOutput.Visibility != Visibility.Visible;
-        if (!_scrollOnExpand) TerminalOutput.ScrollToEnd();
+        if (TerminalOutput.Visibility == Visibility.Visible) return false;
+        _terminalFrame?.Stop();
+        _visibleTool = null;
+        _terminalReplayPending = true;
+        return true;
     }
 
     private void ShowTerminal(bool follow = true)
     {
+        if (DeferTerminalIfHidden()) return;
+        _terminalReplayPending = false;
         // Switching tabs, clearing and rebuilding the final report replay the authoritative model.
         _terminalFrame?.Stop();
         using (TerminalOutput.DeclareChangeBlock())
@@ -138,11 +146,12 @@ public partial class MainWindow
                 foreach (var entry in tab.TerminalTranscript)
                     RenderTerminalEntry(entry);
         }
-        if (follow) FollowTerminal();
+        if (follow) TerminalOutput.ScrollToEnd();
     }
 
     private void RefreshTerminalTypography()
     {
+        if (DeferTerminalIfHidden()) return;
         var document = TerminalOutput.Document;
         var start = document.ContentStart.GetOffsetToPosition(TerminalOutput.Selection.Start);
         var end = document.ContentStart.GetOffsetToPosition(TerminalOutput.Selection.End);

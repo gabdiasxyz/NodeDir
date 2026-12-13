@@ -1,6 +1,7 @@
 namespace NodeDir.Core;
 
-public sealed record BoundaryPort(string Id, string Label, PortType Type, NodeParameter? Parameter = null)
+public sealed record BoundaryPort(string Id, string Label,
+    [property: System.Text.Json.Serialization.JsonRequired] PortType Type, NodeParameter? Parameter = null)
 {
     // A promoted field keeps its receiving grammar when moved into a String Input default.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]

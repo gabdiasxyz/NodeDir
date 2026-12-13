@@ -118,6 +118,8 @@ internal static class PreviewTree
         var display = result?.PreviewDisplayRows;
         var roots = new Folder("");
         Folder? previousFolder = null;
+        Folder? previousParent = null;
+        ReadOnlyMemory<char> previousPrefix = default;
         ReadOnlyMemory<char> previousDirectory = default;
 
         // Insert samples first, retaining source indices even when hidden rows leave gaps.
@@ -153,13 +155,22 @@ internal static class PreviewTree
             // Consecutive siblings can skip every dictionary lookup, including the root.
             if (previousFolder is null || !directory.Span.SequenceEqual(previousDirectory.Span))
             {
-                root = root.TrimEnd(@"\/");
-                var folder = roots.GetFolder(root.Contains('\\') ? root.ToString().Replace('\\', '/') : root);
-                var parents = relative[..nameStart];
-                foreach (var range in parents.SplitAny(@"\/"))
-                    if (!parents[range].IsEmpty)
-                        folder = folder.GetFolder(parents[range]);
-                previousFolder = folder;
+                // Interleaved folders often share a parent. Reuse it only at a full path boundary.
+                var parents = relative[..nameStart].TrimEnd(@"\/");
+                var split = parents.LastIndexOfAny('\\', '/') + 1;
+                var prefix = path.AsMemory(0, root.Length + split);
+                if (previousParent is null || !prefix.Span.SequenceEqual(previousPrefix.Span))
+                {
+                    root = root.TrimEnd(@"\/");
+                    var parent = roots.GetFolder(root.Contains('\\') ? root.ToString().Replace('\\', '/') : root);
+                    var ancestors = parents[..split];
+                    foreach (var range in ancestors.SplitAny(@"\/"))
+                        if (!ancestors[range].IsEmpty)
+                            parent = parent.GetFolder(ancestors[range]);
+                    previousParent = parent;
+                    previousPrefix = prefix;
+                }
+                previousFolder = parents.IsEmpty ? previousParent : previousParent.GetFolder(parents[split..]);
                 previousDirectory = directory;
             }
             previousFolder.Children.Add(new(relative[nameStart..].ToString(), null, index, removal, sample));

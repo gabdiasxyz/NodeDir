@@ -177,10 +177,6 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         // the queue planner distinguishes them from unconditional dependencies.
         var switchedLinks = resolvingWatchPaths ? [] : scheduledLinks.Where(link => nodes[link.To].SwitchedBuildStringInputs is { } template &&
             !template.Entries.Contains(link.Target)).ToHashSet();
-        var queue = resolvingWatchPaths ? null : RunQueueSchedule.Plan(runtime with { Links = scheduledLinks }, token, conditional,
-            watchEvent, loops, enclosingWires, switchedLinks);
-        var roots = (queue?.Roots.Concat(savedOrder) ?? savedOrder).ToArray();
-        var outerRoots = loops.Length > 0 && queue is not null ? queue.OuterRoots.Concat(savedOrder).ToArray() : roots;
         var producers = runtime.Links.Select(link => link.From).ToHashSet();
         var demandOnly = new HashSet<int>();
         HashSet<string> loopDemandInputs = [];
@@ -193,6 +189,10 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                 demandOnly = DemandOnlyNodes(runtime, scheduledLinks, loops, loopSeeds, conditional, token, out loopDemandInputs);
         }
 
+        var queue = resolvingWatchPaths ? null : RunQueueSchedule.Plan(runtime with { Links = scheduledLinks }, token, conditional,
+            watchEvent, loops, enclosingWires, switchedLinks, demandOnly, producers);
+        var roots = (queue?.Roots.Concat(savedOrder) ?? savedOrder).ToArray();
+        var outerRoots = loops.Length > 0 && queue is not null ? queue.OuterRoots.Concat(savedOrder).ToArray() : roots;
         return new(nodes, inputs, roots, outerRoots, producers, queue, loops, demandOnly, previewSuppliers, previewInputs, dormantInputs,
             loopDemandInputs);
     }
@@ -799,27 +799,28 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             .Where(entry => entry.Node.Kind == GraphPorts.Output).ToDictionary(entry => entry.Node.Port!.Id, entry => entry.index);
         private int[]? _outerTerminals;
         private readonly Dictionary<int, int[]> _loopTerminals = [];
-        private readonly Dictionary<int, Dictionary<int, HashSet<int>>> _loopSupplierPrefixes = [];
+        private readonly Dictionary<int, Dictionary<int, HashSet<int>>> _supplierPrefixes = [];
         private ILookup<int, int>? _consumers;
 
-        public Dictionary<int, HashSet<int>> LoopSupplierPrefixes(LoopScope loop, CancellationToken token)
+        public Dictionary<int, HashSet<int>> SupplierPrefixes(LoopScope? loop, CancellationToken token)
         {
-            if (_loopSupplierPrefixes.TryGetValue(loop.Out, out var prefixes))
+            var key = loop?.Out ?? -1;
+            if (_supplierPrefixes.TryGetValue(key, out var prefixes))
                 return prefixes;
             prefixes = [];
             var queue = Queue!;
             var pending = new Queue<(int Node, int Order)>();
             // The Files chain keeps its own queue order. Carry any earlier scalar
             // supplier's slot through later consumers without advancing their values.
-            foreach (var node in loop.Members)
+            foreach (var node in loop?.Members ?? DemandOnly)
             {
                 token.ThrowIfCancellationRequested();
                 var data = Nodes[node];
-                if (!CanVisit(node) || !data.Inputs.Any(port => port.Type.IsFileFlow() && Links.ContainsKey((node, port.Id))))
+                if (!CanVisit(node) || data.Node.Kind == BranchNode.Id || !data.Inputs.Any(port => port.Type.IsFileFlow() && Links.ContainsKey((node, port.Id))))
                     continue;
                 foreach (var port in data.Inputs)
                     if (!port.Type.IsFileFlow() && Links.TryGetValue((node, port.Id), out var link) &&
-                        (loop.Members.Contains(link.From) ? queue.Priorities : queue.OuterPriorities)[link.From] is { } order)
+                        (loop?.Members.Contains(link.From) == true ? queue.Priorities : queue.OuterPriorities)[link.From] is { } order)
                         pending.Enqueue((node, order));
             }
             if (pending.Count > 0)
@@ -828,7 +829,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             {
                 token.ThrowIfCancellationRequested();
                 var (node, order) = visit;
-                if (!loop.Members.Contains(node) || !CanVisit(node) || queue.Priorities[node] <= order)
+                if (!CanVisit(node) || (loop is null ? queue.OuterPriorities : queue.Priorities)[node] <= order)
                     continue;
                 if (!prefixes.TryGetValue(node, out var orders))
                     prefixes.Add(node, orders = []);
@@ -836,10 +837,18 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                     foreach (var consumer in _consumers![node])
                         pending.Enqueue((consumer, order));
             }
-            return _loopSupplierPrefixes[loop.Out] = prefixes;
+            return _supplierPrefixes[key] = prefixes;
 
-            bool CanVisit(int node) => node != loop.In && node != loop.Metadata &&
-                RunQueueSchedule.CanSplitSuppliers(Nodes[node].Node, Nodes[node].Definition) && !Nodes[node].Definition.GatesOutputsByResult;
+            bool CanVisit(int node)
+            {
+                if (loop is null ? Owners.ContainsKey(node) : !loop.Members.Contains(node) || node == loop.In || node == loop.Metadata)
+                    return false;
+                var data = Nodes[node];
+                // A literal Branch can forward a partial demand after its gate has
+                // selected the arm. Never bypass a wired condition to reach payload.
+                return RunQueueSchedule.CanForwardPrefix(data.Node, data.Definition,
+                    loop is null && !Links.ContainsKey((node, BranchNode.Condition)));
+            }
         }
 
         public int[] Terminals(LoopScope? loop)

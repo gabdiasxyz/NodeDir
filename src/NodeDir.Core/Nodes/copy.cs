@@ -253,7 +253,7 @@ public static class FileCopy
             _ = FileEntryKeys.ReadLiteralFileAttributes(captureWitness ? source : VerifiedSource(source));
         using var sourceParent = journal?.VerifyParent(source);
         journal?.VerifyCopySource(source);
-        using var stable = captureWitness ? FileIdentity.OpenStable(source) : null;
+        using var stable = captureWitness ? FileIdentity.OpenForRead(source) : null;
         var sourceWitness = stable is not null ? FileIdentity.Read(stable, allowReadOnly: !requireWritableSource) : default;
         if (journal is null) Directory.CreateDirectory(folder);
         else journal.CreateFolders(folder, journal.CopyCost(destination));
@@ -267,7 +267,7 @@ public static class FileCopy
             if (stable is not null)
             {
                 using var copied = FileIdentity.OpenStable(temporary);
-                witness = new(sourceWitness, FileIdentity.Read(copied));
+                witness = new(sourceWitness, FileIdentity.Read(copied), FileIdentity.ContentHash(stable, token));
             }
             token.ThrowIfCancellationRequested();
             return journal?.PublishCopy(temporary, destination) ?? FileSafety.TryMoveWithoutOverwrite(temporary, destination);

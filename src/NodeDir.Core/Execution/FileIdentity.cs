@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using Microsoft.Win32.SafeHandles;
 
 namespace NodeDir.Core;
@@ -10,12 +11,28 @@ internal static class FileIdentity
 {
     internal readonly record struct Witness(uint Volume, uint IndexHigh, uint IndexLow, uint SizeHigh, uint SizeLow,
         System.Runtime.InteropServices.ComTypes.FILETIME LastWrite);
-    internal sealed record CopyWitness(Witness Source, Witness Destination);
+    internal sealed record CopyWitness(Witness Source, Witness Destination, string ContentHash);
 
-    public static SafeFileHandle OpenStable(string path, bool delete = false)
+    // Read through the pinned handle without taking ownership or moving its file pointer.
+    internal static string ContentHash(SafeFileHandle handle, CancellationToken token)
     {
-        const uint readAttributes = 0x80, deleteAccess = 0x10000;
-        return OpenEntry(path, readAttributes | (delete ? deleteAccess : 0));
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        Span<byte> buffer = stackalloc byte[16 * 1024];
+        long offset = 0;
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            var count = RandomAccess.Read(handle, buffer, offset);
+            if (count == 0) return Convert.ToHexString(hash.GetHashAndReset());
+            hash.AppendData(buffer[..count]);
+            offset += count;
+        }
+    }
+
+    public static SafeFileHandle OpenStable(string path, bool delete = false, bool readContent = false)
+    {
+        const uint readAttributes = 0x80, genericRead = 0x80000000, deleteAccess = 0x10000;
+        return OpenEntry(path, (readContent ? genericRead : readAttributes) | (delete ? deleteAccess : 0));
     }
 
     public static SafeFileHandle OpenForRead(string path, bool shareDelete = false)
@@ -118,6 +135,23 @@ internal static class FileIdentity
         if (!GetFileInformationByHandle(handle, out var info)) throw NativeError();
         if (info.Links != 1) throw new IOException("Debug Mode does not mutate files with multiple hard links.");
     }
+
+    internal static void RequireOnlyDefaultStream(SafeFileHandle handle)
+    {
+        // FILE_STREAM_INFO: require exactly one entry named ::$DATA. Fail closed if the
+        // stream list cannot be read or does not fit; ZIP cannot preserve named streams.
+        const int fileStreamInfo = 7, nameOffset = 24;
+        const string unnamed = "::$DATA";
+        var streams = new byte[1024];
+        if (!GetStreams(handle, fileStreamInfo, streams, streams.Length) ||
+            BitConverter.ToUInt32(streams, 0) != 0 || BitConverter.ToUInt32(streams, 4) != unnamed.Length * sizeof(char) ||
+            System.Text.Encoding.Unicode.GetString(streams, nameOffset, unnamed.Length * sizeof(char)) != unnamed)
+            throw new IOException("The file has alternate data streams or its streams could not be verified. It was not removed.");
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetStreams(SafeFileHandle file, int infoClass, [Out] byte[] information, int size);
 
     public static void Delete(SafeFileHandle handle)
     {

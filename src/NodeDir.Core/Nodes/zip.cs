@@ -66,7 +66,7 @@ internal static class ZipNode
                 if (!FileSelectionPaths.TryRelativePath(input.FileRootAt(row), file, out var relative))
                     throw new IOException($"Preserve Relative Paths needs a source root containing this file: {file}");
                 var parts = relative.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]);
-                if (!parts.All(ArchiveFiles.IsSafeEntryComponent))
+                if (!parts.All(ArchiveFiles.IsSafeName))
                     throw new IOException($"ZIP entry path contains an unsafe component: {relative}");
                 name = string.Join('/', parts);
             }
@@ -103,7 +103,7 @@ internal static class ZipNode
             foreach (var row in rows)
             {
                 token.ThrowIfCancellationRequested();
-                using var source = ArchiveFiles.OpenSource(context, input, row, Name, allowLiteralTildes: preserve);
+                using var source = ArchiveFiles.OpenSource(context, input, row, Name);
                 if (removeSources)
                     removals.Add(ArchiveFiles.CaptureSource(context, row, source));
             }
@@ -124,7 +124,7 @@ internal static class ZipNode
                 {
                     token.ThrowIfCancellationRequested();
                     var row = rows[index];
-                    using var source = ArchiveFiles.OpenSource(context, input, row, Name, allowLiteralTildes: preserve);
+                    using var source = ArchiveFiles.OpenSource(context, input, row, Name);
                     var entry = archive.CreateEntry(entries[index]);
                     entry.LastWriteTime = DosModificationTime(File.GetLastWriteTime(source.SafeFileHandle));
                     using var destination = entry.Open();

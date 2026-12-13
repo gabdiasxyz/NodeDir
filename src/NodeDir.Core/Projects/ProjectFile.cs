@@ -11,9 +11,12 @@ public static partial class ProjectFile
     private const int CurrentVersion = 4;
     internal const int MaxDocumentBytes = 16 * 1024 * 1024;
     private static readonly Encoding DocumentEncoding = new UTF8Encoding(false, throwOnInvalidBytes: true);
+    // Consume a UTF-8 BOM as a preamble, without switching back to a replacement decoder.
+    private static readonly Encoding ProjectReaderEncoding = new UTF8Encoding(true, throwOnInvalidBytes: true);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         WriteIndented = true,
+        AllowDuplicateProperties = false,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         Converters = { new JsonStringEnumConverter(allowIntegerValues: false) }
     };
@@ -128,13 +131,13 @@ public static partial class ProjectFile
     private static (string Json, string Revision) ReadDocumentSnapshot(Stream file)
     {
         var bytes = ReadAuthoringBytes(file);
-        return (DecodeProject(bytes, DocumentEncoding), DocumentRevision(bytes));
+        return (DecodeProject(bytes), DocumentRevision(bytes));
     }
 
     private static string ReadProjectText(string path)
     {
         // Local loading and alias lookup must also work for projects saved before the write limit.
-        using var reader = new StreamReader(OpenDocument(path), Encoding.UTF8);
+        using var reader = new StreamReader(OpenDocument(path), ProjectReaderEncoding);
         return reader.ReadToEnd();
     }
 
@@ -149,9 +152,9 @@ public static partial class ProjectFile
         return bytes;
     }
 
-    private static string DecodeProject(byte[] bytes, Encoding encoding)
+    private static string DecodeProject(byte[] bytes)
     {
-        using var reader = new StreamReader(new MemoryStream(bytes, writable: false), encoding);
+        using var reader = new StreamReader(new MemoryStream(bytes, writable: false), ProjectReaderEncoding);
         return reader.ReadToEnd();
     }
 

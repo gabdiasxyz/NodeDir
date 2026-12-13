@@ -142,7 +142,7 @@ public partial class MainWindow
 
         var viewport = Editor.ViewportLocation;
         var zoom = Editor.ViewportZoom;
-        var selection = LastSelectedNode?.HistoryId;
+        var selection = OrderedSelection().Select(node => node.HistoryId).ToArray();
         var frames = tab.Subnets.ToArray();
         StopWatcherForEdit();
         tab.Graph = graph;
@@ -163,11 +163,44 @@ public partial class MainWindow
             tab.Subnets.Add(frame with { Parent = tab.Canvas, Subnet = subnet });
         }
         tab.Selection = [];
+        tab.LinkSelection = [];
         tab.UpdateDirty();
         // Restoring an edit invalidates results but must not initiate filesystem reads.
         _refresh.Stop();
         InvalidatePreview();
-        ShowCanvas(tab.Canvas.Nodes.FirstOrDefault(node => node.HistoryId == selection), viewport, zoom);
+        var byId = tab.Canvas.Nodes.ToDictionary(node => node.HistoryId);
+        var surviving = selection.Select(id => byId.GetValueOrDefault(id)).OfType<NodeCard>().ToArray();
+        RestoreCanvas(surviving, [], viewport, zoom);
+        UpdateSubnetNavigation();
+        ShowPreview();
+        Editor.Focus();
+    }
+
+    private NodeCard[] OrderedSelection() => _selectionOrder.Count > 0 ? _selectionOrder.ToArray() : SelectedNodes();
+
+    private void RestoreCanvas(NodeCard[] nodes, NodeLink[] links, Point viewport, double zoom)
+    {
+        ResetEditGrouping();
+        _switching = true;
+        try
+        {
+            _selectionOrder.Clear();
+            _selectedNodes.Clear();
+            _selectedLinks.Clear();
+            BindCanvas();
+            foreach (var node in nodes.Where(_graph.Nodes.Contains))
+            {
+                _selectedNodes.Add(node);
+                _selectionOrder.Add(node);
+            }
+            if (_selectionOrder.Count == 1 && Editor.SelectedItem is null)
+                Editor.SelectedItem = _selectionOrder[0];
+            foreach (var link in links.Where(_graph.Links.Contains))
+                _selectedLinks.Add(link);
+            Editor.ViewportZoom = zoom;
+            Editor.ViewportLocation = viewport;
+        }
+        finally { _switching = false; }
     }
 
     private void BindCanvas()

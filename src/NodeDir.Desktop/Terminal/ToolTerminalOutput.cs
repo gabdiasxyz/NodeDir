@@ -199,7 +199,10 @@ internal sealed class ToolTerminalOutput
             if (_graphemeStart >= 0)
             {
                 var previous = line.Cells[_graphemeStart].Text!;
-                if (!rune.IsAscii || previous[0] >= 128)
+                // Bound repeated concatenation and segmentation of a single combining run.
+                // Continue exceptionally long clusters in another cell, never splitting a rune.
+                const int maxCellLength = 64;
+                if ((!rune.IsAscii || previous[0] >= 128) && previous.Length + text.Length <= maxCellLength)
                 {
                     var combined = previous + text;
                     if (StringInfo.GetNextTextElementLength(combined) == combined.Length)

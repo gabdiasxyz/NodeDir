@@ -19,8 +19,9 @@ public partial class MainWindow
     private readonly ObservableCollection<object> _selectedLinks = [];
     private readonly DispatcherTimer _autosave = new();
     private readonly HashSet<ProjectTab> _autosaveSuppressed = [];
-    private bool _autosaveDueAfterCloseDecision;
+    private bool _autosaveDeferred;
     private bool _confirmingClose;
+    private int _saveDialogDepth;
     private ProjectTab? _active;
     private int _nextUntitled = 2;
     private (GraphData Data, string SourceFolder, bool HasParentFields, HashSet<string> WiredDefaults)? _clipboard;
@@ -35,7 +36,7 @@ public partial class MainWindow
         Closing += CloseWindowWithDebug;
         Closed += (_, _) =>
         {
-            _autosaveDueAfterCloseDecision = false;
+            _autosaveDeferred = false;
             _autosave.Stop();
         };
         UpdateShortcutLabels();
@@ -44,14 +45,14 @@ public partial class MainWindow
     private void AutosaveDue()
     {
         // Modal dialogs pump the dispatcher, but must not write before the user's decision.
-        if (_confirmingClose || _closingDebug)
+        if (_confirmingClose || _closingDebug || _saveDialogDepth != 0)
         {
-            _autosaveDueAfterCloseDecision = true;
+            _autosaveDeferred = true;
             return;
         }
         if ((_openingAdministratorProject && _administratorTransferTab is null) || _projects.Any(tab => tab.DebugPending))
             return;
-        _autosaveDueAfterCloseDecision = false;
+        _autosaveDeferred = false;
         if (_administratorTransferTab is not { Dirty: true })
             _autosave.Stop();
         if (_runElevation.IsElevated)
@@ -63,12 +64,12 @@ public partial class MainWindow
 
     private void ResumeAutosaveAfterCloseDecision()
     {
-        if (!_autosaveDueAfterCloseDecision || _confirmingClose || _closingDebug)
+        if (!_autosaveDeferred || _confirmingClose || _closingDebug || _saveDialogDepth != 0)
             return;
         // Let the caller remove accepted tabs or mark them Closing before checking eligibility again.
         _ = Dispatcher.InvokeAsync(() =>
         {
-            if (_autosaveDueAfterCloseDecision)
+            if (_autosaveDeferred)
                 AutosaveDue();
         }, DispatcherPriority.Background);
     }
@@ -87,36 +88,14 @@ public partial class MainWindow
             return;
         if (_active is not null)
         {
-            _active.Selection = _selectionOrder.ToArray();
-            if (_active.Selection.Length == 0 && LastSelectedNode is { } selected)
-                _active.Selection = [selected];
+            _active.Selection = OrderedSelection();
+            _active.LinkSelection = _selectedLinks.OfType<NodeLink>().ToArray();
             _active.Viewport = Editor.ViewportLocation;
             _active.Zoom = Editor.ViewportZoom;
             _active.Visited = true;
         }
-        ResetEditGrouping();
-        _switching = true;
-        try
-        {
-            _active = ProjectTabs.SelectedItem as ProjectTab;
-            _selectionOrder.Clear();
-            _selectedNodes.Clear();
-            _selectedLinks.Clear();
-            BindCanvas();
-            if (_active is { } current)
-            {
-                foreach (var node in current.Selection.Where(current.Canvas.Nodes.Contains))
-                {
-                    _selectedNodes.Add(node);
-                    _selectionOrder.Add(node);
-                }
-                if (current.Selection.Length == 1 && Editor.SelectedItem is null)
-                    Editor.SelectedItem = current.Selection[0];
-            }
-            Editor.ViewportZoom = _active?.Zoom ?? 1;
-            Editor.ViewportLocation = _active?.Viewport ?? default;
-        }
-        finally { _switching = false; }
+        _active = ProjectTabs.SelectedItem as ProjectTab;
+        RestoreCanvas(_active?.Selection ?? [], _active?.LinkSelection ?? [], _active?.Viewport ?? default, _active?.Zoom ?? 1);
         ReloadProjectMenu.IsEnabled = _active?.Path is not null;
         UpdateSubnetNavigation();
         InvalidatePreview();
@@ -237,6 +216,7 @@ public partial class MainWindow
         tab.Redo.Clear();
         tab.Subnets.Clear();
         tab.Selection = [];
+        tab.LinkSelection = [];
         tab.SaveError = tab.DebugError = tab.WatchError = tab.WatchSummary = null;
         tab.TerminalTranscript.Clear();
         tab.MarkSaved(tab.Name);
@@ -247,8 +227,11 @@ public partial class MainWindow
         ShowTerminal();
     }
 
-    private ProjectTab? FindProject(string path) => _projects.FirstOrDefault(t =>
-        string.Equals(t.Path, path, StringComparison.OrdinalIgnoreCase));
+    private static bool OccupiesProjectSlot(ProjectTab tab, string path) => tab.Path is { } original &&
+        (string.Equals(path, original, StringComparison.OrdinalIgnoreCase) ||
+            Core.ProjectFile.IsSameNormalizedProjectSlot(path, original));
+
+    private ProjectTab? FindProject(string path) => _projects.FirstOrDefault(tab => OccupiesProjectSlot(tab, path));
 
     private bool SaveProject(ProjectTab tab, bool saveAs = false, bool reportError = true)
     {
@@ -264,20 +247,27 @@ public partial class MainWindow
         {
             var dialog = new SaveFileDialog { Filter = ProjectFilter, DefaultExt = ".ndir", AddExtension = true,
                 FileName = tab.Name, OverwritePrompt = true };
-            if (_showDestinationFileDialog(dialog) != true)
-                return false;
-            path = dialog.FileName;
+            _saveDialogDepth++;
+            try
+            {
+                if (_showDestinationFileDialog(dialog) != true)
+                    return false;
+                path = dialog.FileName;
+            }
+            finally
+            {
+                _saveDialogDepth--;
+                ResumeAutosaveAfterCloseDecision();
+            }
         }
         try
         {
             path = Core.ProjectFile.NormalizeProjectPath(path);
             if (!string.Equals(Path.GetExtension(path), ".ndir", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Project files must use the .ndir extension.");
-            if (FindProject(path) is { } existing && existing != tab)
+            if (_projects.Any(other => other != tab && OccupiesProjectSlot(other, path)))
                 throw new InvalidDataException("That project is already open in another tab.");
-            var sameSlot = tab.Path is { } originalPath &&
-                (string.Equals(path, originalPath, StringComparison.OrdinalIgnoreCase) ||
-                    Core.ProjectFile.IsSameNormalizedProjectSlot(path, originalPath));
+            var sameSlot = OccupiesProjectSlot(tab, path);
             if (sameSlot) path = tab.Path!;
             var previousFolder = ProjectFolder(tab);
             var targetFolder = Path.GetDirectoryName(path)!;
@@ -358,7 +348,7 @@ public partial class MainWindow
         _autosaveSuppressed.Remove(tab);
         if (tab.Dirty && tab.Options.Autosave && tab.Path is not null)
         {
-            _autosaveDueAfterCloseDecision = false;
+            _autosaveDeferred = false;
             _autosave.Stop();
             _autosave.Start();
         }
@@ -654,6 +644,7 @@ public partial class MainWindow
         public double Zoom { get; set; } = 1;
         public Point Viewport { get; set; }
         public NodeCard[] Selection { get; set; } = [];
+        public NodeLink[] LinkSelection { get; set; } = [];
         public string? SaveError { get; set; }
 
         public void UpdateDirty()

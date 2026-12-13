@@ -80,9 +80,15 @@ internal static class RemoveNode
                 if ((attributes & (FileAttributes.Directory | FileAttributes.ReadOnly | FileAttributes.ReparsePoint)) != 0)
                     throw new IOException("Remove requires a writable ordinary file, not a directory or link.");
                 if (context.Preview is { } preview)
+                {
+                    if (OperatingSystem.IsWindows() && !input.IsFilePlannedAt(row))
+                    {
+                        using var probe = FileIdentity.OpenStable(key, delete: true, readContent: copy is not null);
+                    }
                     preview.Vacate(key);
+                }
                 else if (OperatingSystem.IsWindows())
-                    RemoveVerifiedFile(key, copyKey, input.CopyWitnesses?.GetValueOrDefault(file), context.Journal);
+                    RemoveVerifiedFile(key, copyKey, input.CopyWitnesses?.GetValueOrDefault(file), context.Journal, context.CancellationToken);
                 else
                     File.Delete(key);
                 removed.Add(file);
@@ -124,14 +130,17 @@ internal static class RemoveNode
         return result;
     }
 
-    private static void RemoveVerifiedFile(string path, string? copy, FileIdentity.CopyWitness? witness, DebugFileJournal? journal)
+    private static void RemoveVerifiedFile(string path, string? copy, FileIdentity.CopyWitness? witness,
+        DebugFileJournal? journal, CancellationToken token)
     {
         using var parent = journal?.VerifyParent(path);
-        using var source = FileIdentity.OpenStable(path, delete: true);
+        using var source = FileIdentity.OpenStable(path, delete: true, readContent: copy is not null);
         var current = FileIdentity.Read(source, allowReadOnly: false);
-        using var destination = copy is null ? null : FileIdentity.OpenStable(copy);
-        if (destination is not null && (witness is null || witness.Source != current || witness.Destination != FileIdentity.Read(destination)))
+        using var destination = copy is null ? null : FileIdentity.OpenForRead(copy);
+        if (destination is not null && (witness is null || witness.Source != current || witness.Destination != FileIdentity.Read(destination) ||
+            witness.ContentHash != FileIdentity.ContentHash(source, token) || witness.ContentHash != FileIdentity.ContentHash(destination, token)))
             throw new IOException(CopyChanged);
+        token.ThrowIfCancellationRequested();
         if (journal is null) FileIdentity.Delete(source);
         else journal.Remove(path, source);
         // Close the source before releasing the hold on its verified copy.
