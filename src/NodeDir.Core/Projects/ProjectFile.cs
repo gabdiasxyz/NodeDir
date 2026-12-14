@@ -48,7 +48,7 @@ public static partial class ProjectFile
         return project;
     }
 
-    /// <summary>Reads size-limited authoring JSON and a SHA-256 revision of the same bytes, without resolving graph operands.</summary>
+    /// <summary>Reads size-limited UTF-8 authoring JSON without its optional BOM, and hashes the original bytes for the revision.</summary>
     public static (string Json, string Revision) ReadDocument(string path)
     {
         using var file = OpenDocument(path);
@@ -131,7 +131,7 @@ public static partial class ProjectFile
     private static (string Json, string Revision) ReadDocumentSnapshot(Stream file)
     {
         var bytes = ReadAuthoringBytes(file);
-        return (DecodeProject(bytes), DocumentRevision(bytes));
+        return (DecodeAuthoringInput(bytes), DocumentRevision(bytes));
     }
 
     private static string ReadProjectText(string path)
@@ -144,7 +144,7 @@ public static partial class ProjectFile
     private static byte[] ReadAuthoringBytes(Stream file)
     {
         var length = file.Length;
-        CheckDocumentSize(length);
+        CheckDocumentSize(length, allowUtf8Preamble: true);
         var bytes = new byte[(int)length];
         file.ReadExactly(bytes);
         if (file.ReadByte() != -1)
@@ -152,17 +152,18 @@ public static partial class ProjectFile
         return bytes;
     }
 
-    private static string DecodeProject(byte[] bytes)
+    internal static string DecodeAuthoringInput(ReadOnlySpan<byte> bytes)
     {
-        using var reader = new StreamReader(new MemoryStream(bytes, writable: false), ProjectReaderEncoding);
-        return reader.ReadToEnd();
+        if (bytes.StartsWith(Encoding.UTF8.Preamble)) bytes = bytes[Encoding.UTF8.Preamble.Length..];
+        CheckDocumentSize(bytes.Length);
+        return DocumentEncoding.GetString(bytes);
     }
 
     private static string DocumentRevision(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
 
-    private static void CheckDocumentSize(long length)
+    internal static void CheckDocumentSize(long length, bool allowUtf8Preamble = false)
     {
-        if (length > MaxDocumentBytes)
+        if (length > MaxDocumentBytes + (allowUtf8Preamble ? Encoding.UTF8.Preamble.Length : 0))
             throw new InvalidDataException($"NodeDir project documents may not exceed {MaxDocumentBytes} bytes.");
     }
 

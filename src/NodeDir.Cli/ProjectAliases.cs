@@ -75,11 +75,24 @@ internal static class ProjectAliases
         return removed;
     });
 
-    internal static (string Alias, string Path)[] List() => Access(index => index.Paths
-        .Select(entry => (Alias: ProjectFile.ReadAlias(entry.Value), Path: entry.Value, Key: entry.Key))
-        .Where(entry => entry.Alias is not null && AliasNames.Equals(entry.Alias, entry.Key))
-        .OrderBy(entry => entry.Alias, AliasNames)
-        .Select(entry => (entry.Alias!, entry.Path)).ToArray());
+    internal static (string Alias, string Path)[] List(Action<string>? warn = null) => Access(index =>
+    {
+        var aliases = new List<(string Alias, string Path)>();
+        foreach (var (key, path) in index.Paths.OrderBy(entry => entry.Key, AliasNames))
+        {
+            try
+            {
+                var alias = ProjectFile.ReadAlias(path);
+                if (alias is not null && AliasNames.Equals(alias, key))
+                    aliases.Add((alias, path));
+            }
+            catch (Exception error) when (warn is not null && StartupCommands.IsDocumentError(error))
+            {
+                warn($"Could not read alias '{key}' from '{path}': {error.Message}");
+            }
+        }
+        return aliases.ToArray();
+    });
 
     internal static (GraphData Graph, string Folder, string Path) Load(string alias) => Access(index =>
     {

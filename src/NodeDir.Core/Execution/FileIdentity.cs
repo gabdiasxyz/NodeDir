@@ -47,10 +47,11 @@ internal static class FileIdentity
         return OpenEntry(path, readAttributes, share: FileShare.ReadWrite | FileShare.Delete);
     }
 
-    internal static void CheckPreviewReadSharing(string path) => CheckPreviewSharing(path, 0x80000000, "reading");
-    internal static void CheckPreviewDeleteSharing(string path) => CheckPreviewSharing(path, 0x10000, "renaming or replacing");
+    internal static void CheckPreviewReadSharing(string path) => CheckSharing(path, 0x80000000, "reading");
+    internal static void CheckPreviewDeleteSharing(string path) => CheckSharing(path, 0x10000, "renaming or replacing");
+    internal static void CheckRemoveSharing(string path) => CheckSharing(path, 0x10000, "removing");
 
-    private static void CheckPreviewSharing(string path, uint access, string operation)
+    private static void CheckSharing(string path, uint access, string operation)
     {
         if (!OperatingSystem.IsWindows())
             return;

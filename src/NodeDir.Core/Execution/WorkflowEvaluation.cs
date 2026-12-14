@@ -186,7 +186,8 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                 .Concat(scheduledLinks.Where(link => nodes[link.To].Child?.LoopDemandInputs.Contains(link.Target) == true)
                     .Select(link => link.To)).Distinct().ToArray();
             if (conditional || loopSeeds.Length > 0)
-                demandOnly = DemandOnlyNodes(runtime, scheduledLinks, loops, loopSeeds, conditional, token, out loopDemandInputs);
+                demandOnly = DemandOnlyNodes(runtime, scheduledLinks, loops, loopSeeds, conditional, !root || watchEvent,
+                    token, out loopDemandInputs);
         }
 
         var queue = resolvingWatchPaths ? null : RunQueueSchedule.Plan(runtime with { Links = scheduledLinks }, token, conditional,
@@ -225,7 +226,7 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
         new[] { (From: loop.In, To: loop.Out), (From: loop.Metadata, To: loop.Out) });
 
     private static HashSet<int> DemandOnlyNodes(GraphData graph, SavedLink[] scheduledLinks, LoopScope[] loops, int[] loopSeeds,
-        bool conditional, CancellationToken token, out HashSet<string> loopDemandInputs)
+        bool conditional, bool selectiveOutputs, CancellationToken token, out HashSet<string> loopDemandInputs)
     {
         // A route can suppress suppliers as well as its own downstream consumers. Keep
         // their connected component demand-driven, without reordering independent roots.
@@ -234,9 +235,10 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             .ToLookup(edge => edge.From, edge => edge.To);
         // HasConditionalOutputs includes subnets with routing inside them. Ordinary
         // subnets only need demand scheduling when connected to another seed.
+        // At the root, a named output in an ordinary run is just an observer.
         var seeds = conditional ? Enumerable.Range(0, graph.Nodes.Length).Where(index =>
             GraphData.HasConditionalOutputs(graph.Nodes[index]) ||
-            graph.Nodes[index].Kind is GraphPorts.Input or GraphPorts.Output)
+            graph.Nodes[index].Kind == GraphPorts.Input || selectiveOutputs && graph.Nodes[index].Kind == GraphPorts.Output)
             .Concat(graph.Links.Except(scheduledLinks).Select(link => link.To))
             .Concat(SharedWatchDependents(graph, scheduledLinks, token)) : [];
         // A dynamically zero or invalid count must not schedule a VALUE-only supplier
@@ -799,12 +801,12 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             .Where(entry => entry.Node.Kind == GraphPorts.Output).ToDictionary(entry => entry.Node.Port!.Id, entry => entry.index);
         private int[]? _outerTerminals;
         private readonly Dictionary<int, int[]> _loopTerminals = [];
-        private readonly Dictionary<int, Dictionary<int, HashSet<int>>> _supplierPrefixes = [];
+        private readonly Dictionary<(int Scope, bool Watch), Dictionary<int, HashSet<int>>> _supplierPrefixes = [];
         private ILookup<int, int>? _consumers;
 
-        public Dictionary<int, HashSet<int>> SupplierPrefixes(LoopScope? loop, CancellationToken token)
+        public Dictionary<int, HashSet<int>> SupplierPrefixes(LoopScope? loop, bool watchEvent, CancellationToken token)
         {
-            var key = loop?.Out ?? -1;
+            var key = (loop?.Out ?? -1, watchEvent);
             if (_supplierPrefixes.TryGetValue(key, out var prefixes))
                 return prefixes;
             prefixes = [];
@@ -812,7 +814,9 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
             var pending = new Queue<(int Node, int Order)>();
             // The Files chain keeps its own queue order. Carry any earlier scalar
             // supplier's slot through later consumers without advancing their values.
-            foreach (var node in loop?.Members ?? DemandOnly)
+            // Arrival terminals can own suppliers even outside a routed component.
+            var candidates = loop?.Members ?? (watchEvent ? Enumerable.Range(0, Nodes.Length) : DemandOnly);
+            foreach (var node in candidates)
             {
                 token.ThrowIfCancellationRequested();
                 var data = Nodes[node];
@@ -844,10 +848,9 @@ internal sealed partial class WorkflowEvaluation(string defaultFolder, string pa
                 if (loop is null ? Owners.ContainsKey(node) : !loop.Members.Contains(node) || node == loop.In || node == loop.Metadata)
                     return false;
                 var data = Nodes[node];
-                // A literal Branch can forward a partial demand after its gate has
-                // selected the arm. Never bypass a wired condition to reach payload.
-                return RunQueueSchedule.CanForwardPrefix(data.Node, data.Definition,
-                    loop is null && !Links.ContainsKey((node, BranchNode.Condition)));
+                // The runtime gate must select this route before a partial visit
+                // can reach its payload, regardless of how the condition is supplied.
+                return RunQueueSchedule.CanForwardPrefix(data.Node, data.Definition, allowBranch: loop is null);
             }
         }
 

@@ -11,8 +11,8 @@ internal static class RunQueueSchedule
     internal static bool CanSplitSuppliers(SavedNode node, NodeDefinition definition) => node.Network is null &&
         node.Kind is not (BranchNode.Id or GraphPorts.Input) && !definition.MergeInactiveSelections;
 
-    internal static bool CanForwardPrefix(SavedNode node, NodeDefinition definition, bool allowLiteralBranch) =>
-        node.Kind == BranchNode.Id ? allowLiteralBranch : CanSplitSuppliers(node, definition) && !definition.GatesOutputsByResult;
+    internal static bool CanForwardPrefix(SavedNode node, NodeDefinition definition, bool allowBranch) =>
+        node.Kind == BranchNode.Id ? allowBranch : CanSplitSuppliers(node, definition) && !definition.GatesOutputsByResult;
 
     public static Schedule? Plan(GraphData graph, CancellationToken token, bool conditional, bool watchEvent, LoopScope[] loops,
         IReadOnlySet<string>? enclosingWires, HashSet<SavedLink> switchedLinks, HashSet<int> demandOnly, HashSet<int> producers)
@@ -72,8 +72,8 @@ internal static class RunQueueSchedule
         var routed = new HashSet<int>();
         if (conditional && !watchEvent && demandOnly.Count > 0)
         {
-            // Every consumer path must forward partial demand. A single capable
-            // arm may be inactive while a wired condition demands the shared input.
+            // Every consumer path must support a partial visit before its suppliers
+            // can be split. The evaluator still checks whether each route is active.
             var remainingConsumers = new int[count];
             foreach (var link in priorityGraph.Links)
                 remainingConsumers[link.From]++;
@@ -83,8 +83,7 @@ internal static class RunQueueSchedule
             {
                 token.ThrowIfCancellationRequested();
                 if (loopMembers.Contains(node) || !demandOnly.Contains(node) ||
-                    !CanForwardPrefix(graph.Nodes[node], GraphPorts.Describe(graph.Nodes[node]),
-                        !targets.Contains((node, BranchNode.Condition))))
+                    !CanForwardPrefix(graph.Nodes[node], GraphPorts.Describe(graph.Nodes[node]), allowBranch: true))
                     continue;
                 routed.Add(node);
                 foreach (var source in sources[node])
@@ -118,8 +117,9 @@ internal static class RunQueueSchedule
         // A loop body is demand-evaluated even without conditional routing. Its
         // scalar terminals must inherit queue orders, independently of the outer Out.
         var demandOrdered = conditional || loops.Length > 0;
+        var valueDemand = !demandOrdered || watchEvent ? null : demandOnly.Concat(loopMembers).ToHashSet();
         var priorities = demandOrdered
-            ? ContinueThroughValues(priorityGraph, filePriorities, fileInputs, separateFileOrder, joins ?? [], [], token)
+            ? ContinueThroughValues(priorityGraph, filePriorities, fileInputs, separateFileOrder, joins ?? [], [], valueDemand, token)
             : filePriorities;
         var templatePrefixes = BuildTemplatePrefixes();
         var roots = Roots(priorities, demandOrdered);
@@ -128,7 +128,24 @@ internal static class RunQueueSchedule
 
         // The outer evaluator opens a loop at Out, even when no Result wire leads
         // there. Include body demand in that priority without changing local order.
-        var outerPriorities = ContinueThroughValues(priorityGraph, filePriorities, fileInputs, separateFileOrder, joins ?? [], loops, token);
+        // A Result consumer can open the loop. Carry the loop's priority along
+        // that demand path without changing the order of disconnected components.
+        if (valueDemand is not null)
+        {
+            var dependents = priorityGraph.Links.ToLookup(link => link.From, link => link.To);
+            var loopConsumers = new HashSet<int>();
+            var pendingConsumers = new Queue<int>(loops.Select(loop => loop.Out));
+            while (pendingConsumers.TryDequeue(out var consumer))
+            {
+                token.ThrowIfCancellationRequested();
+                if (!loopConsumers.Add(consumer))
+                    continue;
+                valueDemand.Add(consumer);
+                foreach (var next in dependents[consumer])
+                    pendingConsumers.Enqueue(next);
+            }
+        }
+        var outerPriorities = ContinueThroughValues(priorityGraph, filePriorities, fileInputs, separateFileOrder, joins ?? [], loops, valueDemand, token);
         return new(roots, priorities, Roots(outerPriorities, true), outerPriorities, templatePrefixes);
 
         Dictionary<int, HashSet<int>> BuildTemplatePrefixes()
@@ -175,14 +192,15 @@ internal static class RunQueueSchedule
     // Files chain (including one with no marker) or treating that fan-in as a conflict.
     private static int?[] ContinueThroughValues(GraphData graph, int?[] filePriorities,
         HashSet<string>[] fileInputs, bool[] separateFileOrder, HashSet<int> joins,
-        LoopScope[] loops, CancellationToken token)
+        LoopScope[] loops, HashSet<int>? valueDemand, CancellationToken token)
     {
         var priorities = filePriorities.ToArray();
         var loopEdges = loops.Where(loop => loop.MayIterate)
             .SelectMany(loop => loop.Members.Where(member => member != loop.Out)
                 .Select(member => (From: member, To: loop.Out, CarriesPriority: true)));
         var edges = graph.Links.Select(link => (link.From, link.To,
-            CarriesPriority: !separateFileOrder[link.To] || fileInputs[link.To].Contains(link.Target))).Concat(loopEdges).ToArray();
+            CarriesPriority: (valueDemand?.Contains(link.To) != false && !separateFileOrder[link.To]) ||
+                fileInputs[link.To].Contains(link.Target))).Concat(loopEdges).ToArray();
         var outgoing = edges.ToLookup(link => link.From);
         var loopEnds = loops.Select(loop => loop.Out).ToHashSet();
         var countSuppliers = (from loop in loops where loop.HasWiredCount

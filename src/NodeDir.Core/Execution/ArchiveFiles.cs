@@ -90,10 +90,11 @@ internal static class ArchiveFiles
 
     public static bool IsZip(string path) => Path.GetExtension(path).Equals(".zip", StringComparison.OrdinalIgnoreCase);
 
-    private static bool IsSafeEntryComponent(string name) => name.Length is > 0 and <= 255 && FileSafety.IsValidFilename(name) &&
+    // Member syntax is lexical; filesystem checks verify the stored spelling of existing tilde entries.
+    internal static bool IsSafeMemberName(string name) => name.Length is > 0 and <= 255 && FileSafety.IsValidFilename(name) &&
         name.IndexOfAny(['/', '\\', ':']) < 0;
 
-    public static bool IsSafeName(string name) => IsSafeEntryComponent(name) && (!OperatingSystem.IsWindows() || !name.Contains('~'));
+    public static bool IsSafeName(string name) => IsSafeMemberName(name) && (!OperatingSystem.IsWindows() || !name.Contains('~'));
 
     public static void RequireVacantFile(string path, PathReservations? preview)
     {
@@ -102,10 +103,10 @@ internal static class ArchiveFiles
             throw new IOException($"Destination already exists or is already planned: {path}");
     }
 
-    public static void ReserveFile(PathReservations preview, string path)
+    public static void ReserveFile(PathReservations preview, string path, bool allowLiteralTildes = false)
     {
         var folder = Path.GetDirectoryName(path)!;
-        if (!preview.TryReserveUnoccupied(path, folder, folder, FileAttributes.Normal))
+        if (!preview.TryReserveUnoccupied(path, folder, folder, FileAttributes.Normal, allowLiteralTildes))
             throw new IOException($"Destination already exists or is already planned: {path}");
     }
 
@@ -131,7 +132,7 @@ internal static class ArchiveFiles
         context.CheckWatchDestination?.Invoke(key);
         using var parent = new DirectoryScope(key, create: false);
         var physical = Path.Combine(key, Path.GetFileName(path));
-        var attributes = FileSafety.ReadAttributes(physical) ?? throw new FileNotFoundException("The selected file no longer exists.");
+        var attributes = FileEntryKeys.ReadLiteralFileAttributes(physical) ?? throw new FileNotFoundException("The selected file no longer exists.");
         if ((attributes & (FileAttributes.Directory | FileAttributes.ReadOnly | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0)
             throw new IOException("Remove requires a writable ordinary file, not a directory or link.");
         using var source = FileIdentity.OpenStable(physical, delete: true);
@@ -156,7 +157,7 @@ internal static class ArchiveFiles
         var existing = Path.GetPathRoot(folder)!;
         foreach (var path in DirectoryChain(folder))
         {
-            var attributes = preview?.IsResolvedVacated(path) == true ? null : FileSafety.ReadAttributes(path);
+            var attributes = preview?.IsResolvedVacated(path) == true ? null : FileEntryKeys.ReadLiteralFileAttributes(path);
             if (preview?.ContainsResolvedFile(path) == true ||
                 (attributes is { } present && (present & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory))
                 throw new IOException($"Expected an ordinary destination folder: {path}");
@@ -186,11 +187,12 @@ internal static class ArchiveFiles
             {
                 foreach (var path in DirectoryChain(folder))
                 {
-                    var attributes = FileSafety.ReadAttributes(path);
+                    // Recheck stored names during publication, including newly created folders.
+                    var attributes = FileEntryKeys.ReadLiteralFileAttributes(path);
                     if (attributes is null && create)
                     {
                         Directory.CreateDirectory(path);
-                        attributes = FileSafety.ReadAttributes(path);
+                        attributes = FileEntryKeys.ReadLiteralFileAttributes(path);
                     }
                     if (attributes is not { } present ||
                         (present & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
@@ -336,20 +338,20 @@ internal static class ArchiveFiles
         private static extern int CreateUnixDirectory([MarshalAs(UnmanagedType.LPUTF8Str)] string path, uint mode);
     }
 
-    public static FileStream OpenSource(NodeContext context, NodeResult input, int row, string name)
+    public static FileStream OpenSource(NodeContext context, NodeResult input, int row, string name, bool relativeMember = false)
     {
         var path = input.Files[row];
         // Planned files may have a parent directory that does not exist yet.
         if (context.Preview is not null && input.IsFilePlannedAt(row))
             throw new PreviewDeferredException($"{name} needs the planned files to exist. Use Run to read their contents.");
         var leaf = Path.GetFileName(path);
-        if (!context.IsCurrentFile(row) || !IsSafeName(leaf))
+        if (!context.IsCurrentFile(row) || !(relativeMember ? IsSafeMemberName(leaf) : IsSafeName(leaf)))
             throw new IOException($"Expected an ordinary current file: {path}");
         var (_, key) = FileEntryKeys.GetLocalDestination(Path.GetDirectoryName(path)!, context.PathBase,
             context.Preview is not null, name, requireOrdinaryFolders: true);
         using var parent = new DirectoryScope(key, create: false);
         var physical = Path.Combine(key, leaf);
-        if (FileSafety.ReadAttributes(physical) is not { } attributes ||
+        if (FileEntryKeys.ReadLiteralFileAttributes(physical) is not { } attributes ||
             (attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0)
             throw new IOException($"Expected an ordinary file: {path}");
         return FileContentReader.Open(context, input, row, name, "read", verifyLocalTextPath: true);

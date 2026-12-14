@@ -114,6 +114,9 @@ public static class FileCopy
                         "The planned file's attributes are unknown. Use Run to see whether it can be moved.");
                     if (sourceAttributes.HasFlag(FileAttributes.ReadOnly))
                         throw new IOException("Move cannot remove a read-only source. The file was not copied.");
+                    // Point-in-time only: Remove still verifies the source and its published copy.
+                    if (!plannedSource)
+                        FileIdentity.CheckRemoveSharing(sourceKey!);
                 }
                 Action? checkSharing = reservations is not null && OperatingSystem.IsWindows() && !plannedSource
                     ? CheckSourceSharing : null;

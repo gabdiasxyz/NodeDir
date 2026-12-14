@@ -556,6 +556,7 @@ public partial class MainWindow
             ReportError("Paste Nodes", error);
             return;
         }
+        _selectedLinks.Clear();
         Editor.SelectedItem = null;
         foreach (var node in inserted)
             _selectedNodes.Add(node);

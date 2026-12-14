@@ -4,19 +4,22 @@ public sealed class PathReservations(FileEntryKeys? pathKeys = null)
 {
     private readonly FileEntryKeys _pathKeys = pathKeys ?? new();
     private Dictionary<string, FileAttributes?> _files = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, FileAttributes?> _caseOnlyAttributes = new(StringComparer.OrdinalIgnoreCase);
     private HashSet<string> _folders = new(StringComparer.OrdinalIgnoreCase);
     private HashSet<string> _vacated = new(StringComparer.OrdinalIgnoreCase);
     private HashSet<string> _contentChanges = new(StringComparer.OrdinalIgnoreCase);
 
     // Publish the batch only after all its reservations succeeded in a private snapshot.
-    internal void UseSnapshot(PathReservations snapshot) => (_files, _folders, _vacated, _contentChanges) =
-        (snapshot._files, snapshot._folders, snapshot._vacated, snapshot._contentChanges);
+    internal void UseSnapshot(PathReservations snapshot) => (_files, _caseOnlyAttributes, _folders, _vacated, _contentChanges) =
+        (snapshot._files, snapshot._caseOnlyAttributes, snapshot._folders, snapshot._vacated, snapshot._contentChanges);
 
     internal PathReservations Snapshot()
     {
         var copy = new PathReservations(_pathKeys);
         foreach (var (path, attributes) in _files)
             copy._files.Add(path, attributes);
+        foreach (var (path, attributes) in _caseOnlyAttributes)
+            copy._caseOnlyAttributes.Add(path, attributes);
         copy._folders.UnionWith(_folders);
         copy._vacated.UnionWith(_vacated);
         copy._contentChanges.UnionWith(_contentChanges);
@@ -48,7 +51,15 @@ public sealed class PathReservations(FileEntryKeys? pathKeys = null)
         ReserveFolders(folderKey);
         return true;
     }
-    internal FileAttributes? GetPlannedAttributes(string key) => _files.GetValueOrDefault(key);
+    internal FileAttributes? GetPlannedAttributes(string key) =>
+        _files.TryGetValue(key, out var attributes) ? attributes : _caseOnlyAttributes.GetValueOrDefault(key);
+
+    // Keep metadata for wired consumers, without marking a real entry as a pending creation.
+    internal void RecordCaseOnlyRename(string key, FileAttributes? attributes)
+    {
+        if (!_files.ContainsKey(key))
+            _caseOnlyAttributes[key] = attributes;
+    }
     internal bool IsResolvedVacated(string path) => _vacated.Contains(path);
     internal bool IsVacated(string path) => _vacated.Count > 0 && _vacated.Contains(_pathKeys.GetKey(path));
     internal void Vacate(string file)
@@ -61,6 +72,7 @@ public sealed class PathReservations(FileEntryKeys? pathKeys = null)
     internal void VacateResolvedFile(string key)
     {
         _files.Remove(key);
+        _caseOnlyAttributes.Remove(key);
         _contentChanges.Remove(key);
         _vacated.Add(key);
     }

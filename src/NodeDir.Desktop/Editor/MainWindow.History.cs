@@ -1,4 +1,5 @@
 using System.Collections.Specialized;
+using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -18,8 +19,10 @@ public partial class MainWindow
     public ICommand FinishDragCommand { get; }
     internal Func<IInputElement, Point> ResizePointerPosition { get; init; } = Mouse.GetPosition;
 
-    // Node IDs are only for matching the live view to reconstructed snapshots. They are not saved.
-    private sealed record HistorySnapshot(GraphData Data, Guid[] NodeIds, Guid Revision, Guid ImportContext);
+    // These identities only match the live view to rebuilt snapshots; they are not saved to disk.
+    // Key by reference so recreating a wire between the same ports does not inherit its identity.
+    private static readonly ConditionalWeakTable<NodeLink, object> HistoryLinkIds = new();
+    private sealed record HistorySnapshot(GraphData Data, Guid[] NodeIds, object[] LinkIds, Guid Revision, Guid ImportContext);
     private sealed record DragEdit(HistorySnapshot? Before, (NodeCard Node, Point Location)[] Positions,
         Thumb? ResizeHandle = null, NodeCard? ResizeNode = null, double WidthBefore = 0, double ResizeStartX = 0);
 
@@ -28,7 +31,11 @@ public partial class MainWindow
 
     private static HistorySnapshot CaptureHistory(ProjectTab tab) => new(
         tab.Graph.CaptureHistoryData(tab.Undo.LastOrDefault()?.Data ?? tab.Redo.LastOrDefault()?.Data),
-        HistoryNodes(tab.Graph).Select(node => node.HistoryId).ToArray(), tab.Revision, tab.ImportContext);
+        HistoryNodes(tab.Graph).Select(node => node.HistoryId).ToArray(),
+        HistoryLinks(tab.Graph).Select(HistoryLinkIds.GetOrCreateValue).ToArray(), tab.Revision, tab.ImportContext);
+
+    private static IEnumerable<NodeLink> HistoryLinks(WorkflowGraph graph) => graph.Links.Concat(
+        HistoryNodes(graph).Where(node => node.Network is not null).SelectMany(node => node.Network!.Links));
 
     private static IEnumerable<NodeCard> HistoryNodes(WorkflowGraph graph)
     {
@@ -133,6 +140,9 @@ public partial class MainWindow
         target.Data.Insert(graph, default);
         foreach (var (node, id) in HistoryNodes(graph).Zip(target.NodeIds))
             node.HistoryId = id;
+        // Wire order binds IDs to this one snapshot; selection is matched by ID, not index.
+        foreach (var (link, id) in HistoryLinks(graph).Zip(target.LinkIds))
+            HistoryLinkIds.Add(link, id);
 
         destination.Add(CaptureHistory(tab));
         TrimHistory(destination);
@@ -143,6 +153,8 @@ public partial class MainWindow
         var viewport = Editor.ViewportLocation;
         var zoom = Editor.ViewportZoom;
         var selection = OrderedSelection().Select(node => node.HistoryId).ToArray();
+        var selectedLinks = _selectedLinks.OfType<NodeLink>().ToHashSet<NodeLink>(ReferenceEqualityComparer.Instance);
+        var linkSelection = tab.Canvas.Links.Where(selectedLinks.Contains).Select(HistoryLinkIds.GetOrCreateValue).ToHashSet();
         var frames = tab.Subnets.ToArray();
         StopWatcherForEdit();
         tab.Graph = graph;
@@ -170,7 +182,9 @@ public partial class MainWindow
         InvalidatePreview();
         var byId = tab.Canvas.Nodes.ToDictionary(node => node.HistoryId);
         var surviving = selection.Select(id => byId.GetValueOrDefault(id)).OfType<NodeCard>().ToArray();
-        RestoreCanvas(surviving, [], viewport, zoom);
+        var survivingLinks = linkSelection.Count == 0 ? [] : tab.Canvas.Links
+            .Where(link => linkSelection.Contains(HistoryLinkIds.GetOrCreateValue(link))).ToArray();
+        RestoreCanvas(surviving, survivingLinks, viewport, zoom);
         UpdateSubnetNavigation();
         ShowPreview();
         Editor.Focus();

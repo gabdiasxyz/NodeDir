@@ -60,7 +60,7 @@ internal static class UnzipNode
                     ArchiveFiles.RequireVacantFile(target, preview);
                     string? staged = null;
                     if (preview is not null)
-                        ArchiveFiles.ReserveFile(preview, target);
+                        ArchiveFiles.ReserveFile(preview, target, allowLiteralTildes: true);
                     else
                     {
                         stage ??= new(ancestor);
@@ -140,7 +140,7 @@ internal static class UnzipNode
             !directory && dosAttributes.HasFlag(FileAttributes.Directory) || directory && entry.Length != 0)
             throw new IOException($"ZIP entry is not an ordinary file or folder: {entry.FullName}");
         var parts = (directory ? name[..^1] : name).Split('/');
-        if (parts.Any(part => !ArchiveFiles.IsSafeName(part)))
+        if (parts.Any(part => !ArchiveFiles.IsSafeMemberName(part)))
             throw new IOException($"ZIP entry has an unsafe path: {entry.FullName}");
         return (parts, directory);
     }

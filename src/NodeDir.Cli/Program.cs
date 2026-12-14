@@ -100,9 +100,11 @@ if (args[0] is "alias" or "alias-remove" or "alias-clear" or "alias-list")
         }
         else if (listing)
         {
-            var aliases = ProjectAliases.List();
-            if (aliases.Length == 0) Console.WriteLine("No registered project aliases.");
+            var warnings = new List<string>();
+            var aliases = ProjectAliases.List(warnings.Add);
+            if (aliases.Length == 0 && warnings.Count == 0) Console.WriteLine("No registered project aliases.");
             foreach (var (alias, path) in aliases) Console.WriteLine($"{alias}\t{path}");
+            foreach (var warning in warnings) Console.Error.WriteLine($"alias-list: warning: {warning}");
         }
         else if (clearing)
             Console.WriteLine($"Removed {ProjectAliases.Clear()} alias(es).");

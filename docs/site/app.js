@@ -200,8 +200,10 @@ function configureNodeTopics(items) {
       } });
     }
     for (const { role, example } of family.variants ?? []) {
+      const tableVariant = family.id === "for-each" && role === "group" ? "-group" : "";
       legacyLoopRoutes.set(`${family.id}-${role}`, { id: family.id, anchor: role, anchors: {
-        overview: role, inputs: "in-inputs", outputs: "out-outputs", parameters: "in-parameters", example, demonstration: example,
+        overview: role, inputs: `in${tableVariant}-inputs`, outputs: `out${tableVariant}-outputs`,
+        parameters: `in${tableVariant}-parameters`, example, demonstration: example,
       } });
     }
     memberFamilies.set(family.id, family.id);

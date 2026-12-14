@@ -913,8 +913,7 @@ internal sealed partial class WorkflowEvaluation
         }
         var gate = new Request(scope, index, NodeGate, RequestKind.Gate);
         // Do not run a gate's effects speculatively just to find earlier work.
-        if (request.ArrivalPrefix is not null && (request.TemplatePrefix || scope.Iteration is not null || scope.EventNodes is null) &&
-            MayExecuteEffect(gate, unresolvedOnly: true))
+        if (request.ArrivalPrefix is not null && MayExecuteEffect(gate, unresolvedOnly: true))
             yield break;
         yield return gate;
         var gateAncestry = scope.GateAncestry.GetValueOrDefault((index, NodeGate));
@@ -1076,6 +1075,10 @@ internal sealed partial class WorkflowEvaluation
             }
             if (request.ArrivalPrefix is { } cutoff)
             {
+                // A Branch prefix can forward payload demand from an already
+                // selected arm; it is not a request to evaluate its selector.
+                if (data.Node.Kind == BranchNode.Id && port.Id == BranchNode.Condition)
+                    continue;
                 if (source.Scope == scope && scope.SupplierOrders(source.Node)?.Contains(cutoff) == true)
                 {
                     // Visit the earlier suppliers behind this input without resolving its value.
@@ -1083,11 +1086,7 @@ internal sealed partial class WorkflowEvaluation
                     continue;
                 }
                 if (source.Priority is not { } priority || priority > cutoff)
-                {
-                    if (scope.Iteration is not null || scope.EventNodes is null)
-                        continue; // A later input can still carry an earlier partial visit.
-                    yield break;
-                }
+                    continue; // A later input can still carry an earlier partial visit.
             }
             yield return source;
             var signal = source.Signal;
@@ -1368,9 +1367,8 @@ internal sealed partial class WorkflowEvaluation
         {
             if (QueuePriorities is null)
                 return terminals.Select(index => new Request(this, index));
-            if (Iteration is not null || EventNodes is null)
-                _supplierPrefixes = Plan.SupplierPrefixes(Iteration, token);
-            if (Iteration is null && EventNodes is null && _supplierPrefixes?.Count == 0 && Plan.Queue?.TemplatePrefixes.Count is not > 0)
+            _supplierPrefixes = Plan.SupplierPrefixes(Iteration, EventNodes is not null, token);
+            if (_supplierPrefixes.Count == 0 && Plan.Queue?.TemplatePrefixes.Count is not > 0)
                 return terminals.Select(index => new Request(this, index));
 
             return terminals.SelectMany(Steps).OrderBy(request =>
@@ -1378,7 +1376,7 @@ internal sealed partial class WorkflowEvaluation
                 var priority = request.ArrivalPrefix ?? request.Priority;
                 // OuterRoots was sorted by each terminal's full priority, not by
                 // its supplier slots. Break queued ties by saved terminal index.
-                var savedOrder = priority.HasValue && Iteration is null && EventNodes is null && _supplierPrefixes?.Count > 0
+                var savedOrder = priority.HasValue && Iteration is null && _supplierPrefixes.Count > 0
                     ? request.Node : 0;
                 return (!priority.HasValue, priority, savedOrder);
             });
@@ -1386,7 +1384,7 @@ internal sealed partial class WorkflowEvaluation
             IEnumerable<Request> Steps(int index)
             {
                 var request = new Request(this, index);
-                var data = Plan.Nodes[index];
+
                 if (TemplatePrefixes(index) is { } templateOrders)
                     foreach (var order in templateOrders)
                         if (!(request.Priority <= order))
@@ -1394,12 +1392,7 @@ internal sealed partial class WorkflowEvaluation
                 if (SupplierOrders(index) is { } supplierOrders)
                     foreach (var order in supplierOrders)
                         yield return request with { ArrivalPrefix = order };
-                // In Watch, an early scalar supplier may not be visited as a root.
-                if (Iteration is null && EventNodes is not null && RunQueueSchedule.CanSplitSuppliers(data.Node, data.Definition) &&
-                    data.Inputs.Any(port => port.Type.IsFileFlow() && Source(index, port.Id) is not null))
-                    foreach (var earlier in data.Inputs.Where(port => !port.Type.IsFileFlow())
-                        .Select(port => Source(index, port.Id)?.Priority).OfType<int>().Where(order => !(request.Priority <= order)).Distinct())
-                        yield return request with { ArrivalPrefix = earlier };
+
                 yield return request;
             }
         }

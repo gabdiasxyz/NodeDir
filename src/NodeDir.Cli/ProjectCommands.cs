@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
@@ -20,7 +19,7 @@ internal static class ProjectCommands
 
     public static int Run(string[] args)
     {
-        if (args is ["--help" or "-h"])
+        if (args is ["--help" or "-h"] or ["read" or "validate" or "write", "--help" or "-h"])
         {
             Console.WriteLine($"Usage:\n{Usage}");
             Console.WriteLine("Validate and write take full UTF-8 JSON on stdin. Paths are relative to the current directory.");
@@ -65,19 +64,15 @@ internal static class ProjectCommands
 
     private static string ReadInput()
     {
-        const int maxBytes = ProjectFile.MaxDocumentBytes;
         using var input = Console.OpenStandardInput();
         using var data = new MemoryStream();
         var buffer = new byte[8192];
         int read;
         while ((read = input.Read(buffer)) != 0)
         {
-            if (data.Length + read > maxBytes + 3)
-                throw new InvalidDataException($"NodeDir project documents may not exceed {maxBytes} bytes.");
+            ProjectFile.CheckDocumentSize(data.Length + read, allowUtf8Preamble: true);
             data.Write(buffer, 0, read);
         }
-        var bytes = data.GetBuffer().AsSpan(0, (int)data.Length);
-        if (bytes.StartsWith(Encoding.UTF8.Preamble)) bytes = bytes[Encoding.UTF8.Preamble.Length..];
-        return new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(bytes);
+        return ProjectFile.DecodeAuthoringInput(data.GetBuffer().AsSpan(0, (int)data.Length));
     }
 }

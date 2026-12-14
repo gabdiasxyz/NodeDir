@@ -19,7 +19,7 @@
         {
           "title": "Check a command’s syntax",
           "paragraphs": [
-            "`run`, `debug`, `project`, and `mcp` have their own help. MCP also accepts help after a subcommand, such as `nodedir mcp status --help`. Use the top-level list for aliases and `startup-*` commands. In usage lines, brackets mark optional arguments and `...` marks repeatable arguments; do not type these markers."
+            "`run`, `debug`, `project`, and `mcp` have their own help. Project and MCP also accept help after a subcommand, such as `nodedir project write --help` or `nodedir mcp status --help`. Use the top-level list for aliases and `startup-*` commands. In usage lines, brackets mark optional arguments and `...` marks repeatable arguments; do not type these markers."
           ],
           "code": "nodedir run --help\nnodedir debug --help\nnodedir project --help\nnodedir mcp --help",
           "sources": [
@@ -40,7 +40,7 @@
           "paragraphs": [
             "Put a disposable copy of `typed.ndir` in a new folder and open a dedicated CMD window there. Set `NODEDIR_CLI_HOME` with `set \"NODEDIR_CLI_HOME=%CD%\\cli-state\"` so the example uses a separate alias index. Use the same window for registration and removal, then close it to discard the environment override.",
             "`alias` takes a `.ndir` path and writes the name in the project as well as the local alias index. Names are 1–64 ASCII characters: start with a letter or digit, then use letters, digits, `-`, or `_`. Lookup ignores case.",
-            "`alias-list` prints a tab between the alias and its absolute path. `is-valid SAMPLE` should print `Project is valid.` after registering `sample`."
+            "`alias-list` prints a tab between the alias and its absolute path. If a project is temporarily unreadable, the command reports it on stderr and still lists the available aliases. `is-valid SAMPLE` should print `Project is valid.` after registering `sample`."
           ],
           "code": "nodedir alias typed.ndir sample\nnodedir alias-list\nnodedir is-valid SAMPLE",
           "sources": [
@@ -251,7 +251,7 @@
         {
           "title": "Understand workspace limits",
           "paragraphs": [
-            "`read` and `write` take workspace-relative `.ndir` paths, not aliases, and require the parent directory to exist. Paths cannot traverse reparse points or use `.` or `..`, device names, or alternate streams. Reads and saves are limited to 16 MiB. `validate` does not require a workspace and does not check runtime operands."
+            "`read` and `write` take workspace-relative `.ndir` paths, not aliases, and require the parent directory to exist. Paths cannot traverse reparse points or use `.` or `..`, device names, or alternate streams. Authoring accepts up to 16 MiB of UTF-8 JSON, excluding an optional byte-order mark. `validate` does not require a workspace and does not check runtime operands."
           ],
           "sources": [
             "src/NodeDir.Cli/ProjectWorkspace.cs",

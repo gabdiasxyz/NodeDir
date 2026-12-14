@@ -191,14 +191,21 @@ public static class FileRename
         bool caseOnly, bool planned)
     {
         var sourceKey = Path.Combine(folderKey, sourceName);
-        Action? checkSharing = OperatingSystem.IsWindows() && !planned && !reservations.ContainsResolvedFile(sourceKey)
+        var simulated = planned || reservations.ContainsResolvedFile(sourceKey);
+        var attributes = simulated ? reservations.GetPlannedAttributes(sourceKey) : FileSafety.ReadAttributes(sourceKey);
+        Action? checkSharing = OperatingSystem.IsWindows() && !simulated
             ? () => FileIdentity.CheckPreviewDeleteSharing(sourceKey) : null;
         if (caseOnly)
+        {
             checkSharing?.Invoke();
-        else if (!reservations.TryReserveUnoccupied(destination, folder, folderKey, allowLiteralTildes: true, beforeReserve: checkSharing))
-            return false;
-        if (!caseOnly)
+            reservations.RecordCaseOnlyRename(sourceKey, attributes);
+        }
+        else
+        {
+            if (!reservations.TryReserveUnoccupied(destination, folder, folderKey, attributes, allowLiteralTildes: true, beforeReserve: checkSharing))
+                return false;
             reservations.VacateResolvedFile(sourceKey);
+        }
         return true;
     }
 }
