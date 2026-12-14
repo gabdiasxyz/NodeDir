@@ -13,10 +13,12 @@ public static partial class ProjectFile
     private static readonly Encoding DocumentEncoding = new UTF8Encoding(false, throwOnInvalidBytes: true);
     // Consume a UTF-8 BOM as a preamble, without switching back to a replacement decoder.
     private static readonly Encoding ProjectReaderEncoding = new UTF8Encoding(true, throwOnInvalidBytes: true);
+    private static readonly JsonDocumentOptions ProjectDocumentJson = new() { CommentHandling = JsonCommentHandling.Skip };
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         WriteIndented = true,
         AllowDuplicateProperties = false,
+        ReadCommentHandling = JsonCommentHandling.Skip,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         Converters = { new JsonStringEnumConverter(allowIntegerValues: false) }
     };
@@ -105,18 +107,28 @@ public static partial class ProjectFile
         if (hasAlias && !string.Equals(authoredAlias, existingAlias, StringComparison.Ordinal))
             throw new InvalidDataException("Project authoring cannot change the project's CLI alias.");
 
-        // Insert only the missing alias; do not reserialize the graph or unknown editor metadata.
+        // Insert only the missing alias; keep the original graph, comments and editor metadata.
         if (!hasAlias && existingAlias is not null)
-            json = json.Insert(json.IndexOf('{') + 1, "\"alias\":" + JsonSerializer.Serialize(existingAlias) + ",");
+            json = InsertAlias(json, existingAlias);
         CheckDocumentSize(DocumentEncoding.GetByteCount(json));
         var bytes = DocumentEncoding.GetBytes(json);
         publish(bytes, expectedRevision is not null);
         return DocumentRevision(bytes);
     }
 
+    private static string InsertAlias(string json, string alias)
+    {
+        var bytes = DocumentEncoding.GetBytes(json);
+        var reader = new Utf8JsonReader(bytes, new JsonReaderOptions { CommentHandling = JsonCommentHandling.Skip });
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+            throw new InvalidDataException("Invalid NodeDir project.");
+        var offset = DocumentEncoding.GetCharCount(bytes.AsSpan(0, (int)reader.BytesConsumed));
+        return json.Insert(offset, "\"alias\":" + JsonSerializer.Serialize(alias) + ",");
+    }
+
     private static (bool HasAlias, string? Alias) InspectDocument(string json)
     {
-        using var document = JsonDocument.Parse(json);
+        using var document = JsonDocument.Parse(json, ProjectDocumentJson);
         var root = document.RootElement;
         var (graph, _, alias) = ValidateDocumentModel(root.Deserialize<Document>(Json));
         new ProjectPaths(graph).ValidateSaved();
@@ -225,7 +237,7 @@ public static partial class ProjectFile
     {
         try
         {
-            using var document = JsonDocument.Parse(ReadProjectText(path));
+            using var document = JsonDocument.Parse(ReadProjectText(path), ProjectDocumentJson);
             if (document.RootElement.ValueKind == JsonValueKind.Object)
             {
                 string? alias = null;
@@ -256,7 +268,7 @@ public static partial class ProjectFile
             throw new IOException("The project's alias changed. Retry the command.");
         new ProjectPaths(graph).ValidateSaved();
         if (previousAlias == alias) return;
-        var document = JsonNode.Parse(text)!.AsObject();
+        var document = JsonNode.Parse(text, documentOptions: ProjectDocumentJson)!.AsObject();
         foreach (var key in document.Select(property => property.Key)
                      .Where(key => key.Equals("alias", StringComparison.OrdinalIgnoreCase)).ToArray())
             document.Remove(key);

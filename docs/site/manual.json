@@ -903,6 +903,7 @@
             "src/NodeDir.Desktop/Projects/MainWindow.Projects.cs"
           ],
           "paragraphs": [
+            "In a `.ndir` file, use `//` for a comment through the end of a line or `/* ... */` for a comment spanning one or more lines. NodeDir skips comments outside quoted strings when it loads, validates, or runs the project. Comments do not replace required JSON punctuation. Desktop saves and CLI alias changes can reformat the file and remove comments.",
             "A `.ndir` stores the graph, its settings, layout, interface, and project options. It **does not package the selected files**, the Preview cache, or the results of a previous Run. Recognized path settings use the project directory as a base. Moving a project with Save Project As rebases paths where Core can preserve what they refer to; it does not run the graph to discover what computed strings will mean. It can refuse a move if the new base could change the meaning of a selection or a computed folder path.",
             "Desktop captures and validates the graph, **writes a complete temporary file beside the target**, then publishes it with a replacement or move. This avoids streaming a partially written document into the existing project. It does not make Save a backup or an execution checkpoint."
           ]
