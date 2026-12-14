@@ -1,0 +1,113 @@
+/*
+Bundle the approved warehouse shift records without including the working draft.
+Input: share-list.txt lists approved files relative to records/, one path per line.
+Output: shift-records.tar.gz, containing the listed files at their relative paths.
+Run Tool starts tar directly and publishes the archive only after tar succeeds.
+Dependencies: NodeDir CLI and tar.exe on PATH (such as Windows' built-in tar).
+Review the list before passing --allow-run-tool; use only local paths inside records/.
+No shell is used. The output archive must not already exist.
+
+Run from this folder: nodedir run archive-shift-records.ndir --allow-run-tool
+*/
+{
+  "version": 4,
+  "options": {
+    "autosave": false,
+    "automaticPreview": true,
+    "fitOnOpen": true,
+    "automaticallyClearTerminal": true
+  },
+  "graph": {
+    "nodes": [
+      {
+        "kind": "select-files",
+        "x": 0,
+        "y": 210,
+        "parameters": {
+          "value": "share-list.txt"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "build-path",
+        "x": 0,
+        "y": 0,
+        "parameters": {
+          "base": ".",
+          "relative": "records"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "build-path",
+        "x": 0,
+        "y": 420,
+        "parameters": {
+          "base": ".",
+          "relative": "shift-records.tar.gz"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "run-tool",
+        "x": 283,
+        "y": 133,
+        "parameters": {
+          "expression": "tar.exe -czf {StagedOutput} -C {A} -T {FilesIn}",
+          "use-shell": "false",
+          "output-kind": "file",
+          "output-path": "",
+          "batch": "false",
+          "relative-staged-output": "false",
+          "input-a": "",
+          "input-a-type": "String"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "output",
+        "x": 559,
+        "y": 114,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "shift-records-archive",
+          "label": "Shift Records Archive",
+          "type": "Files"
+        }
+      }
+    ],
+    "links": [
+      {
+        "source": "files",
+        "target": "files",
+        "from": 0,
+        "to": 3
+      },
+      {
+        "source": "value",
+        "target": "input-a",
+        "from": 1,
+        "to": 3
+      },
+      {
+        "source": "value",
+        "target": "output-path",
+        "from": 2,
+        "to": 3
+      },
+      {
+        "source": "files",
+        "target": "port",
+        "from": 3,
+        "to": 4
+      }
+    ]
+  },
+  "subnetExport": false
+}

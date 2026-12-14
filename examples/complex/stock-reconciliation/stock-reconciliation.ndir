@@ -1,0 +1,244 @@
+/*
+Reconcile dispatch orders against warehouse receipt records
+Match order and receipt records by filename. Report orders with no receipt
+and receipts with no order. For each matched receipt, Windows Findstr
+checks for the literal status=confirmed; field at the start of a line.
+An unconfirmed receipt fails that iteration; other receipts are still checked.
+
+Run from this folder: nodedir run stock-reconciliation.ndir --allow-run-tool
+Prerequisites: NodeDir CLI on Windows, the built-in findstr.exe on PATH,
+and the records in inputs/orders/ and inputs/receipts/. Run Tool launches the
+read-only Findstr command directly; it does not use a shell.
+Outputs: Missing Receipts (ORD-103), Unexpected Receipts (ORD-104),
+Confirmed Receipts and their filenames (ORD-101), Receipt Check Failures
+(ORD-102), and a failure count of 1. The pending receipt returns exit 1.
+No files are written or changed.
+*/
+{
+  "version": 4,
+  "subnetExport": false,
+  "options": {},
+  "graph": {
+    "nodes": [
+      {
+        "kind": "compare-folders",
+        "x": 0,
+        "y": 0,
+        "parameters": {
+          "folder-a": "inputs/orders",
+          "folder-b": "inputs/receipts",
+          "max-depth": "0",
+          "separate-destination": "true"
+        }
+      },
+      {
+        "kind": "output",
+        "x": 275,
+        "y": 190,
+        "parameters": {},
+        "port": {
+          "id": "missing-receipts",
+          "label": "Missing Receipts",
+          "type": "Files"
+        }
+      },
+      {
+        "kind": "output",
+        "x": 275,
+        "y": 380,
+        "parameters": {},
+        "port": {
+          "id": "unexpected-receipts",
+          "label": "Unexpected Receipts",
+          "type": "Files"
+        }
+      },
+      {
+        "kind": "for-each-in",
+        "x": 275,
+        "y": 0,
+        "parameters": {
+          "type": "Files"
+        },
+        "loopId": "e3b9a972-e18e-4d22-b11b-c13c9b0bf363"
+      },
+      {
+        "kind": "for-each-metadata",
+        "x": 275,
+        "y": 570,
+        "parameters": {},
+        "loopId": "e3b9a972-e18e-4d22-b11b-c13c9b0bf363"
+      },
+      {
+        "kind": "set-attribute",
+        "x": 550,
+        "y": 0,
+        "parameters": {
+          "attribute": "ReceiptName",
+          "type": "String",
+          "value": ""
+        }
+      },
+      {
+        "kind": "run-tool",
+        "x": 825,
+        "y": 0,
+        "parameters": {
+          "expression": "findstr.exe /L /B \"/C:status=confirmed;\" {FilesIn}",
+          "batch": "false",
+          "use-shell": "false",
+          "output-kind": "original"
+        }
+      },
+      {
+        "kind": "for-each-out",
+        "x": 1100,
+        "y": 0,
+        "parameters": {
+          "type": "Files",
+          "mode": "Collect"
+        },
+        "loopId": "e3b9a972-e18e-4d22-b11b-c13c9b0bf363"
+      },
+      {
+        "kind": "on-failure",
+        "x": 1375,
+        "y": 190,
+        "parameters": {}
+      },
+      {
+        "kind": "output",
+        "x": 1375,
+        "y": 0,
+        "parameters": {},
+        "port": {
+          "id": "confirmed",
+          "label": "Confirmed Receipts",
+          "type": "Files"
+        }
+      },
+      {
+        "kind": "read-attribute",
+        "x": 1375,
+        "y": 570,
+        "parameters": {
+          "attribute": "ReceiptName",
+          "type": "String"
+        }
+      },
+      {
+        "kind": "output",
+        "x": 1650,
+        "y": 570,
+        "parameters": {},
+        "port": {
+          "id": "confirmed-names",
+          "label": "Confirmed Receipt Names",
+          "type": "String"
+        }
+      },
+      {
+        "kind": "output",
+        "x": 1650,
+        "y": 190,
+        "parameters": {},
+        "port": {
+          "id": "check-failures",
+          "label": "Receipt Check Failures",
+          "type": "Files"
+        }
+      },
+      {
+        "kind": "output",
+        "x": 1650,
+        "y": 380,
+        "parameters": {},
+        "port": {
+          "id": "check-failure-count",
+          "label": "Receipt Check Failure Count",
+          "type": "Number"
+        }
+      }
+    ],
+    "links": [
+      {
+        "from": 0,
+        "to": 1,
+        "source": "only-a",
+        "target": "port"
+      },
+      {
+        "from": 0,
+        "to": 2,
+        "source": "only-b",
+        "target": "port"
+      },
+      {
+        "from": 0,
+        "to": 3,
+        "source": "common-b",
+        "target": "items"
+      },
+      {
+        "from": 3,
+        "to": 5,
+        "source": "item",
+        "target": "files"
+      },
+      {
+        "from": 4,
+        "to": 5,
+        "source": "name",
+        "target": "value"
+      },
+      {
+        "from": 5,
+        "to": 6,
+        "source": "files",
+        "target": "files"
+      },
+      {
+        "from": 6,
+        "to": 7,
+        "source": "files",
+        "target": "result"
+      },
+      {
+        "from": 7,
+        "to": 8,
+        "source": "failures",
+        "target": "failures"
+      },
+      {
+        "from": 7,
+        "to": 9,
+        "source": "result",
+        "target": "port"
+      },
+      {
+        "from": 7,
+        "to": 10,
+        "source": "result",
+        "target": "files"
+      },
+      {
+        "from": 10,
+        "to": 11,
+        "source": "attribute",
+        "target": "port"
+      },
+      {
+        "from": 8,
+        "to": 12,
+        "source": "files",
+        "target": "port"
+      },
+      {
+        "from": 8,
+        "to": 13,
+        "source": "count",
+        "target": "port"
+      }
+    ]
+  }
+}

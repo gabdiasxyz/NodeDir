@@ -1,0 +1,468 @@
+/*
+Build numbered inspection waves for a workshop
+The coordinator assigns a contiguous range of ticket numbers to each wave.
+Run a counted loop inside a subnet to calculate each inclusive range and
+append its CSV row to the prior iteration's rows.
+
+Run from this folder: nodedir run inspection-waves.ndir
+Example override: nodedir run inspection-waves.ndir --param wave-count=2 --param first-ticket=401 --param wave-size=10
+Prerequisites: NodeDir CLI; no fixture files or external tools. Use a
+positive integer wave count, first ticket number, and wave size.
+Run each command on a fresh copy or move the existing CSV out first; the
+workflow does not overwrite out/inspection-waves.csv.
+Outputs: Inspection Schedule and out/inspection-waves.csv. Default ranges:
+100-124, 125-149, and 150-174. The override gives 401-410 and 411-420.
+*/
+{
+  "version": 4,
+  "options": {
+    "autosave": false,
+    "automaticPreview": true,
+    "fitOnOpen": true,
+    "automaticallyClearTerminal": true
+  },
+  "graph": {
+    "nodes": [
+      {
+        "kind": "input",
+        "x": 0,
+        "y": 0,
+        "parameters": {
+          "set-default": "true",
+          "default-value": "3"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "wave-count",
+          "label": "Wave Count",
+          "type": "Number"
+        }
+      },
+      {
+        "kind": "input",
+        "x": 0,
+        "y": 190,
+        "parameters": {
+          "set-default": "true",
+          "default-value": "100"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "first-ticket",
+          "label": "First Ticket",
+          "type": "Number"
+        }
+      },
+      {
+        "kind": "input",
+        "x": 0,
+        "y": 380,
+        "parameters": {
+          "set-default": "true",
+          "default-value": "25"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "wave-size",
+          "label": "Wave Size",
+          "type": "Number"
+        }
+      },
+      {
+        "kind": "subnet",
+        "x": 275,
+        "y": 0,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "name": "Build inspection waves",
+        "network": {
+          "nodes": [
+            {
+              "kind": "input",
+              "x": 0,
+              "y": 0,
+              "parameters": {
+                "set-default": "false",
+                "default-value": ""
+              },
+              "variableType": "String",
+              "encodedFolderPath": false,
+              "port": {
+                "id": "count",
+                "label": "Count",
+                "type": "Number"
+              }
+            },
+            {
+              "kind": "input",
+              "x": 0,
+              "y": 190,
+              "parameters": {
+                "set-default": "false",
+                "default-value": ""
+              },
+              "variableType": "String",
+              "encodedFolderPath": false,
+              "port": {
+                "id": "first",
+                "label": "First Ticket",
+                "type": "Number"
+              }
+            },
+            {
+              "kind": "input",
+              "x": 0,
+              "y": 380,
+              "parameters": {
+                "set-default": "false",
+                "default-value": ""
+              },
+              "variableType": "String",
+              "encodedFolderPath": false,
+              "port": {
+                "id": "size",
+                "label": "Tickets per Wave",
+                "type": "Number"
+              }
+            },
+            {
+              "kind": "for-loop-in",
+              "x": 275,
+              "y": 0,
+              "parameters": {
+                "value": "",
+                "iterations": "1"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false,
+              "loopId": "d130aca5-15f3-4bee-a891-07c4a1942130"
+            },
+            {
+              "kind": "for-loop-metadata",
+              "x": 257,
+              "y": 544,
+              "parameters": {},
+              "variableType": "String",
+              "encodedFolderPath": false,
+              "loopId": "d130aca5-15f3-4bee-a891-07c4a1942130"
+            },
+            {
+              "kind": "add",
+              "x": 571,
+              "y": 134,
+              "parameters": {
+                "value": "0",
+                "right": "1"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "multiply",
+              "x": 559,
+              "y": 613,
+              "parameters": {
+                "value": "0",
+                "right": "0"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "add",
+              "x": 834,
+              "y": 366,
+              "parameters": {
+                "value": "0",
+                "right": "0"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "add",
+              "x": 1094,
+              "y": 508,
+              "parameters": {
+                "value": "0",
+                "right": "0"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "subtract",
+              "x": 1369,
+              "y": 483,
+              "parameters": {
+                "value": "0",
+                "right": "1"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "build-string",
+              "x": 1650,
+              "y": 190,
+              "parameters": {
+                "input-a": "0",
+                "input-a-type": "Number",
+                "input-b": "0",
+                "input-b-type": "Number",
+                "input-c": "0",
+                "input-c-type": "Number",
+                "value": "{InputA},{InputB},{InputC}\n"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "concat",
+              "x": 1925,
+              "y": 0,
+              "parameters": {
+                "value": "",
+                "right": ""
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "for-loop-out",
+              "x": 2200,
+              "y": 0,
+              "parameters": {},
+              "variableType": "String",
+              "encodedFolderPath": false,
+              "loopId": "d130aca5-15f3-4bee-a891-07c4a1942130"
+            },
+            {
+              "kind": "output",
+              "x": 2475,
+              "y": 0,
+              "parameters": {},
+              "variableType": "String",
+              "encodedFolderPath": false,
+              "port": {
+                "id": "rows",
+                "label": "CSV Data Rows",
+                "type": "String"
+              }
+            }
+          ],
+          "links": [
+            {
+              "source": "port",
+              "target": "iterations",
+              "from": 0,
+              "to": 3
+            },
+            {
+              "source": "index",
+              "target": "value",
+              "from": 4,
+              "to": 5
+            },
+            {
+              "source": "index",
+              "target": "value",
+              "from": 4,
+              "to": 6
+            },
+            {
+              "source": "port",
+              "target": "right",
+              "from": 2,
+              "to": 6
+            },
+            {
+              "source": "value",
+              "target": "value",
+              "from": 6,
+              "to": 7
+            },
+            {
+              "source": "port",
+              "target": "right",
+              "from": 1,
+              "to": 7
+            },
+            {
+              "source": "value",
+              "target": "value",
+              "from": 7,
+              "to": 8
+            },
+            {
+              "source": "port",
+              "target": "right",
+              "from": 2,
+              "to": 8
+            },
+            {
+              "source": "value",
+              "target": "value",
+              "from": 8,
+              "to": 9
+            },
+            {
+              "source": "value",
+              "target": "input-a",
+              "from": 5,
+              "to": 10
+            },
+            {
+              "source": "value",
+              "target": "input-b",
+              "from": 7,
+              "to": 10
+            },
+            {
+              "source": "value",
+              "target": "input-c",
+              "from": 9,
+              "to": 10
+            },
+            {
+              "source": "previous",
+              "target": "value",
+              "from": 3,
+              "to": 11
+            },
+            {
+              "source": "value",
+              "target": "right",
+              "from": 10,
+              "to": 11
+            },
+            {
+              "source": "value",
+              "target": "result",
+              "from": 11,
+              "to": 12
+            },
+            {
+              "source": "result",
+              "target": "port",
+              "from": 12,
+              "to": 13
+            }
+          ]
+        }
+      },
+      {
+        "kind": "build-string",
+        "x": 550,
+        "y": 0,
+        "parameters": {
+          "input-a": "",
+          "input-a-type": "String",
+          "value": "wave,first_ticket,last_ticket\n{InputA}"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "create-folder",
+        "x": 275,
+        "y": 380,
+        "parameters": {
+          "value": "out"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "build-path",
+        "x": 550,
+        "y": 380,
+        "parameters": {
+          "base": ".",
+          "relative": "inspection-waves.csv"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "write-text-file",
+        "x": 825,
+        "y": 0,
+        "parameters": {
+          "value": "out/inspection-waves.csv",
+          "contents": ""
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "output",
+        "x": 1100,
+        "y": 0,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "schedule",
+          "label": "Inspection Schedule",
+          "type": "Files"
+        }
+      }
+    ],
+    "links": [
+      {
+        "source": "port",
+        "target": "count",
+        "from": 0,
+        "to": 3
+      },
+      {
+        "source": "port",
+        "target": "first",
+        "from": 1,
+        "to": 3
+      },
+      {
+        "source": "port",
+        "target": "size",
+        "from": 2,
+        "to": 3
+      },
+      {
+        "source": "rows",
+        "target": "input-a",
+        "from": 3,
+        "to": 4
+      },
+      {
+        "source": "value",
+        "target": "base",
+        "from": 5,
+        "to": 6
+      },
+      {
+        "source": "value",
+        "target": "value",
+        "from": 6,
+        "to": 7
+      },
+      {
+        "source": "value",
+        "target": "contents",
+        "from": 4,
+        "to": 7
+      },
+      {
+        "source": "files",
+        "target": "port",
+        "from": 7,
+        "to": 8
+      }
+    ]
+  },
+  "subnetExport": false
+}

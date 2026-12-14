@@ -1,0 +1,143 @@
+/*
+Sort a mixed team inbox into separate text and table folders without moving the originals.
+Input: inbox/ contains two text notes, two CSV tables, and a JSON manifest.
+Output: sorted/text/ gets .txt files (including .TXT); sorted/tables/ gets .csv files.
+The manifest stays in the inbox. Re-running skips destination files that already exist.
+Dependencies: NodeDir CLI only; no flags required.
+
+Run from this folder: nodedir run sort-inbox.ndir
+*/
+{
+  "version": 4,
+  "options": {
+    "autosave": false,
+    "automaticPreview": true,
+    "fitOnOpen": true,
+    "automaticallyClearTerminal": true
+  },
+  "graph": {
+    "nodes": [
+      {
+        "kind": "goto",
+        "x": 0,
+        "y": 0,
+        "parameters": {
+          "value": "inbox"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "filter-by-extension",
+        "x": 270,
+        "y": 0,
+        "parameters": {
+          "value": ".txt"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "copy",
+        "x": 540,
+        "y": 0,
+        "parameters": {
+          "value": "sorted/text",
+          "preserve-relative-paths": "false",
+          "rename-on-collision": "false",
+          "require-writable-source": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "output",
+        "x": 810,
+        "y": 0,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "copied-text-notes",
+          "label": "Copied Text Notes",
+          "type": "Files"
+        }
+      },
+      {
+        "kind": "filter-by-extension",
+        "x": 263,
+        "y": 323,
+        "parameters": {
+          "value": ".csv"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "copy",
+        "x": 526,
+        "y": 325,
+        "parameters": {
+          "value": "sorted/tables",
+          "preserve-relative-paths": "false",
+          "rename-on-collision": "false",
+          "require-writable-source": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "output",
+        "x": 806,
+        "y": 324,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "copied-tables",
+          "label": "Copied Tables",
+          "type": "Files"
+        }
+      }
+    ],
+    "links": [
+      {
+        "source": "files",
+        "target": "files",
+        "from": 0,
+        "to": 1
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 1,
+        "to": 2
+      },
+      {
+        "source": "files",
+        "target": "port",
+        "from": 2,
+        "to": 3
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 0,
+        "to": 4
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 4,
+        "to": 5
+      },
+      {
+        "source": "files",
+        "target": "port",
+        "from": 5,
+        "to": 6
+      }
+    ]
+  },
+  "subnetExport": false
+}

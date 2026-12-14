@@ -1,0 +1,10 @@
+{
+  "product": "Stoneware Mug",
+  "vendorSku": "[NOVA_219]",
+  "approved": true,
+  "priority": 0,
+  "delivery": {
+    "sku": null,
+    "priority": null
+  }
+}

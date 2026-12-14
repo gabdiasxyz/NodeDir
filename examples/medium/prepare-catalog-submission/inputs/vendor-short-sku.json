@@ -1,0 +1,10 @@
+{
+  "product": "Cloth Bag",
+  "vendorSku": "[ACME_8]",
+  "approved": true,
+  "priority": 30,
+  "delivery": {
+    "sku": null,
+    "priority": null
+  }
+}

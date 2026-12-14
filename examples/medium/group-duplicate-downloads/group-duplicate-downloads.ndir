@@ -1,0 +1,27 @@
+/*
+Find byte-identical downloads whose names differ, for manual cleanup later.
+Input: downloads/ has two copies of an agenda and one unrelated note.
+Output: terminal lists SHA-256 groups: members of a group share identical bytes;
+a group of one is unique within this folder. No files are created or changed.
+Dependencies: NodeDir CLI only; no flags required.
+
+Run from this folder: nodedir run group-duplicate-downloads.ndir
+*/
+{
+  "version": 4,
+  "subnetExport": false,
+  "options": {},
+  "graph": {
+    "nodes": [
+      {"kind": "goto","x": 0,"y": 0,"parameters": {"value": "downloads"}},
+      {"kind": "hash-files","x": 270,"y": 0,"parameters": {}},
+      {"kind": "group-by-attribute","x": 540,"y": 0,"parameters": {"attribute": "Hash"}},
+      {"kind": "output","x": 810,"y": 0,"parameters": {},"port": {"id": "identical-downloads","label": "Identical Downloads","type": "FileGroups"}}
+    ],
+    "links": [
+      {"from": 0,"to": 1,"source": "files","target": "files"},
+      {"from": 1,"to": 2,"source": "files","target": "files"},
+      {"from": 2,"to": 3,"source": "groups","target": "port"}
+    ]
+  }
+}

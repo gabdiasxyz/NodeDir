@@ -1,0 +1,454 @@
+/*
+Create a lightweight video for review
+Make a smaller H.264 MP4 from a short test clip, save a frame as a poster
+image, and check whether the resulting video is wide enough for review.
+
+Prerequisites: NodeDir, FFmpeg with libx264 and PNG support, and ffprobe with
+`-o` support, both programs on PATH. Keep test-pattern.mp4 next to the project.
+Run from this case folder:
+  nodedir run create-review-video.ndir --allow-run-tool
+  nodedir run create-review-video.ndir --allow-run-tool --param minimum-width=640
+
+FFmpeg creates out/review.mp4 and out/poster.png. FFprobe writes
+out/review-probe.json. NodeDir validates the probe structure and reports the
+codec and width. The 320×180 video is routed to Ready for Review at the default
+320 px minimum, or Needs Review at 640 px. Both runs still create the same
+three artifacts. Run each command in a fresh copy without generated outputs;
+the source clip is never changed.
+*/
+{
+  "version": 4,
+  "options": {
+    "autosave": false,
+    "automaticPreview": true,
+    "fitOnOpen": true,
+    "automaticallyClearTerminal": true
+  },
+  "graph": {
+    "nodes": [
+      {
+        "kind": "select-files",
+        "x": 0,
+        "y": 0,
+        "parameters": {
+          "value": "test-pattern.mp4"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "create-folder",
+        "x": 0,
+        "y": 430,
+        "parameters": {
+          "value": "out"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "build-path",
+        "x": 288,
+        "y": 173,
+        "parameters": {
+          "base": ".",
+          "relative": "review.mp4"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "run-tool",
+        "x": 570,
+        "y": 0,
+        "parameters": {
+          "expression": "ffmpeg -hide_banner -loglevel error -nostdin -n -i {FilesIn} -map 0:v:0 -vf scale=320:180 -an -c:v libx264 -pix_fmt yuv420p -movflags \u002Bfaststart {StagedOutput}",
+          "use-shell": "false",
+          "output-kind": "file",
+          "output-path": "",
+          "batch": "false",
+          "relative-staged-output": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "build-path",
+        "x": 570,
+        "y": 430,
+        "parameters": {
+          "base": ".",
+          "relative": "poster.png"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "run-tool",
+        "x": 871,
+        "y": 140,
+        "parameters": {
+          "expression": "ffmpeg -hide_banner -loglevel error -nostdin -n -ss 0.5 -i {FilesIn} -frames:v 1 -update 1 {StagedOutput}",
+          "use-shell": "false",
+          "output-kind": "file",
+          "output-path": "",
+          "batch": "false",
+          "relative-staged-output": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "build-path",
+        "x": 570,
+        "y": 645,
+        "parameters": {
+          "base": ".",
+          "relative": "review-probe.json"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "run-tool",
+        "x": 855,
+        "y": 860,
+        "parameters": {
+          "expression": "ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height:format=duration -of json -o {StagedOutput} {FilesIn}",
+          "use-shell": "false",
+          "output-kind": "file",
+          "output-path": "",
+          "batch": "false",
+          "relative-staged-output": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "validate-json",
+        "x": 1140,
+        "y": 860,
+        "parameters": {
+          "schema": "{\u0022type\u0022:\u0022object\u0022,\u0022required\u0022:[\u0022streams\u0022,\u0022format\u0022],\u0022properties\u0022:{\u0022streams\u0022:{\u0022type\u0022:\u0022array\u0022,\u0022minItems\u0022:1,\u0022items\u0022:{\u0022type\u0022:\u0022object\u0022,\u0022required\u0022:[\u0022codec_name\u0022,\u0022width\u0022,\u0022height\u0022]}},\u0022format\u0022:{\u0022type\u0022:\u0022object\u0022,\u0022required\u0022:[\u0022duration\u0022]}}}",
+          "source-attribute": ""
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "extract-json-field",
+        "x": 1425,
+        "y": 860,
+        "parameters": {
+          "field": "/streams/0/width",
+          "attribute": "Width",
+          "type": "Number",
+          "source-attribute": ""
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "extract-json-field",
+        "x": 1425,
+        "y": 1290,
+        "parameters": {
+          "field": "/streams/0/codec_name",
+          "attribute": "Codec",
+          "type": "String",
+          "source-attribute": ""
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "input",
+        "x": 1710,
+        "y": 1075,
+        "parameters": {
+          "set-default": "true",
+          "default-value": "320"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "minimum-width",
+          "label": "Minimum width",
+          "type": "Number"
+        }
+      },
+      {
+        "kind": "attribute-to-value",
+        "x": 1710,
+        "y": 860,
+        "parameters": {
+          "index": "0"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "compare",
+        "x": 1995,
+        "y": 860,
+        "parameters": {
+          "type": "Number",
+          "value": "0",
+          "right": "0",
+          "condition": "InputA \u003E= InputB"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "branch",
+        "x": 2280,
+        "y": 430,
+        "parameters": {
+          "type": "Files",
+          "condition": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "output",
+        "x": 1143,
+        "y": 236,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "poster",
+          "label": "Poster",
+          "type": "Files"
+        }
+      },
+      {
+        "kind": "output",
+        "x": 1140,
+        "y": 430,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "probe",
+          "label": "Probe JSON",
+          "type": "Files"
+        }
+      },
+      {
+        "kind": "output",
+        "x": 1710,
+        "y": 1290,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "codec",
+          "label": "Video Codec",
+          "type": "String"
+        }
+      },
+      {
+        "kind": "output",
+        "x": 1995,
+        "y": 645,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "frame-width",
+          "label": "Frame Width",
+          "type": "Number"
+        }
+      },
+      {
+        "kind": "output",
+        "x": 2280,
+        "y": 860,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "width-ok",
+          "label": "Width Meets Minimum",
+          "type": "Boolean"
+        }
+      },
+      {
+        "kind": "output",
+        "x": 2565,
+        "y": 215,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "ready",
+          "label": "Ready for Review",
+          "type": "Files"
+        }
+      },
+      {
+        "kind": "output",
+        "x": 2565,
+        "y": 645,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "too-narrow",
+          "label": "Needs Review",
+          "type": "Files"
+        }
+      }
+    ],
+    "links": [
+      {
+        "source": "value",
+        "target": "base",
+        "from": 1,
+        "to": 2
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 0,
+        "to": 3
+      },
+      {
+        "source": "value",
+        "target": "output-path",
+        "from": 2,
+        "to": 3
+      },
+      {
+        "source": "value",
+        "target": "base",
+        "from": 1,
+        "to": 4
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 3,
+        "to": 5
+      },
+      {
+        "source": "value",
+        "target": "output-path",
+        "from": 4,
+        "to": 5
+      },
+      {
+        "source": "value",
+        "target": "base",
+        "from": 1,
+        "to": 6
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 3,
+        "to": 7
+      },
+      {
+        "source": "value",
+        "target": "output-path",
+        "from": 6,
+        "to": 7
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 7,
+        "to": 8
+      },
+      {
+        "source": "valid",
+        "target": "files",
+        "from": 8,
+        "to": 9
+      },
+      {
+        "source": "valid",
+        "target": "files",
+        "from": 8,
+        "to": 10
+      },
+      {
+        "source": "attribute",
+        "target": "input",
+        "from": 9,
+        "to": 12
+      },
+      {
+        "source": "value",
+        "target": "value",
+        "from": 12,
+        "to": 13
+      },
+      {
+        "source": "port",
+        "target": "right",
+        "from": 11,
+        "to": 13
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 3,
+        "to": 14
+      },
+      {
+        "source": "value",
+        "target": "condition",
+        "from": 13,
+        "to": 14
+      },
+      {
+        "source": "files",
+        "target": "port",
+        "from": 5,
+        "to": 15
+      },
+      {
+        "source": "files",
+        "target": "port",
+        "from": 7,
+        "to": 16
+      },
+      {
+        "source": "attribute",
+        "target": "port",
+        "from": 10,
+        "to": 17
+      },
+      {
+        "source": "value",
+        "target": "port",
+        "from": 12,
+        "to": 18
+      },
+      {
+        "source": "value",
+        "target": "port",
+        "from": 13,
+        "to": 19
+      },
+      {
+        "source": "true",
+        "target": "port",
+        "from": 14,
+        "to": 20
+      },
+      {
+        "source": "false",
+        "target": "port",
+        "from": 14,
+        "to": 21
+      }
+    ]
+  },
+  "subnetExport": false
+}

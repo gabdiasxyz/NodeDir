@@ -1,0 +1,476 @@
+/*
+Audio ingest: prepare two synthetic stereo test recordings for a local
+speech pipeline that needs mono, 16 kHz, signed 16-bit PCM WAVs. The supplied
+clips contain tones, not speech; no transcription or network access is used.
+
+Prerequisites: NodeDir, FFmpeg and ffprobe with `-o` support on PATH. Keep the
+recordings/ folder next to the project. Run from this case folder:
+  nodedir run audio-ingest.ndir --allow-run-tool
+
+FFmpeg converts the recordings in filename order. FFprobe measures the new
+files; NodeDir routes mismatched probe reports to Nonconforming Probes and
+adds up durations only for clips that are mono and 16 kHz. Outputs:
+out/clip-01.wav, out/clip-02.wav, out/probe-01.json, out/probe-02.json and
+out/ingest.txt. With the supplied fixtures the report shows 2 files and 1.25 s.
+Run in a fresh case copy with no generated outputs. The recordings are unchanged.
+*/
+{
+  "version": 4,
+  "options": {
+    "autosave": false,
+    "automaticPreview": true,
+    "fitOnOpen": true,
+    "automaticallyClearTerminal": true
+  },
+  "graph": {
+    "nodes": [
+      {
+        "kind": "select-files",
+        "x": 0,
+        "y": 0,
+        "parameters": {
+          "value": "recordings/clip-02.wav\nrecordings/clip-01.wav"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "sort",
+        "x": 276,
+        "y": -4,
+        "parameters": {
+          "value": "System.FileName",
+          "descending": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "read-property",
+        "x": 546,
+        "y": -2,
+        "parameters": {
+          "value": "System.FileName",
+          "attribute": "ClipName",
+          "type": "String",
+          "raw-path": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "create-folder",
+        "x": 579,
+        "y": 601,
+        "parameters": {
+          "value": "out"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "build-string",
+        "x": 855,
+        "y": 215,
+        "parameters": {
+          "input-a": "",
+          "input-a-type": "String",
+          "input-b": "",
+          "input-b-type": "String",
+          "value": "{InputA}/{InputB}"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "run-tool",
+        "x": 1140,
+        "y": 0,
+        "parameters": {
+          "expression": "ffmpeg -hide_banner -loglevel error -nostdin -n -i {FilesIn} -map 0:a:0 -ac 1 -ar 16000 -c:a pcm_s16le {StagedOutput}",
+          "use-shell": "false",
+          "output-kind": "file",
+          "output-path": "",
+          "batch": "false",
+          "relative-staged-output": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "read-property",
+        "x": 1425,
+        "y": 0,
+        "parameters": {
+          "value": "System.FileName",
+          "attribute": "ClipName",
+          "type": "String",
+          "raw-path": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "regex",
+        "x": 1713,
+        "y": 75,
+        "parameters": {
+          "value": "",
+          "pattern": "clip-(?\u003Cid\u003E[0-9]\u002B)\\.wav$",
+          "group": "id"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "build-string",
+        "x": 1991,
+        "y": 260,
+        "parameters": {
+          "input-a": "",
+          "input-a-type": "String",
+          "input-b": "",
+          "input-b-type": "String",
+          "value": "{InputA}/probe-{InputB}.json"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "run-tool",
+        "x": 2280,
+        "y": 0,
+        "parameters": {
+          "expression": "ffprobe -v error -select_streams a:0 -show_entries stream=channels,sample_rate:format=duration -of json -o {StagedOutput} {FilesIn}",
+          "use-shell": "false",
+          "output-kind": "file",
+          "output-path": "",
+          "batch": "false",
+          "relative-staged-output": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "extract-json-field",
+        "x": 2565,
+        "y": 0,
+        "parameters": {
+          "field": "/streams/0/sample_rate",
+          "attribute": "SampleRate",
+          "type": "String",
+          "source-attribute": ""
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "extract-json-field",
+        "x": 2850,
+        "y": 0,
+        "parameters": {
+          "field": "/streams/0/channels",
+          "attribute": "Channels",
+          "type": "Number",
+          "source-attribute": ""
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "split",
+        "x": 3135,
+        "y": 0,
+        "parameters": {
+          "value": "[SampleRate] = \u002716000\u0027 and [Channels] = 1"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "extract-json-field",
+        "x": 3444,
+        "y": -8,
+        "parameters": {
+          "field": "/format/duration",
+          "attribute": "Seconds",
+          "type": "String",
+          "source-attribute": ""
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "convert",
+        "x": 3719,
+        "y": -4,
+        "parameters": {
+          "input-type": "String",
+          "output-type": "Number",
+          "value": ""
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "aggregate",
+        "x": 3992,
+        "y": -8,
+        "parameters": {
+          "value": "0",
+          "operation": "0"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "count-files",
+        "x": 3449,
+        "y": 364,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "build-string",
+        "x": 4259,
+        "y": 124,
+        "parameters": {
+          "input-a": "0",
+          "input-a-type": "Number",
+          "input-b": "0",
+          "input-b-type": "Number",
+          "value": "Files: {InputA}\nTotal audio: {InputB} s\n"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "build-path",
+        "x": 4250,
+        "y": 513,
+        "parameters": {
+          "base": ".",
+          "relative": "ingest.txt"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "write-text-file",
+        "x": 4537,
+        "y": 256,
+        "parameters": {
+          "value": "",
+          "contents": ""
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "output",
+        "x": 1418,
+        "y": 494,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "clips",
+          "label": "Normalized Clips",
+          "type": "Files"
+        }
+      },
+      {
+        "kind": "output",
+        "x": 3455,
+        "y": -235,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "invalid",
+          "label": "Nonconforming Probes",
+          "type": "Files"
+        }
+      },
+      {
+        "kind": "output",
+        "x": 4809,
+        "y": 251,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "manifest",
+          "label": "Ingest Summary",
+          "type": "Files"
+        }
+      }
+    ],
+    "links": [
+      {
+        "source": "files",
+        "target": "files",
+        "from": 0,
+        "to": 1
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 1,
+        "to": 2
+      },
+      {
+        "source": "value",
+        "target": "input-a",
+        "from": 3,
+        "to": 4
+      },
+      {
+        "source": "attribute",
+        "target": "input-b",
+        "from": 2,
+        "to": 4
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 2,
+        "to": 5
+      },
+      {
+        "source": "value",
+        "target": "output-path",
+        "from": 4,
+        "to": 5
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 5,
+        "to": 6
+      },
+      {
+        "source": "attribute",
+        "target": "value",
+        "from": 6,
+        "to": 7
+      },
+      {
+        "source": "value",
+        "target": "input-a",
+        "from": 3,
+        "to": 8
+      },
+      {
+        "source": "value",
+        "target": "input-b",
+        "from": 7,
+        "to": 8
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 6,
+        "to": 9
+      },
+      {
+        "source": "value",
+        "target": "output-path",
+        "from": 8,
+        "to": 9
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 9,
+        "to": 10
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 10,
+        "to": 11
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 11,
+        "to": 12
+      },
+      {
+        "source": "matched",
+        "target": "files",
+        "from": 12,
+        "to": 13
+      },
+      {
+        "source": "attribute",
+        "target": "value",
+        "from": 13,
+        "to": 14
+      },
+      {
+        "source": "value",
+        "target": "value",
+        "from": 14,
+        "to": 15
+      },
+      {
+        "source": "matched",
+        "target": "files",
+        "from": 12,
+        "to": 16
+      },
+      {
+        "source": "value",
+        "target": "input-a",
+        "from": 16,
+        "to": 17
+      },
+      {
+        "source": "value",
+        "target": "input-b",
+        "from": 15,
+        "to": 17
+      },
+      {
+        "source": "value",
+        "target": "base",
+        "from": 3,
+        "to": 18
+      },
+      {
+        "source": "value",
+        "target": "contents",
+        "from": 17,
+        "to": 19
+      },
+      {
+        "source": "value",
+        "target": "value",
+        "from": 18,
+        "to": 19
+      },
+      {
+        "source": "files",
+        "target": "port",
+        "from": 5,
+        "to": 20
+      },
+      {
+        "source": "unmatched",
+        "target": "port",
+        "from": 12,
+        "to": 21
+      },
+      {
+        "source": "files",
+        "target": "port",
+        "from": 19,
+        "to": 22
+      }
+    ]
+  },
+  "subnetExport": false
+}

@@ -1,0 +1,472 @@
+/*
+Gate production asset batches before release
+Validate local JSON sidecars one batch at a time. A batch is approved only
+if every sidecar is valid and approved, and the batch reaches the minimum
+asset count. Release ops receives both successful and rejected groups.
+
+Run from this folder: nodedir run release-asset-gate.ndir
+Stricter gate: nodedir run release-asset-gate.ndir --param min-assets=3
+Prerequisites: NodeDir CLI and the four shipped JSON sidecars. No external
+programs, output folder, or permissions are required.
+Outputs: Approved Batches, Rejected Batches, Sidecars in Rejected Batches,
+and a diagnostic naming each rejected batch. Icons pass by default; labels fail
+because one sidecar is unapproved. At minimum 3 both batches fail. An
+intentional rejection returns exit code 1. No files are written or moved.
+*/
+{
+  "version": 4,
+  "options": {
+    "autosave": false,
+    "automaticPreview": true,
+    "fitOnOpen": true,
+    "automaticallyClearTerminal": true
+  },
+  "graph": {
+    "nodes": [
+      {
+        "kind": "select-files",
+        "x": 0,
+        "y": 0,
+        "parameters": {
+          "value": "inputs/icons/search.json\ninputs/icons/close.json"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "select-files",
+        "x": 0,
+        "y": 190,
+        "parameters": {
+          "value": "inputs/labels/print.json\ninputs/labels/preview.json"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "group",
+        "x": 275,
+        "y": 0,
+        "parameters": {
+          "value": "icons"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "group",
+        "x": 275,
+        "y": 190,
+        "parameters": {
+          "value": "labels"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "group-set-operations",
+        "x": 550,
+        "y": 0,
+        "parameters": {
+          "operation": "0"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "input",
+        "x": 1157,
+        "y": 745,
+        "parameters": {
+          "set-default": "true",
+          "default-value": "2"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "min-assets",
+          "label": "Min Assets",
+          "type": "Number"
+        }
+      },
+      {
+        "kind": "for-each-in",
+        "x": 825,
+        "y": 0,
+        "parameters": {
+          "type": "File Groups"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "loopId": "1a5ef0db-cf39-4ec6-8ac5-de457452f01b"
+      },
+      {
+        "kind": "for-each-metadata",
+        "x": 1657,
+        "y": 796,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "loopId": "1a5ef0db-cf39-4ec6-8ac5-de457452f01b"
+      },
+      {
+        "kind": "validate-json",
+        "x": 1100,
+        "y": 190,
+        "parameters": {
+          "schema": "{\u0022type\u0022:\u0022object\u0022,\u0022required\u0022:[\u0022asset\u0022,\u0022revision\u0022,\u0022approved\u0022],\u0022properties\u0022:{\u0022asset\u0022:{\u0022type\u0022:\u0022string\u0022,\u0022minLength\u0022:1},\u0022revision\u0022:{\u0022type\u0022:\u0022integer\u0022,\u0022minimum\u0022:1},\u0022approved\u0022:{\u0022const\u0022:true}},\u0022additionalProperties\u0022:false}",
+          "source-attribute": ""
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "count-files",
+        "x": 1375,
+        "y": 190,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "count-files",
+        "x": 1373,
+        "y": 320,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "compare",
+        "x": 1650,
+        "y": 190,
+        "parameters": {
+          "type": "Number",
+          "value": "0",
+          "right": "0",
+          "condition": "InputA \u003E= InputB"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "compare",
+        "x": 1650,
+        "y": 380,
+        "parameters": {
+          "type": "Number",
+          "value": "0",
+          "right": "0",
+          "condition": "InputA == InputB"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "and",
+        "x": 1931,
+        "y": 229,
+        "parameters": {
+          "value": "false",
+          "right": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "branch",
+        "x": 2200,
+        "y": 0,
+        "parameters": {
+          "type": "File Groups",
+          "condition": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "build-string",
+        "x": 2200,
+        "y": 570,
+        "parameters": {
+          "input-a": "",
+          "input-a-type": "String",
+          "input-b": "0",
+          "input-b-type": "Number",
+          "input-c": "0",
+          "input-c-type": "Number",
+          "input-d": "0",
+          "input-d-type": "Number",
+          "value": "Batch {InputA}: {InputB} valid (minimum {InputC}); {InputD} schema-invalid."
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "throw-message",
+        "x": 2475,
+        "y": 380,
+        "parameters": {
+          "severity": "2",
+          "message": ""
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "for-each-out",
+        "x": 2475,
+        "y": 0,
+        "parameters": {
+          "type": "File Groups",
+          "mode": "Collect"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "loopId": "1a5ef0db-cf39-4ec6-8ac5-de457452f01b"
+      },
+      {
+        "kind": "group-set-operations",
+        "x": 2750,
+        "y": 380,
+        "parameters": {
+          "operation": "3"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "flatten-groups",
+        "x": 3025,
+        "y": 570,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "count-files",
+        "x": 3300,
+        "y": 570,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "output",
+        "x": 2750,
+        "y": 0,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "approved",
+          "label": "Approved Batches",
+          "type": "FileGroups"
+        }
+      },
+      {
+        "kind": "output",
+        "x": 3025,
+        "y": 190,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "rejected",
+          "label": "Rejected Batches",
+          "type": "FileGroups"
+        }
+      },
+      {
+        "kind": "output",
+        "x": 3575,
+        "y": 570,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "rejected-count",
+          "label": "Sidecars in Rejected Batches",
+          "type": "Number"
+        }
+      }
+    ],
+    "links": [
+      {
+        "source": "files",
+        "target": "files",
+        "from": 0,
+        "to": 2
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 1,
+        "to": 3
+      },
+      {
+        "source": "groups",
+        "target": "groups",
+        "from": 2,
+        "to": 4
+      },
+      {
+        "source": "groups",
+        "target": "groups-b",
+        "from": 3,
+        "to": 4
+      },
+      {
+        "source": "groups",
+        "target": "items",
+        "from": 4,
+        "to": 6
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 6,
+        "to": 8
+      },
+      {
+        "source": "valid",
+        "target": "files",
+        "from": 8,
+        "to": 9
+      },
+      {
+        "source": "invalid",
+        "target": "files",
+        "from": 8,
+        "to": 10
+      },
+      {
+        "source": "value",
+        "target": "value",
+        "from": 9,
+        "to": 11
+      },
+      {
+        "source": "port",
+        "target": "right",
+        "from": 5,
+        "to": 11
+      },
+      {
+        "source": "value",
+        "target": "value",
+        "from": 10,
+        "to": 12
+      },
+      {
+        "source": "value",
+        "target": "value",
+        "from": 11,
+        "to": 13
+      },
+      {
+        "source": "value",
+        "target": "right",
+        "from": 12,
+        "to": 13
+      },
+      {
+        "source": "item",
+        "target": "files",
+        "from": 6,
+        "to": 14
+      },
+      {
+        "source": "value",
+        "target": "condition",
+        "from": 13,
+        "to": 14
+      },
+      {
+        "source": "name",
+        "target": "input-a",
+        "from": 7,
+        "to": 15
+      },
+      {
+        "source": "value",
+        "target": "input-b",
+        "from": 9,
+        "to": 15
+      },
+      {
+        "source": "port",
+        "target": "input-c",
+        "from": 5,
+        "to": 15
+      },
+      {
+        "source": "value",
+        "target": "input-d",
+        "from": 10,
+        "to": 15
+      },
+      {
+        "source": "false",
+        "target": "input",
+        "from": 14,
+        "to": 16
+      },
+      {
+        "source": "value",
+        "target": "message",
+        "from": 15,
+        "to": 16
+      },
+      {
+        "source": "true",
+        "target": "result",
+        "from": 14,
+        "to": 17
+      },
+      {
+        "source": "groups",
+        "target": "groups",
+        "from": 4,
+        "to": 18
+      },
+      {
+        "source": "result",
+        "target": "groups-b",
+        "from": 17,
+        "to": 18
+      },
+      {
+        "source": "groups",
+        "target": "groups",
+        "from": 18,
+        "to": 19
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 19,
+        "to": 20
+      },
+      {
+        "source": "result",
+        "target": "port",
+        "from": 17,
+        "to": 21
+      },
+      {
+        "source": "groups",
+        "target": "port",
+        "from": 18,
+        "to": 22
+      },
+      {
+        "source": "value",
+        "target": "port",
+        "from": 20,
+        "to": 23
+      }
+    ]
+  },
+  "subnetExport": false
+}

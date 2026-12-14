@@ -153,9 +153,10 @@ public partial class MainWindow
 
     private static ProjectTab LoadProjectTab(string path, string fingerprint)
     {
-        var (graph, options) = ProjectFile.Load(path, out var subnetExport);
+        var (graph, options) = ProjectFile.Load(path, out var subnetExport, out var comments);
         return new ProjectTab(Path.GetFileNameWithoutExtension(path), graph)
-            { Path = path, SavedFingerprint = fingerprint, Options = options, IsSubnetExport = subnetExport, PreviewAuthorized = false };
+            { Path = path, SavedFingerprint = fingerprint, Options = options, IsSubnetExport = subnetExport,
+                Comments = comments, PreviewAuthorized = false };
     }
 
     // Keep the same file readable and stable while the project loader validates it by path.
@@ -207,6 +208,7 @@ public partial class MainWindow
         tab.Graph = loaded.Graph;
         tab.Options = loaded.Options;
         tab.IsSubnetExport = loaded.IsSubnetExport;
+        tab.Comments = loaded.Comments;
         tab.SavedFingerprint = loaded.SavedFingerprint;
         tab.OriginalMissing = false;
         tab.PreviewAuthorized = false;
@@ -301,7 +303,7 @@ public partial class MainWindow
                 }
                 working = Core.ProjectFile.Save(path, tab.Graph.CaptureData(), tab.Options, previousFolder,
                     preserveAlias: mode == Core.ProjectSaveMode.ReplaceExisting, subnetExport: tab.IsSubnetExport,
-                    mode, out var fingerprint);
+                    mode, out var fingerprint, tab.Comments);
                 tab.SavedFingerprint = fingerprint;
                 tab.OriginalMissing = false;
             });
@@ -619,6 +621,7 @@ public partial class MainWindow
         public string? SavedFingerprint { get; set; }
         public bool OriginalMissing { get; set; }
         public bool IsSubnetExport { get; set; }
+        public string? Comments { get; set; }
         public WorkflowGraph Graph { get; set; } = graph;
         public List<HistorySnapshot> Undo { get; } = [];
         public List<HistorySnapshot> Redo { get; } = [];

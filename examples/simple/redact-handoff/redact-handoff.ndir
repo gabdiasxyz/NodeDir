@@ -1,0 +1,31 @@
+/*
+Make a shareable copy of an order handoff by masking email addresses.
+Input: notes.txt contains synthetic addresses under the reserved .example domain.
+Output: handoff.txt, with each ordinary address replaced by [redacted].
+The regex is a practical mask for these notes, not a complete address validator.
+Dependencies: NodeDir CLI only; no flags required. The output must not already exist.
+
+Run from this folder: nodedir run redact-handoff.ndir
+*/
+{
+  "version": 4,
+  "subnetExport": false,
+  "options": {},
+  "graph": {
+    "nodes": [
+      {"kind": "select-files","x": 0,"y": 0,"parameters": {"value": "notes.txt"}},
+      {"kind": "read-text","x": 270,"y": 0,"parameters": {"attribute": "Text"}},
+      {"kind": "regex-replace","x": 540,"y": 0,"parameters": {"value": "","pattern": "(?i)\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}\\b","replacement": "[redacted]"}},
+      {"kind": "attribute-to-value","x": 810,"y": 0,"parameters": {"index": "0"}},
+      {"kind": "write-text-file","x": 1080,"y": 0,"parameters": {"value": "handoff.txt","contents": ""}},
+      {"kind": "output","x": 1350,"y": 0,"parameters": {},"port": {"id": "redacted-handoff","label": "Redacted Handoff","type": "Files"}}
+    ],
+    "links": [
+      {"from": 0,"to": 1,"source": "files","target": "files"},
+      {"from": 1,"to": 2,"source": "text","target": "value"},
+      {"from": 2,"to": 3,"source": "value","target": "input"},
+      {"from": 3,"to": 4,"source": "value","target": "contents"},
+      {"from": 4,"to": 5,"source": "files","target": "port"}
+    ]
+  }
+}

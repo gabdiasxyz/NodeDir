@@ -1,0 +1,578 @@
+/*
+Review an incoming warehouse ZIP and publish its dispatch note for local review.
+
+Input: inputs/delivery.zip is a synthetic delivery containing review-note.txt,
+delivery-details.csv and intake-preview.tmp (the exporter's disposable tally).
+Use a fresh local scratch copy of this entire case. Do not point Watch Folder
+at personal files or a shared inbox. This sample uses fixed member names and
+non-overwriting destinations; run each trial in a separate fresh copy.
+
+Watch Folder waits for new arrivals in work/inbox. It ignores files present at
+startup and edits to existing arrivals. Unzip stages the archive members in
+work/staged and leaves the incoming ZIP intact. Queue 10 publishes only the
+root-level review-note.txt to work/handoff. Queue 20 handles only the exact
+root-level intake-preview.tmp from this extraction, not other .tmp files or
+anything from a folder scan. The staged note and details CSV are retained.
+
+Options (all local; no tools, recipients, or admin access):
+- Clean Staging (clean-staging=false): set true to permanently remove the staged
+  tally only if this batch actually published a note. A preexisting handoff note
+  does not count. Neither the input ZIP nor other staged files are removed.
+- Open Review (open-review=false): set true to open the newly published note,
+  only if Check Application finds the configured executable and you approve it.
+  Approval and the Boolean are separate; the default does not open anything.
+- Viewer Application (viewer-application): absolute path to your trusted local
+  text viewer. The saved path is the standard C:/Windows/System32/notepad.exe.
+  If your installation differs, supply its verified path. The check only tests
+  availability; it does not grant permission or guarantee the viewer starts.
+
+CLI (Windows PowerShell, from the fresh copy; NodeDir CLI on PATH):
+  New-Item -ItemType Directory -Path .\work\inbox -Force | Out-Null
+  Copy-Item .\inputs\delivery.zip .\work\delivery.zip
+  nodedir is-valid review-incoming-archives.ndir
+  nodedir run review-incoming-archives.ndir --allow-open-with
+Wait for Watching. The CLI requires --allow-open-with for the declared node
+before it starts Watch, even with Open Review off. In another PowerShell in
+this same case folder, deliver the complete ZIP with a same-volume move:
+  Move-Item .\work\delivery.zip .\work\inbox\delivery.zip
+Expect three extracted members, one copied note and a retained staging tally.
+Inspect work/handoff/review-note.txt. Run keeps waiting; stop it with Ctrl+C.
+For a separate fresh trial, replace the run command with either of these, and
+use the same setup and delivery steps:
+  nodedir run review-incoming-archives.ndir --allow-open-with --param clean-staging=true
+  nodedir run review-incoming-archives.ndir --allow-open-with --param open-review=true
+Use an interactive Windows session for the viewer trial. Change its path if
+needed by appending --param "viewer-application=C:/path/to/your viewer.exe".
+
+Desktop (NodeDir Desktop for Windows): follow the setup commands through Copy-Item,
+then open the scratch project with Ctrl+O. To preview real and sample rows, copy
+inputs/delivery.zip into work/inbox as preview-delivery.zip before starting Watch.
+In Edit > Preferences, include ARCHIVE.zip in Preview Placeholder Files. Press F5.
+Select Set Placeholder Attribute: the Intake attribute beside each file name
+identifies sample and real rows. Select Placeholder Visibility or Incoming ZIPs: the sample
+row is hidden and the real ZIP remains visible. Unzip and Published Review Note
+preview planned paths from the real ZIP without creating files. The visibility
+switch is a display setting, not a filter; a sample is never a source archive.
+To try an option, set its Input node's Default Value before starting Watch.
+Click the toolbar's Run button with Debug Mode off. After reviewing the app path,
+approve Allow and Watch if prompted. Wait for Watching, then run the Move-Item
+command above. The Preview seed ZIP is ignored because it was already in the
+inbox. Check the Terminal and work/handoff, then click the same button to stop.
+*/
+{
+  "version": 4,
+  "options": {
+    "autosave": false,
+    "automaticPreview": true,
+    "fitOnOpen": true,
+    "automaticallyClearTerminal": true
+  },
+  "graph": {
+    "nodes": [
+      {
+        "kind": "watch-folder",
+        "x": 0,
+        "y": 0,
+        "parameters": {
+          "value": "work/inbox",
+          "new-files-only": "true",
+          "process-existing-files": "false",
+          "watch-file-changes": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "set-attribute",
+        "x": 255,
+        "y": 0,
+        "parameters": {
+          "attribute": "Intake",
+          "type": "String",
+          "value": "Delivery on disk"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "set-placeholder-attribute",
+        "x": 510,
+        "y": 0,
+        "parameters": {
+          "attribute": "Intake",
+          "type": "String",
+          "value": "Preview sample only"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "filter-by-extension",
+        "x": 765,
+        "y": 0,
+        "parameters": {
+          "value": ".zip"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "placeholder-visibility",
+        "x": 1020,
+        "y": 0,
+        "parameters": {
+          "value": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "output",
+        "x": 1280,
+        "y": -180,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "incoming-zips",
+          "label": "Incoming ZIPs",
+          "type": "Files"
+        }
+      },
+      {
+        "kind": "unzip",
+        "x": 1280,
+        "y": 0,
+        "parameters": {
+          "value": "work/staged",
+          "remove-archive": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "read-property",
+        "x": 1535,
+        "y": 0,
+        "parameters": {
+          "value": "RelativePath",
+          "attribute": "Member",
+          "type": "String",
+          "raw-path": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "split",
+        "x": 1790,
+        "y": 0,
+        "parameters": {
+          "value": "[Member] = \u0027review-note.txt\u0027"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "split",
+        "x": 2049,
+        "y": 309,
+        "parameters": {
+          "value": "[Member] = \u0027intake-preview.tmp\u0027"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "run-queue",
+        "x": 2324,
+        "y": 317,
+        "parameters": {
+          "value": "20"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "input",
+        "x": 2980,
+        "y": 527,
+        "parameters": {
+          "set-default": "true",
+          "default-value": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "clean-staging",
+          "label": "Clean Staging",
+          "type": "Boolean"
+        }
+      },
+      {
+        "kind": "count-files",
+        "x": 2657,
+        "y": 173,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "compare",
+        "x": 2970,
+        "y": 85,
+        "parameters": {
+          "type": "Number",
+          "value": "0",
+          "right": "0",
+          "condition": "InputA \u003E InputB"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "and",
+        "x": 3340,
+        "y": 235,
+        "parameters": {
+          "value": "false",
+          "right": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "branch",
+        "x": 3600,
+        "y": 345,
+        "parameters": {
+          "type": "Files",
+          "condition": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "remove",
+        "x": 3860,
+        "y": 345,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "output",
+        "x": 3860,
+        "y": 530,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "retained-temp",
+          "label": "Retained Staging Tally",
+          "type": "Files"
+        }
+      },
+      {
+        "kind": "run-queue",
+        "x": 2045,
+        "y": 0,
+        "parameters": {
+          "value": "10"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "copy",
+        "x": 2304,
+        "y": -59,
+        "parameters": {
+          "value": "work/handoff",
+          "preserve-relative-paths": "false",
+          "rename-on-collision": "false",
+          "require-writable-source": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "output",
+        "x": 2645,
+        "y": -198,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "published-note",
+          "label": "Published Review Note",
+          "type": "Files"
+        }
+      },
+      {
+        "kind": "input",
+        "x": 2226,
+        "y": -594,
+        "parameters": {
+          "set-default": "true",
+          "default-value": "C:/Windows/System32/notepad.exe"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "viewer-application",
+          "label": "Viewer Application",
+          "type": "String"
+        }
+      },
+      {
+        "kind": "input",
+        "x": 2484,
+        "y": -416,
+        "parameters": {
+          "set-default": "true",
+          "default-value": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "open-review",
+          "label": "Open Review",
+          "type": "Boolean"
+        }
+      },
+      {
+        "kind": "check-application",
+        "x": 2574,
+        "y": -788,
+        "parameters": {
+          "application": ""
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "and",
+        "x": 2876,
+        "y": -596,
+        "parameters": {
+          "value": "false",
+          "right": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "branch",
+        "x": 3090,
+        "y": -170,
+        "parameters": {
+          "type": "Files",
+          "condition": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "open-with",
+        "x": 3355,
+        "y": -233,
+        "parameters": {
+          "application": ""
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "output",
+        "x": 3630,
+        "y": -170,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "opened-note",
+          "label": "Opened Review Note",
+          "type": "Files"
+        }
+      }
+    ],
+    "links": [
+      {
+        "source": "files",
+        "target": "port",
+        "from": 4,
+        "to": 5
+      },
+      {
+        "source": "false",
+        "target": "port",
+        "from": 15,
+        "to": 17
+      },
+      {
+        "source": "files",
+        "target": "port",
+        "from": 19,
+        "to": 20
+      },
+      {
+        "source": "files",
+        "target": "port",
+        "from": 26,
+        "to": 27
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 0,
+        "to": 1
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 1,
+        "to": 2
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 2,
+        "to": 3
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 3,
+        "to": 4
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 4,
+        "to": 6
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 6,
+        "to": 7
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 7,
+        "to": 8
+      },
+      {
+        "source": "matched",
+        "target": "files",
+        "from": 8,
+        "to": 18
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 18,
+        "to": 19
+      },
+      {
+        "source": "unmatched",
+        "target": "files",
+        "from": 8,
+        "to": 9
+      },
+      {
+        "source": "matched",
+        "target": "files",
+        "from": 9,
+        "to": 10
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 10,
+        "to": 15
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 19,
+        "to": 12
+      },
+      {
+        "source": "value",
+        "target": "value",
+        "from": 12,
+        "to": 13
+      },
+      {
+        "source": "value",
+        "target": "value",
+        "from": 13,
+        "to": 14
+      },
+      {
+        "source": "port",
+        "target": "right",
+        "from": 11,
+        "to": 14
+      },
+      {
+        "source": "value",
+        "target": "condition",
+        "from": 14,
+        "to": 15
+      },
+      {
+        "source": "true",
+        "target": "files",
+        "from": 15,
+        "to": 16
+      },
+      {
+        "source": "port",
+        "target": "application",
+        "from": 21,
+        "to": 23
+      },
+      {
+        "source": "port",
+        "target": "application",
+        "from": 21,
+        "to": 26
+      },
+      {
+        "source": "value",
+        "target": "value",
+        "from": 23,
+        "to": 24
+      },
+      {
+        "source": "port",
+        "target": "right",
+        "from": 22,
+        "to": 24
+      },
+      {
+        "source": "value",
+        "target": "condition",
+        "from": 24,
+        "to": 25
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 19,
+        "to": 25
+      },
+      {
+        "source": "true",
+        "target": "files",
+        "from": 25,
+        "to": 26
+      }
+    ]
+  },
+  "subnetExport": false
+}

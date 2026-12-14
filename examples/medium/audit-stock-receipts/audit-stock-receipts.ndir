@@ -1,0 +1,145 @@
+/*
+Audit incoming stock receipts for one SKU before entering their units into inventory.
+Input: receipts/ contains JSON slips for PAPER-A4, including one with a quoted quantity.
+Output: terminal lists accepted and rejected slips, then totals units from accepted slips
+only. The bundled total is 36. The inline schema does not use the network.
+Dependencies: NodeDir CLI only; no flags required. No files are created or changed.
+
+Run from this folder: nodedir run audit-stock-receipts.ndir
+*/
+{
+  "version": 4,
+  "options": {
+    "autosave": false,
+    "automaticPreview": true,
+    "fitOnOpen": true,
+    "automaticallyClearTerminal": true
+  },
+  "graph": {
+    "nodes": [
+      {
+        "kind": "goto",
+        "x": 0,
+        "y": 0,
+        "parameters": {
+          "value": "receipts"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "validate-json",
+        "x": 270,
+        "y": 0,
+        "parameters": {
+          "schema": "{\u0022type\u0022: \u0022object\u0022,\u0022required\u0022: [\u0022receipt\u0022,\u0022item\u0022],\u0022properties\u0022: {\u0022receipt\u0022: {\u0022type\u0022: \u0022string\u0022},\u0022item\u0022: {\u0022type\u0022: \u0022object\u0022,\u0022required\u0022: [\u0022sku\u0022,\u0022units\u0022],\u0022properties\u0022: {\u0022sku\u0022: {\u0022const\u0022: \u0022PAPER-A4\u0022},\u0022units\u0022: {\u0022type\u0022: \u0022integer\u0022,\u0022minimum\u0022: 1}}}}}",
+          "source-attribute": ""
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "extract-json-field",
+        "x": 560,
+        "y": -36,
+        "parameters": {
+          "field": "/item/units",
+          "attribute": "Units",
+          "type": "Number",
+          "source-attribute": ""
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "aggregate",
+        "x": 810,
+        "y": -34,
+        "parameters": {
+          "value": "0",
+          "operation": "0"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "output",
+        "x": 568,
+        "y": 301,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "accepted-slips",
+          "label": "Accepted Slips",
+          "type": "Files"
+        }
+      },
+      {
+        "kind": "output",
+        "x": 565,
+        "y": 415,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "rejected-slips",
+          "label": "Rejected Slips",
+          "type": "Files"
+        }
+      },
+      {
+        "kind": "output",
+        "x": 1068,
+        "y": -33,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "total-accepted-units",
+          "label": "Total Accepted Units",
+          "type": "Number"
+        }
+      }
+    ],
+    "links": [
+      {
+        "source": "files",
+        "target": "files",
+        "from": 0,
+        "to": 1
+      },
+      {
+        "source": "valid",
+        "target": "files",
+        "from": 1,
+        "to": 2
+      },
+      {
+        "source": "attribute",
+        "target": "value",
+        "from": 2,
+        "to": 3
+      },
+      {
+        "source": "valid",
+        "target": "port",
+        "from": 1,
+        "to": 4
+      },
+      {
+        "source": "invalid",
+        "target": "port",
+        "from": 1,
+        "to": 5
+      },
+      {
+        "source": "value",
+        "target": "port",
+        "from": 3,
+        "to": 6
+      }
+    ]
+  },
+  "subnetExport": false
+}

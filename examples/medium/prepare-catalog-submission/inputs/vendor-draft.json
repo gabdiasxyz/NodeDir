@@ -1,0 +1,10 @@
+{
+  "product": "Cedar Box",
+  "vendorSku": "[ACME_402]",
+  "approved": false,
+  "priority": 20,
+  "delivery": {
+    "sku": null,
+    "priority": null
+  }
+}

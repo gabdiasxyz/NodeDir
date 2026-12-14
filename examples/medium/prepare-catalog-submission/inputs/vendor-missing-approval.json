@@ -1,0 +1,10 @@
+{
+  "product": "Cork Mat",
+  "vendorSku": "[NOVA_391]",
+  "approved": null,
+  "priority": 15,
+  "delivery": {
+    "sku": null,
+    "priority": null
+  }
+}

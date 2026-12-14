@@ -1,0 +1,45 @@
+/*
+Turn a signed clock correction into hours and minutes.
+Use a negative value to move the clock back and a positive value to move it forward.
+The default is -345 minutes. The minutes-per-hour constant feeds both calculations,
+and the final formatter joins the direction and duration into one line.
+No input files are needed.
+
+Run with the saved default: nodedir run format-reconciliation-offset.ndir
+  Clock Correction: Move the clock back 5 h 45 min.
+Override the signed minutes: nodedir run format-reconciliation-offset.ndir --param offset-minutes=90
+  Clock Correction: Move the clock forward 1 h 30 min.
+A nonnumeric override (for example, --param offset-minutes=unknown) is rejected by
+the Number input before the graph runs.
+*/
+{
+  "version": 4,
+  "subnetExport": false,
+  "options": {},
+  "graph": {
+    "nodes": [
+      {"kind": "input", "x": 0, "y": 100, "parameters": {"set-default": "true", "default-value": "-345"}, "port": {"id": "offset-minutes", "label": "Offset Minutes", "type": "Number"}},
+      {"kind": "abs", "x": 300, "y": 220, "parameters": {"value": "0"}},
+      {"kind": "variable", "x": 300, "y": 430, "parameters": {"value": "60"}, "variableType": "Number"},
+      {"kind": "divide", "x": 600, "y": 220, "parameters": {"value": "0", "right": "1"}},
+      {"kind": "floor", "x": 900, "y": 220, "parameters": {"value": "0"}},
+      {"kind": "modulo", "x": 600, "y": 430, "parameters": {"value": "0", "right": "1"}},
+      {"kind": "build-string", "x": 1200, "y": 120, "parameters": {"value": "$(if([InputA] == 0, 'No clock correction needed.', if([InputA] > 0, 'Move the clock forward', 'Move the clock back')))\n$(if([InputA] == 0, '', [InputB] + ' h ' + [InputC] + ' min.'))", "input-a": "0", "input-a-type": "Number", "input-b": "0", "input-b-type": "Number", "input-c": "0", "input-c-type": "Number"}},
+      {"kind": "format-string", "x": 1510, "y": 120, "parameters": {"value": "", "operation": "3"}},
+      {"kind": "output", "x": 1810, "y": 120, "parameters": {}, "port": {"id": "clock-correction", "label": "Clock Correction", "type": "String"}}
+    ],
+    "links": [
+      {"from": 0, "to": 1, "source": "port", "target": "value"},
+      {"from": 0, "to": 6, "source": "port", "target": "input-a"},
+      {"from": 1, "to": 3, "source": "value", "target": "value"},
+      {"from": 1, "to": 5, "source": "value", "target": "value"},
+      {"from": 2, "to": 3, "source": "value", "target": "right"},
+      {"from": 2, "to": 5, "source": "value", "target": "right"},
+      {"from": 3, "to": 4, "source": "value", "target": "value"},
+      {"from": 4, "to": 6, "source": "value", "target": "input-b"},
+      {"from": 5, "to": 6, "source": "value", "target": "input-c"},
+      {"from": 6, "to": 7, "source": "value", "target": "value"},
+      {"from": 7, "to": 8, "source": "value", "target": "port"}
+    ]
+  }
+}

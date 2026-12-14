@@ -4,12 +4,13 @@ namespace NodeDir.Desktop;
 
 internal static class ProjectFile
 {
-    public static (WorkflowGraph Graph, ProjectOptions Options) Load(string path) => Load(path, out _);
+    public static (WorkflowGraph Graph, ProjectOptions Options) Load(string path) => Load(path, out _, out _);
 
-    public static (WorkflowGraph Graph, ProjectOptions Options) Load(string path, out bool subnetExport)
+    public static (WorkflowGraph Graph, ProjectOptions Options) Load(string path, out bool subnetExport, out string? comments)
     {
-        var (data, options, _) = Core.ProjectFile.Load(path);
+        var (data, options, projectComments) = Core.ProjectFile.LoadForEditor(path);
         subnetExport = data.IsSubnetExport;
+        comments = projectComments;
         var graph = new WorkflowGraph();
         data.Insert(graph, default);
         return (graph, options);

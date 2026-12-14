@@ -1,0 +1,416 @@
+/*
+Design proof sheet: turn differently shaped campaign artwork into matching
+square cards and place the cards side by side for a quick review.
+
+Prerequisites: NodeDir and ImageMagick 7 (`magick` on PATH). Keep the supplied
+art/ folder next to this project. Run from this case folder:
+  nodedir run design-contact-sheet.ndir --allow-run-tool
+  nodedir run design-contact-sheet.ndir --allow-run-tool --param tile-size=80
+
+Run Tool center-crops each image, then assembles the cards in filename order.
+The tile size is rounded down and constrained to 32–256 pixels. The default
+creates 96×96 cards and a 192×96 sheet. Files: out/card-dawn.png,
+out/card-tide.png, out/contact-sheet.png. CLI outputs include card count and
+sheet SHA-256. Each command needs a fresh copy with no generated out/ files;
+the project does not overwrite outputs or edit the supplied art.
+*/
+{
+  "version": 4,
+  "options": {
+    "autosave": false,
+    "automaticPreview": true,
+    "fitOnOpen": true,
+    "automaticallyClearTerminal": true
+  },
+  "graph": {
+    "nodes": [
+      {
+        "kind": "select-files",
+        "x": 0,
+        "y": 0,
+        "parameters": {
+          "value": "art/dawn.png\nart/tide.png"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "sort",
+        "x": 262,
+        "y": 2,
+        "parameters": {
+          "value": "System.FileName",
+          "descending": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "read-property",
+        "x": 522,
+        "y": 0,
+        "parameters": {
+          "value": "System.FileName",
+          "attribute": "SourceName",
+          "type": "String",
+          "raw-path": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "regex-replace",
+        "x": 855,
+        "y": 215,
+        "parameters": {
+          "value": "",
+          "pattern": "(?i)\\.png$",
+          "replacement": ""
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "create-folder",
+        "x": 860,
+        "y": 505,
+        "parameters": {
+          "value": "out"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "build-string",
+        "x": 1137,
+        "y": 101,
+        "parameters": {
+          "input-a": "",
+          "input-a-type": "String",
+          "input-b": "",
+          "input-b-type": "String",
+          "value": "{InputA}/card-{InputB}.png"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "input",
+        "x": 0,
+        "y": 860,
+        "parameters": {
+          "set-default": "true",
+          "default-value": "96"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "tile-size",
+          "label": "Tile Size",
+          "type": "Number"
+        }
+      },
+      {
+        "kind": "floor",
+        "x": 285,
+        "y": 860,
+        "parameters": {
+          "value": "0"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "max",
+        "x": 570,
+        "y": 860,
+        "parameters": {
+          "value": "0",
+          "right": "32"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "min",
+        "x": 855,
+        "y": 860,
+        "parameters": {
+          "value": "0",
+          "right": "256"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "build-string",
+        "x": 1140,
+        "y": 860,
+        "parameters": {
+          "input-a": "0",
+          "input-a-type": "Number",
+          "value": "{InputA}x{InputA}"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "run-tool",
+        "x": 1425,
+        "y": 0,
+        "parameters": {
+          "expression": "magick {FilesIn} -resize {InputA}^ -gravity center -extent {InputA} -strip {StagedOutput}",
+          "use-shell": "false",
+          "output-kind": "file",
+          "output-path": "",
+          "batch": "false",
+          "relative-staged-output": "false",
+          "input-a": "",
+          "input-a-type": "String"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "build-path",
+        "x": 1425,
+        "y": 430,
+        "parameters": {
+          "base": ".",
+          "relative": "contact-sheet.png"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "run-tool",
+        "x": 1712,
+        "y": -43,
+        "parameters": {
+          "expression": "magick {FilesIn} \u002Bappend -strip {StagedOutput}",
+          "use-shell": "false",
+          "output-kind": "file",
+          "output-path": "",
+          "batch": "true",
+          "relative-staged-output": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "hash-files",
+        "x": 1995,
+        "y": 215,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "read-attribute",
+        "x": 2263,
+        "y": 215,
+        "parameters": {
+          "attribute": "Hash",
+          "type": "String"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "count-files",
+        "x": 1710,
+        "y": 645,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "output",
+        "x": 1979,
+        "y": -45,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "contact-sheet",
+          "label": "Contact Sheet",
+          "type": "Files"
+        }
+      },
+      {
+        "kind": "output",
+        "x": 2537,
+        "y": 218,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "sheet-sha256",
+          "label": "Sheet SHA-256",
+          "type": "String"
+        }
+      },
+      {
+        "kind": "output",
+        "x": 1715,
+        "y": 351,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "artwork-cards",
+          "label": "Artwork Cards",
+          "type": "Files"
+        }
+      },
+      {
+        "kind": "output",
+        "x": 1995,
+        "y": 645,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "card-count",
+          "label": "Card Count",
+          "type": "Number"
+        }
+      }
+    ],
+    "links": [
+      {
+        "source": "files",
+        "target": "files",
+        "from": 0,
+        "to": 1
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 1,
+        "to": 2
+      },
+      {
+        "source": "attribute",
+        "target": "value",
+        "from": 2,
+        "to": 3
+      },
+      {
+        "source": "value",
+        "target": "input-a",
+        "from": 4,
+        "to": 5
+      },
+      {
+        "source": "value",
+        "target": "input-b",
+        "from": 3,
+        "to": 5
+      },
+      {
+        "source": "port",
+        "target": "value",
+        "from": 6,
+        "to": 7
+      },
+      {
+        "source": "value",
+        "target": "value",
+        "from": 7,
+        "to": 8
+      },
+      {
+        "source": "value",
+        "target": "value",
+        "from": 8,
+        "to": 9
+      },
+      {
+        "source": "value",
+        "target": "input-a",
+        "from": 9,
+        "to": 10
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 2,
+        "to": 11
+      },
+      {
+        "source": "value",
+        "target": "output-path",
+        "from": 5,
+        "to": 11
+      },
+      {
+        "source": "value",
+        "target": "input-a",
+        "from": 10,
+        "to": 11
+      },
+      {
+        "source": "value",
+        "target": "base",
+        "from": 4,
+        "to": 12
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 11,
+        "to": 13
+      },
+      {
+        "source": "value",
+        "target": "output-path",
+        "from": 12,
+        "to": 13
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 13,
+        "to": 14
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 14,
+        "to": 15
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 11,
+        "to": 16
+      },
+      {
+        "source": "files",
+        "target": "port",
+        "from": 13,
+        "to": 17
+      },
+      {
+        "source": "attribute",
+        "target": "port",
+        "from": 15,
+        "to": 18
+      },
+      {
+        "source": "files",
+        "target": "port",
+        "from": 11,
+        "to": 19
+      },
+      {
+        "source": "value",
+        "target": "port",
+        "from": 16,
+        "to": 20
+      }
+    ]
+  },
+  "subnetExport": false
+}

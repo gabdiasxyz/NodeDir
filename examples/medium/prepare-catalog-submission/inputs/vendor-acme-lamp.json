@@ -1,0 +1,10 @@
+{
+  "product": "Desk Lamp",
+  "vendorSku": "[ACME_104]",
+  "approved": true,
+  "priority": null,
+  "delivery": {
+    "sku": null,
+    "priority": null
+  }
+}

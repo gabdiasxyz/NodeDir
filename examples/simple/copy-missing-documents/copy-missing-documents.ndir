@@ -1,0 +1,97 @@
+/*
+Prepare a delta package for an offline document folder without touching either original.
+Input: master/ is the current collection; field-kit/ is a snapshot from a field laptop.
+Output: delta/ contains only master files missing by relative path in the field kit,
+with subfolders preserved. The CLI also lists field-kit-only files for manual review.
+A common path is not compared by content; even a changed handbook is not copied.
+Dependencies: NodeDir CLI only; no flags required. Existing delta files are not overwritten.
+
+Run from this folder: nodedir run copy-missing-documents.ndir
+*/
+{
+  "version": 4,
+  "options": {
+    "autosave": false,
+    "automaticPreview": true,
+    "fitOnOpen": true,
+    "automaticallyClearTerminal": true
+  },
+  "graph": {
+    "nodes": [
+      {
+        "kind": "compare-folders",
+        "x": -58,
+        "y": -6,
+        "parameters": {
+          "folder-a": "master",
+          "folder-b": "field-kit",
+          "max-depth": "-1",
+          "use-default-folder": "false",
+          "separate-destination": "true"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "copy",
+        "x": 271,
+        "y": -63,
+        "parameters": {
+          "value": "delta",
+          "preserve-relative-paths": "true",
+          "rename-on-collision": "false",
+          "require-writable-source": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "output",
+        "x": 540,
+        "y": 0,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "delta-files",
+          "label": "Delta Files",
+          "type": "Files"
+        }
+      },
+      {
+        "kind": "output",
+        "x": 272,
+        "y": 315,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "field-kit-only",
+          "label": "Field Kit Only",
+          "type": "Files"
+        }
+      }
+    ],
+    "links": [
+      {
+        "source": "only-a",
+        "target": "files",
+        "from": 0,
+        "to": 1
+      },
+      {
+        "source": "files",
+        "target": "port",
+        "from": 1,
+        "to": 2
+      },
+      {
+        "source": "only-b",
+        "target": "port",
+        "from": 0,
+        "to": 3
+      }
+    ]
+  },
+  "subnetExport": false
+}

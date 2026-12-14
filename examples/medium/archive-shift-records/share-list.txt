@@ -1,0 +1,2 @@
+shift summary.txt
+checklists/closing.txt

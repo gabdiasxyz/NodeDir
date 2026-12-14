@@ -1,0 +1,10 @@
+{
+  "product": "Bamboo Tray",
+  "vendorSku": "[NOVA_317]",
+  "approved": true,
+  "priority": 12,
+  "delivery": {
+    "sku": null,
+    "priority": null
+  }
+}

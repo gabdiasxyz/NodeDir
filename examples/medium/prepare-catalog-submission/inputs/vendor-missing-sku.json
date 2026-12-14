@@ -1,0 +1,10 @@
+{
+  "product": "Glass Jar",
+  "vendorSku": null,
+  "approved": true,
+  "priority": null,
+  "delivery": {
+    "sku": null,
+    "priority": null
+  }
+}

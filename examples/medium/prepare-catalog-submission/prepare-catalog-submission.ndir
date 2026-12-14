@@ -1,0 +1,1077 @@
+/*
+Prepare a catalog delivery from synthetic vendor submissions.
+
+Inputs: inputs/ contains two approved submissions, a hold-prefixed name, a
+backup, a false approval, a missing approval, a missing SKU, a short SKU and a
+SKU from an unlisted vendor. The priority is a JSON number or null; the
+fixture uses null for absent values. The delivery object already has fields
+for the normalized SKU and priority.
+
+1. Screen out hold-prefixed names and non-JSON files, then require a JSON
+   Boolean approval of true. Source files that do not qualify stay in review.
+2. Check the wrapped SKU shape, slice out the code and replace its underscore
+   with a hyphen. Only ACME and NOVA codes are eligible. The Needs Review output
+   lists all original paths not selected for delivery.
+3. Select the Catalog Delivery lane, copy its files, fill a missing priority
+   with 50 (keeping an explicit 0), and write the normalized SKU and priority
+   into the copies. Drop temporary JSON text from the selection and rename the
+   copies to match their delivery SKU. If nothing qualifies, report an empty
+   delivery without creating an output folder.
+
+Copy this whole folder before running. From the copied case folder:
+    nodedir is-valid prepare-catalog-submission.ndir
+    nodedir run prepare-catalog-submission.ndir
+Dependencies: NodeDir CLI only; no external tools or permission flags.
+
+Outputs: output/catalog-delivery/catalog-ACME-104.json (priority 50) and
+output/catalog-delivery/catalog-NOVA-219.json (priority 0). The CLI reports
+Published Files, Needs Review and Has Delivery (whether anything qualified).
+Diagnostics about missing Boolean values are expected for the null approval
+and SKU. The inputs and project are never changed. Use a fresh case copy for
+each run so delivery filenames are vacant.
+*/
+{
+  "version": 4,
+  "options": {
+    "autosave": false,
+    "automaticPreview": false,
+    "fitOnOpen": true,
+    "automaticallyClearTerminal": true
+  },
+  "graph": {
+    "nodes": [
+      {
+        "kind": "goto",
+        "x": -53,
+        "y": 339,
+        "parameters": {
+          "value": "inputs"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "subnet",
+        "x": 270,
+        "y": 0,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "name": "Screen and Approve",
+        "network": {
+          "nodes": [
+            {
+              "kind": "input",
+              "x": 0,
+              "y": 0,
+              "parameters": {
+                "set-default": "false",
+                "default-value": ""
+              },
+              "variableType": "String",
+              "encodedFolderPath": false,
+              "port": {
+                "id": "incoming",
+                "label": "Submissions",
+                "type": "Files"
+              }
+            },
+            {
+              "kind": "read-property",
+              "x": 270,
+              "y": 0,
+              "parameters": {
+                "value": "Name",
+                "attribute": "IncomingName",
+                "type": "String",
+                "raw-path": "false"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "starts-with",
+              "x": 540,
+              "y": 220,
+              "parameters": {
+                "value": "",
+                "search": "hold-"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "ends-with",
+              "x": 540,
+              "y": 430,
+              "parameters": {
+                "value": "",
+                "search": ".json"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "not",
+              "x": 810,
+              "y": 220,
+              "parameters": {
+                "value": "false"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "and",
+              "x": 1080,
+              "y": 250,
+              "parameters": {
+                "value": "false",
+                "right": "false"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "split",
+              "x": 1350,
+              "y": 0,
+              "parameters": {
+                "value": ""
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "extract-json-field",
+              "x": 1620,
+              "y": 0,
+              "parameters": {
+                "field": "/approved",
+                "attribute": "Approved",
+                "type": "Boolean",
+                "source-attribute": ""
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "split",
+              "x": 1890,
+              "y": 0,
+              "parameters": {
+                "value": ""
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "output",
+              "x": 2160,
+              "y": 0,
+              "parameters": {},
+              "variableType": "String",
+              "encodedFolderPath": false,
+              "port": {
+                "id": "approved",
+                "label": "Approved Submissions",
+                "type": "Files"
+              }
+            }
+          ],
+          "links": [
+            {
+              "source": "port",
+              "target": "files",
+              "from": 0,
+              "to": 1
+            },
+            {
+              "source": "attribute",
+              "target": "value",
+              "from": 1,
+              "to": 2
+            },
+            {
+              "source": "attribute",
+              "target": "value",
+              "from": 1,
+              "to": 3
+            },
+            {
+              "source": "value",
+              "target": "value",
+              "from": 2,
+              "to": 4
+            },
+            {
+              "source": "value",
+              "target": "value",
+              "from": 4,
+              "to": 5
+            },
+            {
+              "source": "value",
+              "target": "right",
+              "from": 3,
+              "to": 5
+            },
+            {
+              "source": "files",
+              "target": "files",
+              "from": 1,
+              "to": 6
+            },
+            {
+              "source": "value",
+              "target": "condition",
+              "from": 5,
+              "to": 6
+            },
+            {
+              "source": "matched",
+              "target": "files",
+              "from": 6,
+              "to": 7
+            },
+            {
+              "source": "files",
+              "target": "files",
+              "from": 7,
+              "to": 8
+            },
+            {
+              "source": "attribute",
+              "target": "condition",
+              "from": 7,
+              "to": 8
+            },
+            {
+              "source": "matched",
+              "target": "port",
+              "from": 8,
+              "to": 9
+            }
+          ]
+        }
+      },
+      {
+        "kind": "subnet",
+        "x": 540,
+        "y": 0,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "name": "Normalize SKUs",
+        "network": {
+          "nodes": [
+            {
+              "kind": "input",
+              "x": 0,
+              "y": 0,
+              "parameters": {
+                "set-default": "false",
+                "default-value": ""
+              },
+              "variableType": "String",
+              "encodedFolderPath": false,
+              "port": {
+                "id": "approved",
+                "label": "Approved Submissions",
+                "type": "Files"
+              }
+            },
+            {
+              "kind": "extract-json-field",
+              "x": 270,
+              "y": 0,
+              "parameters": {
+                "field": "/vendorSku",
+                "attribute": "VendorSku",
+                "type": "String",
+                "source-attribute": ""
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "regex-match",
+              "x": 540,
+              "y": 225,
+              "parameters": {
+                "value": "",
+                "pattern": "\\A\\[[A-Z]{4}_[0-9]{3}\\]\\z"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "split",
+              "x": 810,
+              "y": 0,
+              "parameters": {
+                "value": ""
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "read-attribute",
+              "x": 1080,
+              "y": 0,
+              "parameters": {
+                "attribute": "VendorSku",
+                "type": "String"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "trim-string",
+              "x": 1350,
+              "y": 230,
+              "parameters": {
+                "value": "",
+                "start": "1",
+                "end": "8"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "replace-match",
+              "x": 1620,
+              "y": 230,
+              "parameters": {
+                "value": "",
+                "find": "_",
+                "replacement": "-"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "starts-with",
+              "x": 1890,
+              "y": 230,
+              "parameters": {
+                "value": "",
+                "search": "ACME-"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "starts-with",
+              "x": 1890,
+              "y": 440,
+              "parameters": {
+                "value": "",
+                "search": "NOVA-"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "or",
+              "x": 2160,
+              "y": 265,
+              "parameters": {
+                "value": "false",
+                "right": "false"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "set-attribute",
+              "x": 1890,
+              "y": 0,
+              "parameters": {
+                "attribute": "CatalogSku",
+                "type": "String",
+                "value": ""
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "split",
+              "x": 2430,
+              "y": 0,
+              "parameters": {
+                "value": ""
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "output",
+              "x": 2700,
+              "y": 0,
+              "parameters": {},
+              "variableType": "String",
+              "encodedFolderPath": false,
+              "port": {
+                "id": "ready",
+                "label": "Ready Submissions",
+                "type": "Files"
+              }
+            },
+            {
+              "kind": "any-true",
+              "x": 2430,
+              "y": 265,
+              "parameters": {
+                "value": "false"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "output",
+              "x": 2700,
+              "y": 265,
+              "parameters": {},
+              "variableType": "String",
+              "encodedFolderPath": false,
+              "port": {
+                "id": "has-delivery",
+                "label": "Has Delivery",
+                "type": "Boolean"
+              }
+            }
+          ],
+          "links": [
+            {
+              "source": "port",
+              "target": "files",
+              "from": 0,
+              "to": 1
+            },
+            {
+              "source": "attribute",
+              "target": "value",
+              "from": 1,
+              "to": 2
+            },
+            {
+              "source": "files",
+              "target": "files",
+              "from": 1,
+              "to": 3
+            },
+            {
+              "source": "value",
+              "target": "condition",
+              "from": 2,
+              "to": 3
+            },
+            {
+              "source": "matched",
+              "target": "files",
+              "from": 3,
+              "to": 4
+            },
+            {
+              "source": "attribute",
+              "target": "value",
+              "from": 4,
+              "to": 5
+            },
+            {
+              "source": "value",
+              "target": "value",
+              "from": 5,
+              "to": 6
+            },
+            {
+              "source": "value",
+              "target": "value",
+              "from": 6,
+              "to": 7
+            },
+            {
+              "source": "value",
+              "target": "value",
+              "from": 6,
+              "to": 8
+            },
+            {
+              "source": "value",
+              "target": "value",
+              "from": 7,
+              "to": 9
+            },
+            {
+              "source": "value",
+              "target": "right",
+              "from": 8,
+              "to": 9
+            },
+            {
+              "source": "files",
+              "target": "files",
+              "from": 4,
+              "to": 10
+            },
+            {
+              "source": "value",
+              "target": "value",
+              "from": 6,
+              "to": 10
+            },
+            {
+              "source": "files",
+              "target": "files",
+              "from": 10,
+              "to": 11
+            },
+            {
+              "source": "value",
+              "target": "condition",
+              "from": 9,
+              "to": 11
+            },
+            {
+              "source": "matched",
+              "target": "port",
+              "from": 11,
+              "to": 12
+            },
+            {
+              "source": "value",
+              "target": "value",
+              "from": 9,
+              "to": 13
+            },
+            {
+              "source": "value",
+              "target": "port",
+              "from": 13,
+              "to": 14
+            }
+          ]
+        }
+      },
+      {
+        "kind": "file-set-operations",
+        "x": 819,
+        "y": 535,
+        "parameters": {
+          "operation": "3"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "subnet",
+        "x": 1080,
+        "y": 0,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "name": "Select Delivery Lane",
+        "network": {
+          "nodes": [
+            {
+              "kind": "input",
+              "x": 0,
+              "y": 0,
+              "parameters": {
+                "set-default": "false",
+                "default-value": ""
+              },
+              "variableType": "String",
+              "encodedFolderPath": false,
+              "port": {
+                "id": "ready",
+                "label": "Ready Submissions",
+                "type": "Files"
+              }
+            },
+            {
+              "kind": "input",
+              "x": 0,
+              "y": 240,
+              "parameters": {
+                "set-default": "false",
+                "default-value": ""
+              },
+              "variableType": "String",
+              "encodedFolderPath": false,
+              "port": {
+                "id": "review",
+                "label": "Needs Review",
+                "type": "Files"
+              }
+            },
+            {
+              "kind": "group",
+              "x": 270,
+              "y": 0,
+              "parameters": {
+                "value": "Approved"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "group",
+              "x": 270,
+              "y": 240,
+              "parameters": {
+                "value": "Review"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "group-set-operations",
+              "x": 540,
+              "y": 0,
+              "parameters": {
+                "operation": "0"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "rename-group",
+              "x": 810,
+              "y": 0,
+              "parameters": {
+                "value": "Approved",
+                "new-name": "Catalog Delivery"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "select-group",
+              "x": 1080,
+              "y": 0,
+              "parameters": {
+                "value": "Catalog Delivery"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "output",
+              "x": 1350,
+              "y": 0,
+              "parameters": {},
+              "variableType": "String",
+              "encodedFolderPath": false,
+              "port": {
+                "id": "delivery",
+                "label": "Catalog Delivery",
+                "type": "Files"
+              }
+            }
+          ],
+          "links": [
+            {
+              "source": "port",
+              "target": "files",
+              "from": 0,
+              "to": 2
+            },
+            {
+              "source": "port",
+              "target": "files",
+              "from": 1,
+              "to": 3
+            },
+            {
+              "source": "groups",
+              "target": "groups",
+              "from": 2,
+              "to": 4
+            },
+            {
+              "source": "groups",
+              "target": "groups-b",
+              "from": 3,
+              "to": 4
+            },
+            {
+              "source": "groups",
+              "target": "groups",
+              "from": 4,
+              "to": 5
+            },
+            {
+              "source": "groups",
+              "target": "groups",
+              "from": 5,
+              "to": 6
+            },
+            {
+              "source": "files",
+              "target": "port",
+              "from": 6,
+              "to": 7
+            }
+          ]
+        }
+      },
+      {
+        "kind": "branch",
+        "x": 1350,
+        "y": 0,
+        "parameters": {
+          "type": "Files",
+          "condition": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "subnet",
+        "x": 1620,
+        "y": 0,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "name": "Prepare Delivery Copies",
+        "network": {
+          "nodes": [
+            {
+              "kind": "input",
+              "x": 0,
+              "y": 0,
+              "parameters": {
+                "set-default": "false",
+                "default-value": ""
+              },
+              "variableType": "String",
+              "encodedFolderPath": false,
+              "port": {
+                "id": "delivery",
+                "label": "Catalog Delivery",
+                "type": "Files"
+              }
+            },
+            {
+              "kind": "copy",
+              "x": 270,
+              "y": 0,
+              "parameters": {
+                "value": "output/catalog-delivery",
+                "preserve-relative-paths": "false",
+                "rename-on-collision": "false",
+                "require-writable-source": "false"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "extract-json-field",
+              "x": 540,
+              "y": 0,
+              "parameters": {
+                "field": "/priority",
+                "attribute": "DeliveryPriority",
+                "type": "Number",
+                "source-attribute": ""
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "default-attribute",
+              "x": 810,
+              "y": 0,
+              "parameters": {
+                "attribute": "DeliveryPriority",
+                "type": "Number",
+                "value": "50"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "edit-json",
+              "x": 1080,
+              "y": 0,
+              "parameters": {
+                "field": "/delivery/sku",
+                "value": "\u0022$([CatalogSku])\u0022",
+                "attribute": "DeliveryText",
+                "source-attribute": ""
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "edit-json",
+              "x": 1350,
+              "y": 0,
+              "parameters": {
+                "field": "/delivery/priority",
+                "value": "$([DeliveryPriority])",
+                "attribute": "DeliveryText",
+                "source-attribute": "DeliveryText"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "replace-text",
+              "x": 1620,
+              "y": 0,
+              "parameters": {
+                "attribute": "DeliveryText",
+                "skip-unchanged": "true"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "remove-attribute",
+              "x": 1890,
+              "y": 0,
+              "parameters": {
+                "attribute": "DeliveryText"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "rename",
+              "x": 2160,
+              "y": 0,
+              "parameters": {
+                "value": "\\A.\u002B\\z",
+                "replacement": "catalog-$([CatalogSku])"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "output",
+              "x": 2430,
+              "y": 0,
+              "parameters": {},
+              "variableType": "String",
+              "encodedFolderPath": false,
+              "port": {
+                "id": "published",
+                "label": "Published Files",
+                "type": "Files"
+              }
+            }
+          ],
+          "links": [
+            {
+              "source": "port",
+              "target": "files",
+              "from": 0,
+              "to": 1
+            },
+            {
+              "source": "files",
+              "target": "files",
+              "from": 1,
+              "to": 2
+            },
+            {
+              "source": "files",
+              "target": "files",
+              "from": 2,
+              "to": 3
+            },
+            {
+              "source": "files",
+              "target": "files",
+              "from": 3,
+              "to": 4
+            },
+            {
+              "source": "files",
+              "target": "files",
+              "from": 4,
+              "to": 5
+            },
+            {
+              "source": "files",
+              "target": "files",
+              "from": 5,
+              "to": 6
+            },
+            {
+              "source": "files",
+              "target": "files",
+              "from": 6,
+              "to": 7
+            },
+            {
+              "source": "files",
+              "target": "files",
+              "from": 7,
+              "to": 8
+            },
+            {
+              "source": "files",
+              "target": "port",
+              "from": 8,
+              "to": 9
+            }
+          ]
+        }
+      },
+      {
+        "kind": "null",
+        "x": 1621,
+        "y": 133,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "file-set-operations",
+        "x": 1890,
+        "y": 0,
+        "parameters": {
+          "operation": "1"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "output",
+        "x": 2160,
+        "y": 0,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "published",
+          "label": "Published Files",
+          "type": "Files"
+        }
+      },
+      {
+        "kind": "output",
+        "x": 1104,
+        "y": 535,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "needs-review",
+          "label": "Needs Review",
+          "type": "Files"
+        }
+      },
+      {
+        "kind": "output",
+        "x": 827,
+        "y": 209,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "has-delivery",
+          "label": "Has Delivery",
+          "type": "Boolean"
+        }
+      }
+    ],
+    "links": [
+      {
+        "source": "files",
+        "target": "incoming",
+        "from": 0,
+        "to": 1
+      },
+      {
+        "source": "approved",
+        "target": "approved",
+        "from": 1,
+        "to": 2
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 0,
+        "to": 3
+      },
+      {
+        "source": "ready",
+        "target": "files-b",
+        "from": 2,
+        "to": 3
+      },
+      {
+        "source": "ready",
+        "target": "ready",
+        "from": 2,
+        "to": 4
+      },
+      {
+        "source": "files",
+        "target": "review",
+        "from": 3,
+        "to": 4
+      },
+      {
+        "source": "delivery",
+        "target": "files",
+        "from": 4,
+        "to": 5
+      },
+      {
+        "source": "has-delivery",
+        "target": "condition",
+        "from": 2,
+        "to": 5
+      },
+      {
+        "source": "true",
+        "target": "delivery",
+        "from": 5,
+        "to": 6
+      },
+      {
+        "source": "false",
+        "target": "input",
+        "from": 5,
+        "to": 7
+      },
+      {
+        "source": "published",
+        "target": "files",
+        "from": 6,
+        "to": 8
+      },
+      {
+        "source": "result",
+        "target": "files-b",
+        "from": 7,
+        "to": 8
+      },
+      {
+        "source": "files",
+        "target": "port",
+        "from": 8,
+        "to": 9
+      },
+      {
+        "source": "files",
+        "target": "port",
+        "from": 3,
+        "to": 10
+      },
+      {
+        "source": "has-delivery",
+        "target": "port",
+        "from": 2,
+        "to": 11
+      }
+    ]
+  },
+  "subnetExport": false
+}

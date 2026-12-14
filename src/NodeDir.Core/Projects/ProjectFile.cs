@@ -32,9 +32,43 @@ public static partial class ProjectFile
     internal static (GraphData Graph, ProjectOptions Options, string Folder, string? Alias) LoadWithAlias(string path)
     {
         path = Path.GetFullPath(path);
-        var (graph, options, alias) = ParseDocument(ReadProjectText(path));
+        return LoadProjectText(path, ReadProjectText(path));
+    }
+
+    internal static (GraphData Graph, ProjectOptions Options, string? Comments) LoadForEditor(string path)
+    {
+        path = Path.GetFullPath(path);
+        var text = ReadProjectText(path);
+        var (graph, options, _, _) = LoadProjectText(path, text);
+        return (graph, options, CollectComments(text));
+    }
+
+    private static (GraphData Graph, ProjectOptions Options, string Folder, string? Alias) LoadProjectText(string path, string text)
+    {
+        var (graph, options, alias) = ParseDocument(text);
         var folder = Path.GetDirectoryName(path)!;
         return (new ProjectPaths(graph).Load(folder), options, folder, alias);
+    }
+
+    private static string? CollectComments(string text)
+    {
+        if (!text.Contains("//", StringComparison.Ordinal) && !text.Contains("/*", StringComparison.Ordinal))
+            return null;
+
+        // The editor rewrites the graph. Keep comment text in source order above
+        // the new JSON, without relying on fields or nodes staying in place.
+        var bytes = DocumentEncoding.GetBytes(text);
+        var reader = new Utf8JsonReader(bytes, new JsonReaderOptions { CommentHandling = JsonCommentHandling.Allow });
+        StringBuilder? comments = null;
+        while (reader.Read())
+        {
+            if (reader.TokenType != JsonTokenType.Comment) continue;
+            var start = (int)reader.TokenStartIndex;
+            var end = (int)reader.BytesConsumed;
+            while (end > start && bytes[end - 1] is (byte)'\r' or (byte)'\n') end--;
+            (comments ??= new()).Append(DocumentEncoding.GetString(bytes.AsSpan(start, end - start))).Append('\n');
+        }
+        return comments?.ToString();
     }
 
     internal static (GraphData Graph, ProjectOptions Options) Parse(string text)
@@ -205,7 +239,7 @@ public static partial class ProjectFile
         Save(path, graph, options, pathBase, preserveAlias, subnetExport, ProjectSaveMode.CreateOrOverwrite, out _);
 
     internal static GraphData Save(string path, GraphData graph, ProjectOptions options, string? pathBase,
-        bool preserveAlias, bool subnetExport, ProjectSaveMode mode, out string fingerprint)
+        bool preserveAlias, bool subnetExport, ProjectSaveMode mode, out string fingerprint, string? comments = null)
     {
         graph.Validate();
         if (subnetExport)
@@ -220,8 +254,9 @@ public static partial class ProjectFile
         byte[] published = null!;
         WithNormalizedWriteLock(path, () =>
         {
-            published = JsonSerializer.SerializeToUtf8Bytes(new Document(CurrentVersion, options, data,
-                preserveAlias ? ReadAlias(path) : null, subnetExport), Json);
+            var document = new Document(CurrentVersion, options, data, preserveAlias ? ReadAlias(path) : null, subnetExport);
+            published = comments is null ? JsonSerializer.SerializeToUtf8Bytes(document, Json)
+                : DocumentEncoding.GetBytes(comments + JsonSerializer.Serialize(document, Json));
             CheckDocumentSize(published.Length);
             PublishAtomically(path, temporary => File.WriteAllBytes(temporary, published),
                 requireExisting: mode == ProjectSaveMode.ReplaceExisting, overwrite: mode == ProjectSaveMode.CreateOrOverwrite);

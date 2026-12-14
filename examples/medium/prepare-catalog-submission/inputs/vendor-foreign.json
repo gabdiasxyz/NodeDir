@@ -1,0 +1,10 @@
+{
+  "product": "Paper Tray",
+  "vendorSku": "[ORBI_105]",
+  "approved": true,
+  "priority": 10,
+  "delivery": {
+    "sku": null,
+    "priority": null
+  }
+}

@@ -1,0 +1,1143 @@
+/*
+Approve Commercial Videos
+Check whether each English-language commercial says every required word.
+
+Run from a fresh copy of this example folder with no out/ directory:
+  nodedir run approve-commercial-videos.ndir --allow-run-tool
+  nodedir run approve-commercial-videos.ndir --allow-run-tool --param videos=inputs/02-rejected.mp4 --param keywords=inputs/keywords.txt
+
+Requires NodeDir CLI, the OpenAI Whisper CLI (whisper.exe) and FFmpeg on PATH,
+and the Whisper tiny model already cached locally for offline use. Run Tool
+launches Whisper directly on the MP4, on CPU; no shell or service is used.
+
+Videos accepts one or more MP4s: pass comma-separated paths to --param videos
+or a folder of clips (top level only). Use unique video filenames. Keywords
+points to one UTF-8 TXT file, one word per line. Blank lines and surrounding
+whitespace are ignored; the file must contain at least one word.
+A word starts with a letter or digit and can also contain combining marks and
+connector punctuation such as underscores. Other punctuation splits tokens.
+Matching is case-insensitive and uses whole tokens, not substrings (for
+example, tea does not match teas). Missing words keep the spelling and order
+from the list, including any repeated lines.
+
+The fixtures use the same synthetic neural narrator in two takes of a coffee
+shop ad. Both say "fresh coffee". Only 01-approved.mp4 says "save"; the other
+says "get ten percent off" instead. With the supplied keywords, 02-rejected.mp4
+is missing only Save. The second command checks only that rejected take.
+
+Outputs: out/approved/ contains only byte-for-byte copies of approved MP4s;
+out/approval.csv has video_filename, approval_status and missing_words. The
+last column is empty for approvals and uses semicolon-separated words otherwise.
+out/transcripts/ holds the per-video Whisper TXT files for manual review.
+A blank transcript cannot approve a clip; processing errors are not approvals.
+Treat a failed CLI run as incomplete and use a fresh out/ folder for the retry.
+Review the source audio and transcripts before relying on a decision: Whisper
+can miss or mishear words, and this is not a compliance or meaning check.
+*/
+{
+  "version": 4,
+  "options": {
+    "autosave": false,
+    "automaticPreview": false,
+    "fitOnOpen": true,
+    "automaticallyClearTerminal": true
+  },
+  "graph": {
+    "nodes": [
+      {
+        "kind": "input",
+        "x": 0,
+        "y": 0,
+        "parameters": {
+          "set-default": "true",
+          "default-value": "inputs/keywords.txt"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "keywords",
+          "label": "Keywords",
+          "type": "String"
+        }
+      },
+      {
+        "kind": "select-files",
+        "x": 300,
+        "y": 0,
+        "parameters": {
+          "value": ""
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "filter-by-extension",
+        "x": 600,
+        "y": 0,
+        "parameters": {
+          "value": ".txt"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "read-text",
+        "x": 900,
+        "y": 0,
+        "parameters": {
+          "attribute": "Keywords"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "attribute-to-value",
+        "x": 1200,
+        "y": 0,
+        "parameters": {
+          "index": "0"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "subnet",
+        "x": 1500,
+        "y": 0,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "name": "Normalize and Validate Keywords",
+        "network": {
+          "nodes": [
+            {
+              "kind": "input",
+              "x": 0,
+              "y": 0,
+              "parameters": {
+                "set-default": "false",
+                "default-value": ""
+              },
+              "variableType": "String",
+              "encodedFolderPath": false,
+              "port": {
+                "id": "raw",
+                "label": "Keyword File Text",
+                "type": "String"
+              }
+            },
+            {
+              "kind": "regex-replace",
+              "x": 300,
+              "y": 0,
+              "parameters": {
+                "value": "",
+                "pattern": "\\r\\n?",
+                "replacement": "\n"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "build-string",
+              "x": 600,
+              "y": 0,
+              "parameters": {
+                "input-a": "",
+                "input-a-type": "String",
+                "value": "{InputA}\n"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "regex-replace",
+              "x": 900,
+              "y": 0,
+              "parameters": {
+                "value": "",
+                "pattern": "(?m)^[^\\S\\n]*\\n|^[^\\S\\n]\u002B|[^\\S\\n]\u002B$",
+                "replacement": ""
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "regex-match",
+              "x": 1200,
+              "y": 220,
+              "parameters": {
+                "value": "",
+                "pattern": "\\A(?:[\\p{L}\\p{Nd}][\\p{L}\\p{M}\\p{Nd}\\p{Pc}]*\\n)\u002B\\z"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "output",
+              "x": 1500,
+              "y": 0,
+              "parameters": {},
+              "variableType": "String",
+              "encodedFolderPath": false,
+              "port": {
+                "id": "words",
+                "label": "Required Words",
+                "type": "String"
+              }
+            },
+            {
+              "kind": "output",
+              "x": 1500,
+              "y": 220,
+              "parameters": {},
+              "variableType": "String",
+              "encodedFolderPath": false,
+              "port": {
+                "id": "is-valid",
+                "label": "Valid Nonempty List",
+                "type": "Boolean"
+              }
+            }
+          ],
+          "links": [
+            {
+              "source": "port",
+              "target": "value",
+              "from": 0,
+              "to": 1
+            },
+            {
+              "source": "value",
+              "target": "input-a",
+              "from": 1,
+              "to": 2
+            },
+            {
+              "source": "value",
+              "target": "value",
+              "from": 2,
+              "to": 3
+            },
+            {
+              "source": "value",
+              "target": "port",
+              "from": 3,
+              "to": 5
+            },
+            {
+              "source": "value",
+              "target": "value",
+              "from": 3,
+              "to": 4
+            },
+            {
+              "source": "value",
+              "target": "port",
+              "from": 4,
+              "to": 6
+            }
+          ]
+        }
+      },
+      {
+        "kind": "input",
+        "x": 891,
+        "y": 345,
+        "parameters": {
+          "set-default": "true",
+          "default-value": "inputs/01-approved.mp4 inputs/02-rejected.mp4"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "videos",
+          "label": "Videos",
+          "type": "Files"
+        }
+      },
+      {
+        "kind": "filter-by-extension",
+        "x": 1191,
+        "y": 345,
+        "parameters": {
+          "value": ".mp4"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "distinct-files",
+        "x": 1491,
+        "y": 345,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "branch",
+        "x": 1800,
+        "y": 350,
+        "parameters": {
+          "type": "Files",
+          "condition": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "count-files",
+        "x": 2079,
+        "y": 838,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "throw-message",
+        "x": 2307,
+        "y": 839,
+        "parameters": {
+          "severity": "2",
+          "message": "Keywords must be a nonempty list: use one word per line in the TXT file."
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "count-files",
+        "x": 2125,
+        "y": 641,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "for-loop-in",
+        "x": 2408,
+        "y": 424,
+        "parameters": {
+          "value": "",
+          "iterations": "1"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "loopId": "2d43e642-53ab-4d52-9403-44d72ba1e1a3"
+      },
+      {
+        "kind": "for-loop-metadata",
+        "x": 2400,
+        "y": 0,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "loopId": "2d43e642-53ab-4d52-9403-44d72ba1e1a3"
+      },
+      {
+        "kind": "select-range",
+        "x": 2676,
+        "y": 198,
+        "parameters": {
+          "value": "0",
+          "end": "0",
+          "interval": "1"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "read-property",
+        "x": 3000,
+        "y": 539,
+        "parameters": {
+          "value": "Filename",
+          "attribute": "VideoFilename",
+          "type": "String",
+          "raw-path": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "attribute-to-value",
+        "x": 3291,
+        "y": 562,
+        "parameters": {
+          "index": "0"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "create-folder",
+        "x": 2100,
+        "y": -380,
+        "parameters": {
+          "value": "out"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "create-folder",
+        "x": 2400,
+        "y": -380,
+        "parameters": {
+          "value": "out/transcripts"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "subnet",
+        "x": 2954,
+        "y": 9,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "name": "Transcribe Selected Video",
+        "network": {
+          "nodes": [
+            {
+              "kind": "input",
+              "x": 0,
+              "y": 330,
+              "parameters": {
+                "set-default": "false",
+                "default-value": ""
+              },
+              "variableType": "String",
+              "encodedFolderPath": false,
+              "port": {
+                "id": "video",
+                "label": "Selected Video",
+                "type": "Files"
+              }
+            },
+            {
+              "kind": "input",
+              "x": 0,
+              "y": 0,
+              "parameters": {
+                "set-default": "false",
+                "default-value": ""
+              },
+              "variableType": "String",
+              "encodedFolderPath": false,
+              "port": {
+                "id": "folder",
+                "label": "Transcript Folder",
+                "type": "String"
+              }
+            },
+            {
+              "kind": "input",
+              "x": 0,
+              "y": 165,
+              "parameters": {
+                "set-default": "false",
+                "default-value": ""
+              },
+              "variableType": "String",
+              "encodedFolderPath": false,
+              "port": {
+                "id": "index",
+                "label": "Video Index",
+                "type": "Number"
+              }
+            },
+            {
+              "kind": "build-string",
+              "x": 306,
+              "y": 132,
+              "parameters": {
+                "input-a": "0",
+                "input-a-type": "Number",
+                "value": "clip-{InputA}"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "build-path",
+              "x": 600,
+              "y": 0,
+              "parameters": {
+                "base": ".",
+                "relative": ""
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "run-tool",
+              "x": 900,
+              "y": 330,
+              "parameters": {
+                "expression": "whisper.exe {FilesIn} --model tiny --device cpu --threads 2 --fp16 False --language en --output_format txt --output_dir {StagedOutputFolder}",
+                "use-shell": "false",
+                "output-kind": "folder",
+                "output-path": "",
+                "batch": "false",
+                "relative-staged-output": "false"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "read-text",
+              "x": 1200,
+              "y": 330,
+              "parameters": {
+                "attribute": "Transcript"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "attribute-to-value",
+              "x": 1500,
+              "y": 330,
+              "parameters": {
+                "index": "0"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "output",
+              "x": 1800,
+              "y": 330,
+              "parameters": {},
+              "variableType": "String",
+              "encodedFolderPath": false,
+              "port": {
+                "id": "transcript",
+                "label": "Transcript",
+                "type": "String"
+              }
+            }
+          ],
+          "links": [
+            {
+              "source": "value",
+              "target": "relative",
+              "from": 3,
+              "to": 4
+            },
+            {
+              "source": "value",
+              "target": "output-path",
+              "from": 4,
+              "to": 5
+            },
+            {
+              "source": "files",
+              "target": "files",
+              "from": 5,
+              "to": 6
+            },
+            {
+              "source": "text",
+              "target": "input",
+              "from": 6,
+              "to": 7
+            },
+            {
+              "source": "port",
+              "target": "files",
+              "from": 0,
+              "to": 5
+            },
+            {
+              "source": "port",
+              "target": "input-a",
+              "from": 2,
+              "to": 3
+            },
+            {
+              "source": "port",
+              "target": "base",
+              "from": 1,
+              "to": 4
+            },
+            {
+              "source": "value",
+              "target": "port",
+              "from": 7,
+              "to": 8
+            }
+          ]
+        }
+      },
+      {
+        "kind": "subnet",
+        "x": 3275,
+        "y": 298,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "name": "Find Missing Whole Words",
+        "network": {
+          "nodes": [
+            {
+              "kind": "input",
+              "x": 0,
+              "y": 0,
+              "parameters": {
+                "set-default": "false",
+                "default-value": ""
+              },
+              "variableType": "String",
+              "encodedFolderPath": false,
+              "port": {
+                "id": "transcript",
+                "label": "Whisper Transcript",
+                "type": "String"
+              }
+            },
+            {
+              "kind": "input",
+              "x": 900,
+              "y": 280,
+              "parameters": {
+                "set-default": "false",
+                "default-value": ""
+              },
+              "variableType": "String",
+              "encodedFolderPath": false,
+              "port": {
+                "id": "required",
+                "label": "Required Words",
+                "type": "String"
+              }
+            },
+            {
+              "kind": "regex-replace",
+              "x": 300,
+              "y": 0,
+              "parameters": {
+                "value": "",
+                "pattern": "\\A[^\\p{L}\\p{M}\\p{Nd}\\p{Pc}]\u002B|[^\\p{L}\\p{M}\\p{Nd}\\p{Pc}]\u002B\\z",
+                "replacement": ""
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "regex-replace",
+              "x": 600,
+              "y": 0,
+              "parameters": {
+                "value": "",
+                "pattern": "[^\\p{L}\\p{M}\\p{Nd}\\p{Pc}]\u002B",
+                "replacement": "|"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "build-string",
+              "x": 900,
+              "y": 0,
+              "parameters": {
+                "input-a": "",
+                "input-a-type": "String",
+                "value": "(?im)^(?:{InputA})\\n"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "regex-replace",
+              "x": 1200,
+              "y": 0,
+              "parameters": {
+                "value": "",
+                "pattern": "(?!)",
+                "replacement": ""
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "regex-match",
+              "x": 1500,
+              "y": 0,
+              "parameters": {
+                "value": "",
+                "pattern": "\\A\\z"
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "regex-replace",
+              "x": 1500,
+              "y": 260,
+              "parameters": {
+                "value": "",
+                "pattern": "\\n\\z",
+                "replacement": ""
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "regex-replace",
+              "x": 1800,
+              "y": 260,
+              "parameters": {
+                "value": "",
+                "pattern": "\\n",
+                "replacement": "; "
+              },
+              "variableType": "String",
+              "encodedFolderPath": false
+            },
+            {
+              "kind": "output",
+              "x": 2100,
+              "y": 0,
+              "parameters": {},
+              "variableType": "String",
+              "encodedFolderPath": false,
+              "port": {
+                "id": "approved",
+                "label": "All Words Present",
+                "type": "Boolean"
+              }
+            },
+            {
+              "kind": "output",
+              "x": 2100,
+              "y": 260,
+              "parameters": {},
+              "variableType": "String",
+              "encodedFolderPath": false,
+              "port": {
+                "id": "missing",
+                "label": "Missing Words",
+                "type": "String"
+              }
+            }
+          ],
+          "links": [
+            {
+              "source": "port",
+              "target": "value",
+              "from": 0,
+              "to": 2
+            },
+            {
+              "source": "value",
+              "target": "value",
+              "from": 2,
+              "to": 3
+            },
+            {
+              "source": "value",
+              "target": "input-a",
+              "from": 3,
+              "to": 4
+            },
+            {
+              "source": "value",
+              "target": "pattern",
+              "from": 4,
+              "to": 5
+            },
+            {
+              "source": "port",
+              "target": "value",
+              "from": 1,
+              "to": 5
+            },
+            {
+              "source": "value",
+              "target": "value",
+              "from": 5,
+              "to": 6
+            },
+            {
+              "source": "value",
+              "target": "port",
+              "from": 6,
+              "to": 9
+            },
+            {
+              "source": "value",
+              "target": "value",
+              "from": 5,
+              "to": 7
+            },
+            {
+              "source": "value",
+              "target": "value",
+              "from": 7,
+              "to": 8
+            },
+            {
+              "source": "value",
+              "target": "port",
+              "from": 8,
+              "to": 10
+            }
+          ]
+        }
+      },
+      {
+        "kind": "branch",
+        "x": 3608,
+        "y": 142,
+        "parameters": {
+          "type": "Files",
+          "condition": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "create-folder",
+        "x": 3567,
+        "y": -300,
+        "parameters": {
+          "value": "out/approved"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "copy",
+        "x": 3904,
+        "y": 2,
+        "parameters": {
+          "value": "out/approved",
+          "preserve-relative-paths": "false",
+          "rename-on-collision": "false",
+          "require-writable-source": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "build-string",
+        "x": 3623,
+        "y": 410,
+        "parameters": {
+          "input-a": "",
+          "input-a-type": "String",
+          "input-b": "",
+          "input-b-type": "String",
+          "input-c": "false",
+          "input-c-type": "Boolean",
+          "input-d": "",
+          "input-d-type": "String",
+          "value": "{InputA}\u0022{InputB}\u0022,$(if([InputC], \u0027approved\u0027, \u0027rejected\u0027)),\u0022{InputD}\u0022\r\n"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "for-loop-out",
+        "x": 3900,
+        "y": 380,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "loopId": "2d43e642-53ab-4d52-9403-44d72ba1e1a3"
+      },
+      {
+        "kind": "build-string",
+        "x": 4200,
+        "y": 380,
+        "parameters": {
+          "input-a": "",
+          "input-a-type": "String",
+          "value": "video_filename,approval_status,missing_words\r\n{InputA}"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "build-path",
+        "x": 4171,
+        "y": -464,
+        "parameters": {
+          "base": ".",
+          "relative": "approval.csv"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "write-text-file",
+        "x": 4497,
+        "y": -95,
+        "parameters": {
+          "value": "",
+          "contents": ""
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "output",
+        "x": 4767,
+        "y": -93,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "report",
+          "label": "Approval Report",
+          "type": "Files"
+        }
+      },
+      {
+        "kind": "output",
+        "x": 3892,
+        "y": -332,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "approved-directory",
+          "label": "Approved Originals Folder",
+          "type": "String"
+        }
+      }
+    ],
+    "links": [
+      {
+        "source": "port",
+        "target": "value",
+        "from": 0,
+        "to": 1
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 1,
+        "to": 2
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 2,
+        "to": 3
+      },
+      {
+        "source": "text",
+        "target": "input",
+        "from": 3,
+        "to": 4
+      },
+      {
+        "source": "value",
+        "target": "raw",
+        "from": 4,
+        "to": 5
+      },
+      {
+        "source": "port",
+        "target": "files",
+        "from": 6,
+        "to": 7
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 7,
+        "to": 8
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 8,
+        "to": 9
+      },
+      {
+        "source": "is-valid",
+        "target": "condition",
+        "from": 5,
+        "to": 9
+      },
+      {
+        "source": "false",
+        "target": "files",
+        "from": 9,
+        "to": 10
+      },
+      {
+        "source": "value",
+        "target": "input",
+        "from": 10,
+        "to": 11
+      },
+      {
+        "source": "true",
+        "target": "files",
+        "from": 9,
+        "to": 12
+      },
+      {
+        "source": "value",
+        "target": "iterations",
+        "from": 12,
+        "to": 13
+      },
+      {
+        "source": "true",
+        "target": "files",
+        "from": 9,
+        "to": 15
+      },
+      {
+        "source": "index",
+        "target": "value",
+        "from": 14,
+        "to": 15
+      },
+      {
+        "source": "index",
+        "target": "end",
+        "from": 14,
+        "to": 15
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 15,
+        "to": 16
+      },
+      {
+        "source": "attribute",
+        "target": "input",
+        "from": 16,
+        "to": 17
+      },
+      {
+        "source": "words",
+        "target": "required",
+        "from": 5,
+        "to": 21
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 15,
+        "to": 22
+      },
+      {
+        "source": "approved",
+        "target": "condition",
+        "from": 21,
+        "to": 22
+      },
+      {
+        "source": "true",
+        "target": "files",
+        "from": 22,
+        "to": 24
+      },
+      {
+        "source": "value",
+        "target": "value",
+        "from": 23,
+        "to": 24
+      },
+      {
+        "source": "value",
+        "target": "port",
+        "from": 23,
+        "to": 31
+      },
+      {
+        "source": "previous",
+        "target": "input-a",
+        "from": 13,
+        "to": 25
+      },
+      {
+        "source": "value",
+        "target": "input-b",
+        "from": 17,
+        "to": 25
+      },
+      {
+        "source": "approved",
+        "target": "input-c",
+        "from": 21,
+        "to": 25
+      },
+      {
+        "source": "missing",
+        "target": "input-d",
+        "from": 21,
+        "to": 25
+      },
+      {
+        "source": "value",
+        "target": "result",
+        "from": 25,
+        "to": 26
+      },
+      {
+        "source": "result",
+        "target": "input-a",
+        "from": 26,
+        "to": 27
+      },
+      {
+        "source": "value",
+        "target": "base",
+        "from": 18,
+        "to": 28
+      },
+      {
+        "source": "value",
+        "target": "value",
+        "from": 28,
+        "to": 29
+      },
+      {
+        "source": "value",
+        "target": "contents",
+        "from": 27,
+        "to": 29
+      },
+      {
+        "source": "files",
+        "target": "port",
+        "from": 29,
+        "to": 30
+      },
+      {
+        "source": "files",
+        "target": "video",
+        "from": 15,
+        "to": 20
+      },
+      {
+        "source": "index",
+        "target": "index",
+        "from": 14,
+        "to": 20
+      },
+      {
+        "source": "value",
+        "target": "folder",
+        "from": 19,
+        "to": 20
+      },
+      {
+        "source": "transcript",
+        "target": "transcript",
+        "from": 20,
+        "to": 21
+      }
+    ]
+  },
+  "subnetExport": false
+}

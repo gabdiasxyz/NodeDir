@@ -1,0 +1,189 @@
+/*
+Release handoff for a documentation partner
+Compare a release candidate with the prior delivery by relative path, not
+by content. Package candidate copies of existing docs and new public notes
+in separate groups; subtract the explicit internal-only note before ZIP.
+
+Run from this folder: nodedir run release-handoff.ndir (no flags needed).
+Prerequisites: NodeDir CLI and the shipped candidate/ and previous/ trees.
+Leave out/release-handoff.zip absent; the ZIP will not overwrite a delivery.
+Outputs: Handoff Sections, Handoff ZIP, and out/release-handoff.zip with
+relative member paths and manifest.json listing the three public members.
+Two different readme.txt files retain their distinct directories and bytes.
+No source files are changed or removed.
+*/
+{
+  "version": 4,
+  "subnetExport": false,
+  "options": {},
+  "graph": {
+    "nodes": [
+      {
+        "kind": "compare-folders",
+        "x": 0,
+        "y": 0,
+        "parameters": {
+          "folder-a": "candidate",
+          "folder-b": "previous",
+          "max-depth": "-1",
+          "separate-destination": "true"
+        }
+      },
+      {
+        "kind": "select-files",
+        "x": 0,
+        "y": 380,
+        "parameters": {
+          "value": "candidate/notes/internal.txt"
+        }
+      },
+      {
+        "kind": "file-set-operations",
+        "x": 275,
+        "y": 190,
+        "parameters": {
+          "operation": "3"
+        }
+      },
+      {
+        "kind": "group",
+        "x": 550,
+        "y": 0,
+        "parameters": {
+          "value": "Existing Release Docs"
+        }
+      },
+      {
+        "kind": "group",
+        "x": 550,
+        "y": 190,
+        "parameters": {
+          "value": "New Release Notes"
+        }
+      },
+      {
+        "kind": "group-set-operations",
+        "x": 825,
+        "y": 0,
+        "parameters": {
+          "operation": "0"
+        }
+      },
+      {
+        "kind": "flatten-groups",
+        "x": 1100,
+        "y": 0,
+        "parameters": {}
+      },
+      {
+        "kind": "create-folder",
+        "x": 1100,
+        "y": 190,
+        "parameters": {
+          "value": "out"
+        }
+      },
+      {
+        "kind": "zip",
+        "x": 1375,
+        "y": 0,
+        "parameters": {
+          "value": "out/release-handoff.zip",
+          "preserve-relative-paths": "true",
+          "manifest": "manifest.json",
+          "remove-source-files": "false"
+        }
+      },
+      {
+        "kind": "output",
+        "x": 1650,
+        "y": 0,
+        "parameters": {},
+        "port": {
+          "id": "archive",
+          "label": "Handoff ZIP",
+          "type": "Files"
+        }
+      },
+      {
+        "kind": "output",
+        "x": 1100,
+        "y": 380,
+        "parameters": {},
+        "port": {
+          "id": "sections",
+          "label": "Handoff Sections",
+          "type": "FileGroups"
+        }
+      }
+    ],
+    "links": [
+      {
+        "from": 0,
+        "to": 2,
+        "source": "only-a",
+        "target": "files"
+      },
+      {
+        "from": 1,
+        "to": 2,
+        "source": "files",
+        "target": "files-b"
+      },
+      {
+        "from": 0,
+        "to": 3,
+        "source": "common-a",
+        "target": "files"
+      },
+      {
+        "from": 2,
+        "to": 4,
+        "source": "files",
+        "target": "files"
+      },
+      {
+        "from": 3,
+        "to": 5,
+        "source": "groups",
+        "target": "groups"
+      },
+      {
+        "from": 4,
+        "to": 5,
+        "source": "groups",
+        "target": "groups-b"
+      },
+      {
+        "from": 5,
+        "to": 6,
+        "source": "groups",
+        "target": "groups"
+      },
+      {
+        "from": 6,
+        "to": 8,
+        "source": "files",
+        "target": "files"
+      },
+      {
+        "from": 7,
+        "to": 8,
+        "source": "value",
+        "target": "working"
+      },
+      {
+        "from": 8,
+        "to": 9,
+        "source": "archive",
+        "target": "port"
+      },
+      {
+        "from": 5,
+        "to": 10,
+        "source": "groups",
+        "target": "port"
+      }
+    ]
+  }
+}

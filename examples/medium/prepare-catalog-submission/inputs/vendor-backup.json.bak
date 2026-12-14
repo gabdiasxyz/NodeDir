@@ -1,0 +1,10 @@
+{
+  "product": "Cable Clip",
+  "vendorSku": "[ACME_501]",
+  "approved": true,
+  "priority": 5,
+  "delivery": {
+    "sku": null,
+    "priority": null
+  }
+}

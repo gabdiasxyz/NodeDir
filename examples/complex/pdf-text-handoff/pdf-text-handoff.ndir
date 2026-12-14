@@ -1,0 +1,337 @@
+/*
+Shift handoff: extract a two-page warehouse PDF into editable text. Keep the
+layout-preserving text for reference, and make a compact handoff without
+repeated page headings or form feeds. This example does not perform OCR.
+
+Prerequisites: NodeDir and Poppler's `pdftotext` on PATH. The supplied
+shift-sheet.pdf has an embedded text layer. Run from this case folder:
+  nodedir run pdf-text-handoff.ndir --allow-run-tool
+  nodedir run pdf-text-handoff.ndir --allow-run-tool --param "approval-marker=Status: Pending"
+
+Outputs: out/layout.txt from Poppler and out/handoff.txt from NodeDir. The CLI
+reports work order WO-2042 and whether the requested approval marker occurs.
+With the supplied PDF, the default marker is found and the override is not.
+The check does not suppress the handoff. Use a fresh case copy for each run;
+no existing output or source file is overwritten.
+*/
+{
+  "version": 4,
+  "options": {
+    "autosave": false,
+    "automaticPreview": true,
+    "fitOnOpen": true,
+    "automaticallyClearTerminal": true
+  },
+  "graph": {
+    "nodes": [
+      {
+        "kind": "select-files",
+        "x": 0,
+        "y": 0,
+        "parameters": {
+          "value": "shift-sheet.pdf"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "create-folder",
+        "x": 0,
+        "y": 430,
+        "parameters": {
+          "value": "out"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "build-path",
+        "x": 296,
+        "y": 133,
+        "parameters": {
+          "base": ".",
+          "relative": "layout.txt"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "run-tool",
+        "x": 570,
+        "y": 0,
+        "parameters": {
+          "expression": "pdftotext -layout -enc UTF-8 {FilesIn} {StagedOutput}",
+          "use-shell": "false",
+          "output-kind": "file",
+          "output-path": "",
+          "batch": "false",
+          "relative-staged-output": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "read-text",
+        "x": 855,
+        "y": 0,
+        "parameters": {
+          "attribute": "Layout"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "regex-replace",
+        "x": 1140,
+        "y": 0,
+        "parameters": {
+          "value": "",
+          "pattern": "[\\r\\n\\f]\u002B",
+          "replacement": "\n"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "regex-replace",
+        "x": 1425,
+        "y": 0,
+        "parameters": {
+          "value": "",
+          "pattern": "(?m)^[ \\t]*WAREHOUSE SHIFT SHEET[ \\t]*\\n",
+          "replacement": ""
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "attribute-to-value",
+        "x": 1710,
+        "y": 0,
+        "parameters": {
+          "index": "0"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "build-path",
+        "x": 1710,
+        "y": 215,
+        "parameters": {
+          "base": ".",
+          "relative": "handoff.txt"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "write-text-file",
+        "x": 1995,
+        "y": 0,
+        "parameters": {
+          "value": "",
+          "contents": ""
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "input",
+        "x": 1700,
+        "y": 650,
+        "parameters": {
+          "set-default": "true",
+          "default-value": "Status: Approved"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "approval-marker",
+          "label": "Approval marker",
+          "type": "String"
+        }
+      },
+      {
+        "kind": "contains",
+        "x": 1989,
+        "y": 443,
+        "parameters": {
+          "value": "",
+          "search": ""
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "regex",
+        "x": 1997,
+        "y": 744,
+        "parameters": {
+          "value": "",
+          "pattern": "\\b(?\u003Ccode\u003EWO-[0-9]\u002B)\\b",
+          "group": "code"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "output",
+        "x": 844,
+        "y": 208,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "layout",
+          "label": "Extracted Layout",
+          "type": "Files"
+        }
+      },
+      {
+        "kind": "output",
+        "x": 2280,
+        "y": 0,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "handoff",
+          "label": "Clean Handoff",
+          "type": "Files"
+        }
+      },
+      {
+        "kind": "output",
+        "x": 2267,
+        "y": 427,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "approved",
+          "label": "Approval Marker Found",
+          "type": "Boolean"
+        }
+      },
+      {
+        "kind": "output",
+        "x": 2273,
+        "y": 743,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "work-order",
+          "label": "Work Order",
+          "type": "String"
+        }
+      }
+    ],
+    "links": [
+      {
+        "source": "value",
+        "target": "base",
+        "from": 1,
+        "to": 2
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 0,
+        "to": 3
+      },
+      {
+        "source": "value",
+        "target": "output-path",
+        "from": 2,
+        "to": 3
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 3,
+        "to": 4
+      },
+      {
+        "source": "text",
+        "target": "value",
+        "from": 4,
+        "to": 5
+      },
+      {
+        "source": "value",
+        "target": "value",
+        "from": 5,
+        "to": 6
+      },
+      {
+        "source": "value",
+        "target": "input",
+        "from": 6,
+        "to": 7
+      },
+      {
+        "source": "value",
+        "target": "base",
+        "from": 1,
+        "to": 8
+      },
+      {
+        "source": "value",
+        "target": "contents",
+        "from": 7,
+        "to": 9
+      },
+      {
+        "source": "value",
+        "target": "value",
+        "from": 8,
+        "to": 9
+      },
+      {
+        "source": "value",
+        "target": "value",
+        "from": 7,
+        "to": 11
+      },
+      {
+        "source": "port",
+        "target": "search",
+        "from": 10,
+        "to": 11
+      },
+      {
+        "source": "value",
+        "target": "value",
+        "from": 7,
+        "to": 12
+      },
+      {
+        "source": "files",
+        "target": "port",
+        "from": 3,
+        "to": 13
+      },
+      {
+        "source": "files",
+        "target": "port",
+        "from": 9,
+        "to": 14
+      },
+      {
+        "source": "value",
+        "target": "port",
+        "from": 11,
+        "to": 15
+      },
+      {
+        "source": "value",
+        "target": "port",
+        "from": 12,
+        "to": 16
+      }
+    ]
+  },
+  "subnetExport": false
+}

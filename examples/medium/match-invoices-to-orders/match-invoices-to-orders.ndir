@@ -1,0 +1,207 @@
+/*
+Reconcile invoice downloads against purchase-order records before paying them.
+Input: invoices/ holds plain-text invoices named invoice-PO-NNNN.txt. orders/ holds
+JSON exports whose purchaseOrder field is the key, independent of the filenames.
+Output: terminal lists invoices with one matching order, no matching order, or
+multiple matching orders. A name that does not fit the pattern has no usable key.
+Dependencies: NodeDir CLI only; no flags required. No files are created or changed.
+
+Run from this folder: nodedir run match-invoices-to-orders.ndir
+*/
+{
+  "version": 4,
+  "options": {
+    "autosave": false,
+    "automaticPreview": true,
+    "fitOnOpen": true,
+    "automaticallyClearTerminal": true
+  },
+  "graph": {
+    "nodes": [
+      {
+        "kind": "goto",
+        "x": 0,
+        "y": 0,
+        "parameters": {
+          "value": "invoices"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "goto",
+        "x": 545,
+        "y": 420,
+        "parameters": {
+          "value": "orders"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "read-property",
+        "x": 270,
+        "y": 0,
+        "parameters": {
+          "value": "Stem",
+          "attribute": "InvoiceStem",
+          "type": "String",
+          "raw-path": "false"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "regex",
+        "x": 542,
+        "y": 118,
+        "parameters": {
+          "value": "",
+          "pattern": "^invoice-(?\u003Corder\u003EPO-[0-9]{4})$",
+          "group": "order"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "set-attribute",
+        "x": 810,
+        "y": 0,
+        "parameters": {
+          "attribute": "OrderKey",
+          "type": "String",
+          "value": ""
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "extract-json-field",
+        "x": 810,
+        "y": 420,
+        "parameters": {
+          "field": "/purchaseOrder",
+          "attribute": "OrderKey",
+          "type": "String",
+          "source-attribute": ""
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "join-by-attribute",
+        "x": 1080,
+        "y": 210,
+        "parameters": {
+          "left-attribute": "OrderKey",
+          "right-attribute": "OrderKey",
+          "matched-path-attribute": "PurchaseOrderFile"
+        },
+        "variableType": "String",
+        "encodedFolderPath": false
+      },
+      {
+        "kind": "output",
+        "x": 1350,
+        "y": 0,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "matched-invoices",
+          "label": "Matched Invoices",
+          "type": "Files"
+        }
+      },
+      {
+        "kind": "output",
+        "x": 1350,
+        "y": 210,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "unmatched-invoices",
+          "label": "Unmatched Invoices",
+          "type": "Files"
+        }
+      },
+      {
+        "kind": "output",
+        "x": 1350,
+        "y": 420,
+        "parameters": {},
+        "variableType": "String",
+        "encodedFolderPath": false,
+        "port": {
+          "id": "ambiguous-invoices",
+          "label": "Ambiguous Invoices",
+          "type": "Files"
+        }
+      }
+    ],
+    "links": [
+      {
+        "source": "files",
+        "target": "files",
+        "from": 0,
+        "to": 2
+      },
+      {
+        "source": "attribute",
+        "target": "value",
+        "from": 2,
+        "to": 3
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 2,
+        "to": 4
+      },
+      {
+        "source": "value",
+        "target": "value",
+        "from": 3,
+        "to": 4
+      },
+      {
+        "source": "files",
+        "target": "files",
+        "from": 1,
+        "to": 5
+      },
+      {
+        "source": "files",
+        "target": "files-left",
+        "from": 4,
+        "to": 6
+      },
+      {
+        "source": "files",
+        "target": "files-right",
+        "from": 5,
+        "to": 6
+      },
+      {
+        "source": "matched",
+        "target": "port",
+        "from": 6,
+        "to": 7
+      },
+      {
+        "source": "unmatched",
+        "target": "port",
+        "from": 6,
+        "to": 8
+      },
+      {
+        "source": "ambiguous",
+        "target": "port",
+        "from": 6,
+        "to": 9
+      }
+    ]
+  },
+  "subnetExport": false
+}
