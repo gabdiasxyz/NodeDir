@@ -17,6 +17,11 @@ internal sealed class RunElevation(bool isElevated, Func<string> editorPath, Act
     internal static bool IsTransferCapability(string name) => name.StartsWith(EventPrefix, StringComparison.Ordinal) &&
         Guid.TryParseExact(name[EventPrefix.Length..], "N", out var nonce) && name == EventPrefix + nonce.ToString("N");
 
+    internal static bool HasTransferArgument(string[] args) => args is [OpenArgument or OpenAfterToolFailureArgument, ..];
+
+    internal static bool IsTransferRequest(string[]? args) =>
+        args is [OpenArgument or OpenAfterToolFailureArgument, _, var capability] && IsTransferCapability(capability);
+
     internal static bool AcceptTransfer(string capability, Action openProject)
     {
         // The grant keeps the child from exposing an editable tab if the source times out or changed.
@@ -41,10 +46,27 @@ internal sealed class RunElevation(bool isElevated, Func<string> editorPath, Act
     {
         var assembly = typeof(MainWindow).Assembly.Location;
         var process = Environment.ProcessPath;
-        // Never elevate dotnet.exe, a project executable, or a path resolved through PATH.
-        if (assembly.Length == 0 || process is null || !Path.IsPathFullyQualified(process) ||
-            !string.Equals(process, Path.ChangeExtension(assembly, ".exe"), StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Start NodeDir from its desktop executable to request administrator privileges.");
+        const string message = "Start NodeDir from its desktop executable to request administrator privileges.";
+        // Use the actual process image, never an executable picked by a project or resolved via PATH.
+        if (process is null || !Path.IsPathFullyQualified(process))
+            throw new InvalidOperationException(message);
+        if (assembly.Length == 0)
+        {
+            // The SDK bundle has no Assembly.Location; its base is the apphost directory.
+            if (!ReferenceEquals(System.Reflection.Assembly.GetEntryAssembly(), typeof(MainWindow).Assembly) ||
+                !string.Equals(process, Path.Combine(AppContext.BaseDirectory, "NodeDir.exe"), StringComparison.OrdinalIgnoreCase) ||
+                process.Length <= 3 || !char.IsAsciiLetter(process[0]) || process[1] != ':' || process[2] != '\\')
+                throw new InvalidOperationException(message);
+
+            _ = Core.FileEntryKeys.GetLocalDestination(Path.GetDirectoryName(process)!, process[..3], preview: false,
+                operation: "Administrator editor", requireOrdinaryFolders: true);
+            if (!Core.FileEntryKeys.HasLiteralTildeEntry(process) ||
+                (File.GetAttributes(@"\\?\" + process) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                throw new InvalidOperationException(message);
+        }
+        else if (!string.Equals(process, Path.ChangeExtension(assembly, ".exe"), StringComparison.OrdinalIgnoreCase) &&
+                 !string.Equals(process, Path.Combine(Path.GetDirectoryName(assembly)!, "NodeDir.exe"), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException(message);
         return process;
     }
 
@@ -108,16 +130,17 @@ public partial class MainWindow
     private bool _confirmingAdministratorRun;
     private bool _openingAdministratorProject;
     private ProjectTab? _administratorTransferTab;
+    internal bool AdministratorTransferAccepted { get; private set; }
 
     private void InitializeStartupProject(string[]? args)
     {
-        string? errorMessage = null;
-        if (_runElevation.IsElevated && args is [RunElevation.OpenArgument or RunElevation.OpenAfterToolFailureArgument, var path, var capability] &&
-            RunElevation.IsTransferCapability(capability))
+        if (_runElevation.IsElevated && RunElevation.IsTransferRequest(args))
         {
             try
             {
                 ProjectTab? project = null;
+                var path = args![1];
+                var capability = args[2];
                 if (RunElevation.AcceptTransfer(capability, () =>
                     {
                         RunElevation.RequireLocalProject(path);
@@ -127,18 +150,17 @@ public partial class MainWindow
                     AddProject(project!);
                     if (args[0] == RunElevation.OpenAfterToolFailureArgument)
                         AppendTerminalLine(project!, RestartAfterToolFailure);
+                    AdministratorTransferAccepted = true;
                     return;
                 }
-                errorMessage = "The original editor did not complete the transfer.";
             }
             catch (Exception error) when (error is WaitHandleCannotBeOpenedException || IsDocumentError(error))
             {
-                errorMessage = error.Message;
+                // Do not show an elevated editor on the strength of startup arguments alone.
+                Trace.TraceWarning("NodeDir administrator handoff refused: {0}", error.Message);
             }
         }
         AddProject(new ProjectTab("Untitled", new WorkflowGraph()));
-        if (errorMessage is not null)
-            ReportErrors("Open administrator project", [errorMessage]);
     }
 
     private async Task OpenWithAdministratorPrivileges(ProjectTab? stoppedRun = null)

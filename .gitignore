@@ -19,8 +19,9 @@ TestResults/
 __pycache__/
 *.pyc
 
-# Local test suite
+# Local test suite and installer sources
 /tests/
+/installer/
 
 # Local environment file (may contain credentials)
 .env
