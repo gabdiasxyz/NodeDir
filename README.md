@@ -28,6 +28,7 @@
   - [Command line](#command-line)
   - [MCP](#mcp)
 - [Examples](#examples)
+- [License](#license)
 
 ## About NodeDir
 
@@ -124,3 +125,7 @@ The [MCP authoring examples](src/NodeDir.Cli/examples-mcp/) are a separate colle
 | [Gate release assets](examples/complex/release-asset-gate/) | Validates batches of JSON sidecars and reports which batches are rejected. The sample intentionally returns exit code `1`. | — |
 
 Install any listed tools separately. See the [example setup guide](examples/README.md) for instructions and [core node coverage](examples/core-node-coverage.md) to find workflows that use a specific node.
+
+## License
+
+NodeDir's own code and documentation are available under the [MIT License](LICENSE). Third-party components remain under their respective terms; see the [shared dependency notices](src/ThirdPartyNotices/) and [CLI dependency notices](src/NodeDir.Cli/licenses/).
